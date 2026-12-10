@@ -2530,6 +2530,14 @@ async function init() {
   if (!loadState()) { await seed(); S.modelId = 'forge:auto'; fixModelChoice(); saveState(); }
   $('#sideUser').textContent = hooks.user.email;
   $('#sideUser').title = hooks.user.email;
+  // The account at the bottom of the sidebar: an initial, the email, and badges for the role and saving.
+  const who = hooks.user;
+  const role = who.local ? ['local', 'This PC'] : who.role === 'admin' ? ['admin', 'Admin'] : ['plan', who.plan === 'pro' ? 'Pro' : 'Free'];
+  $('#sideAvatar').innerHTML = who.local ? ic('monitor') : esc((who.email || '?').trim().charAt(0).toUpperCase());
+  $('#sideAvatar').dataset.kind = role[0];
+  $('#sideRole').textContent = role[1];
+  $('#sideRole').dataset.kind = role[0];
+  $('#sideRole').hidden = false;
   // The admin console is a web page on the Forge server; the desktop app links only to its own settings.
   if (hooks.user.role === 'admin' && !DK.enabled && $('#sideAdmin')) $('#sideAdmin').hidden = false;
   document.addEventListener('visibilitychange', () => {
