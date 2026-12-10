@@ -132,6 +132,8 @@ Open forge-web's address followed by `/admin/` (for example `https://forge-web-x
 - **Limits and access**: prompts per day, tokens per day, tokens per month and answers at once, for everyone and per person (empty = no limit). Sign-up open or invite-only; allow or hide **My key** and **Local**; the Forge test model.
 - **System**: maintenance mode with a message (people can read their chats but can't start answers; you still can), plus database, gateway, queue, memory and settings checks.
 - **Audit log**: every change made in the console, who made it and when. Passwords and keys are never written to it.
+- **Database**: how full the database is (a warning shows on every console page from 80%), each table's rows and size, **Download backup** (one JSON file with every table except sign-in sessions; it holds password hashes and encrypted keys, so keep it private), and deleting data one table at a time or all at once. Deleting asks for `DELETE` and your admin password, keeps admin accounts, settings, Forge Cloud keys and the audit log, and can't be undone.
+- **Password requests**: "Forgot password?" on the sign-in screen sends a request that appears at the top of **Users** (and, with `RESEND_API_KEY`, in the `SUPPORT_EMAIL` inbox). **Make temporary password** shows the password and a ready-to-send email; at their next sign-in Forge asks them to choose their own.
 
 Forgot the admin password: set `ADMIN_PASSWORD` to a new one and `ADMIN_PASSWORD_RESET=1` on Render, let it redeploy once, then delete `ADMIN_PASSWORD_RESET`. If `ADMIN_EMAIL` belongs to an account that already exists, Forge makes it the admin with `ADMIN_PASSWORD`.
 
@@ -292,6 +294,9 @@ git push origin desktop-v0.4.0
 | `PLATFORM_RPM` | forge-api | Forge Cloud requests per minute for everyone together (default 15). Extra requests wait in a queue for up to `QUEUE_MAX_WAIT_S` (default 120). |
 | `MAX_OUTPUT_TOKENS`, `MAX_STREAMS_PER_USER` | forge-api | Longest answer (default 16000) and answers one person can stream at once (default 2; the admin console can change it). |
 | `SENTRY_DSN` | forge-api | Sentry project for API error reports. Empty = none are sent. |
+| `SUPPORT_EMAIL` | forge-api | Shown on the sign-in screen's "Forgot password" page; new requests are emailed here when `RESEND_API_KEY` is set. |
+| `RESEND_API_KEY` | forge-api | Optional [Resend](https://resend.com) key for that email. Sign up with the `SUPPORT_EMAIL` address: Resend's test sender only delivers to its own account's address. Render's free plan blocks SMTP, so Forge uses Resend's HTTP API. |
+| `DB_SIZE_LIMIT_MB` | forge-api | The database plan's storage, for the admin console's Database page and its 80% warning. Empty = Neon free (1 GB). |
 | `SENTRY_TRACES_RATE` | forge-api | Share of requests to time in Sentry, 0 to 1 (default 0: errors only). |
 | `SEARXNG_URL` | forge-api | Your SearXNG server, for web search in the Agent's Sources tab. Free if you host it. |
 | `TAVILY_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY` | forge-api | Or one of these search services instead. With no search set up, the Sources tab is hidden. |

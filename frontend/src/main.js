@@ -3,7 +3,7 @@ import { api as serverApi, setTokenStore } from './api.js';
 import { noAccount } from './no-account.js';
 import { desktopTokenStore } from './desktop-session.js';
 import { withOfflineCopy } from './desktop-offline.js';
-import { showAuth } from './auth.js';
+import { showAuth, showPasswordChange } from './auth.js';
 import { createSync } from './sync.js';
 import { startApp } from './app.js';
 import { initMonitoring } from './monitoring.js';
@@ -56,6 +56,13 @@ async function start(notice) {
     hideBoot();
     const user = await showAuth(api, notice, authOptions);
     session = { user: user, offline: false };
+    showBoot('Loading your chats…');
+  }
+  // Signed in with a temporary password from the admin: choose a new one before anything else.
+  if (session.user && session.user.must_change_password && !session.offline && api.changePassword) {
+    hideBoot();
+    session.user = await showPasswordChange(api, session.user);
+    if (tokenStore) await tokenStore.flush();
     showBoot('Loading your chats…');
   }
 

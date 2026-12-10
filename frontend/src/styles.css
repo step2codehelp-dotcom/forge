@@ -447,6 +447,23 @@ button.pill{cursor:pointer}
 .auth-note{margin-top:16px;padding:11px 13px;border-radius:12px;background:rgba(230,192,122,.07);border:1px solid rgba(230,192,122,.2);color:var(--a-gold-hi);text-align:center;font-size:13px}
 .auth-note:empty{display:none}
 .auth :focus-visible{outline:2px solid var(--a-gold);outline-offset:2px}
+.afield[hidden],.auth-tabs[hidden],.auth-switch[hidden],.auth-forgot[hidden],#authForm[hidden],.auth-done[hidden]{display:none}
+.afield-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.afield-head label{margin-bottom:8px}
+.auth-forgot{font-size:12.5px;font-weight:550;color:var(--a-gold);text-decoration:none}
+.auth-forgot:hover{color:var(--a-gold-hi);text-decoration:underline;text-underline-offset:3px}
+.afield label .opt{font-weight:400;color:var(--a-text-3)}
+.atext{width:100%;min-height:84px;resize:vertical;border:1px solid rgba(246,240,229,.11);border-radius:14px;padding:12px 14px;background:#090807;color:var(--a-text);font:inherit;font-size:14.5px;line-height:1.5;transition:border-color .2s,box-shadow .2s}
+.atext::placeholder{color:#6A6357}
+.atext:focus{outline:0;border-color:rgba(230,192,122,.7);box-shadow:0 0 0 4px rgba(230,192,122,.12)}
+.auth-sent{display:flex;gap:14px;align-items:flex-start;padding:18px;border-radius:16px;background:rgba(143,203,143,.07);border:1px solid rgba(143,203,143,.22);color:var(--a-text)}
+.auth-sent>svg.i{width:22px;height:22px;flex:none;color:#8FCB8F;margin-top:1px}
+.auth-sent b{display:block;font-size:15px;color:var(--a-ivory);word-break:break-all}
+.auth-sent p{margin:8px 0 0;font-size:14px;line-height:1.55;color:var(--a-text-2)}
+.auth-sent p.muted{font-size:13px;color:var(--a-text-3)}
+.auth-sent a{color:var(--a-gold)}
+.auth-sub b.who{color:var(--a-ivory);font-weight:550;word-break:break-all}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 @keyframes authspin{to{transform:rotate(360deg)}}
 @media (max-width:980px){
   .auth-shell{grid-template-columns:1fr}

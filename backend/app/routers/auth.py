@@ -1,19 +1,21 @@
-"""Register, sign in, refresh, sign out, change password, and the public server settings."""
+"""Register, sign in, refresh, sign out, change password, forgot password, and the public server settings."""
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
-from .. import appsettings
+from .. import appsettings, notify
 from ..deps import DISABLED, client_ip, get_current_user
-from ..models import RefreshToken, User
+from ..models import PasswordRequest, RefreshToken, User
 from ..ai.limits import quota_status
-from ..ratelimit import failed_logins
-from ..schemas import Credentials, PasswordChange, RefreshIn, TokenOut, UserOut
+from ..ratelimit import failed_logins, forgot_requests
+from ..schemas import Credentials, ForgotPassword, PasswordChange, RefreshIn, TokenOut, UserOut
+
+MAX_OPEN_REQUESTS = 500   # beyond this, new "forgot password" requests are not stored (spam guard)
 from ..security import (
     create_access_token, hash_password, hash_token, new_refresh_token, verify_password,
 )
@@ -129,11 +131,45 @@ def change_password(body: PasswordChange, request: Request, user: User = Depends
         failed_logins.hit(key)
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your current password is not right.")
     failed_logins.reset(key)
+    if body.new_password == body.current_password:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a new password, different from the current one.")
     user.password_hash = hash_password(body.new_password)
+    user.must_change_password = False
     db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
                .values(revoked_at=datetime.now(timezone.utc)))
     db.commit()
     return _issue_tokens(db, user)
+
+
+@router.post("/auth/forgot", status_code=status.HTTP_202_ACCEPTED)
+def forgot_password(body: ForgotPassword, request: Request, db: Session = Depends(get_db)):
+    """Ask the Forge team for a temporary password. The admin answers it in the admin console.
+
+    The answer is the same whether or not an account has this email, so it can't be used to find accounts.
+    """
+    key = f"forgot|{client_ip(request)}"
+    if forgot_requests.blocked(key):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests. Wait an hour and try again.")
+    forgot_requests.hit(key)
+    email = body.email.strip().lower()
+    note = " ".join(body.note.split())[:500]
+    user = db.scalar(select(User).where(func.lower(User.email) == email))
+    existing = db.scalar(select(PasswordRequest).where(PasswordRequest.email == email, PasswordRequest.status == "open"))
+    if existing is not None:
+        # One open request per email: asking again just refreshes it.
+        existing.created_at = datetime.now(timezone.utc)
+        if note:
+            existing.note = note
+        db.commit()
+    elif (db.scalar(select(func.count()).select_from(PasswordRequest).where(PasswordRequest.status == "open")) or 0) < MAX_OPEN_REQUESTS:
+        db.add(PasswordRequest(email=email, user_id=user.id if user else None, note=note))
+        db.commit()
+        account = ("Account: yes" + (" (turned off)" if user.disabled else "")) if user else "Account: none with this email"
+        notify.to_team(f"Forge: password request from {email}",
+                       f"{email} asked for a new Forge password.\n{account}\n"
+                       + (f"Their note: {note}\n" if note else "")
+                       + "\nOpen the Forge admin console, Users, to make a temporary password, then email it to them.")
+    return {"ok": True, "support_email": settings.support_email.strip()}
 
 
 @router.get("/config")
@@ -141,4 +177,5 @@ def public_config():
     """What the sign-in screen and the app need before anyone signs in. Nothing secret."""
     a = appsettings.get_all()
     return {"signup": a["signup"], "maintenance": a["maintenance"], "maintenance_message": a["maintenance_message"],
-            "allow_byok": a["allow_byok"], "allow_local": a["allow_local"]}
+            "allow_byok": a["allow_byok"], "allow_local": a["allow_local"],
+            "support_email": settings.support_email.strip()}

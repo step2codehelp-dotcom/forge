@@ -56,6 +56,14 @@ services:
         value: "15"
       - key: SENTRY_DSN            # Sentry project for error reports (empty = none are sent)
         sync: false
+      # ---- Forgot password: requests appear in the admin console (Users). The sign-in screen shows this
+      # address, and new requests are emailed to it when RESEND_API_KEY is set (Render's free plan blocks SMTP).
+      - key: SUPPORT_EMAIL
+        value: step2code.help@gmail.com
+      - key: RESEND_API_KEY        # optional: from resend.com, signed up with SUPPORT_EMAIL's address
+        sync: false
+      - key: DB_SIZE_LIMIT_MB      # optional: your database plan's storage in MB (empty = Neon free, 1 GB).
+        sync: false                # The admin console's Database page warns at 80%.
       - key: SEARXNG_URL           # web search for the Sources tab: set one of these four, or none
         sync: false                # (then the Sources tab is hidden)
       - key: TAVILY_API_KEY

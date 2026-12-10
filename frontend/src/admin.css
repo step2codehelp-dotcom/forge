@@ -281,3 +281,31 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13.5px}
 }
 @media (max-width:640px){.signin{padding:20px}.signin-card{padding:30px 22px 24px}.signin-card h1{font-size:36px}.signin-halo{display:none}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+/* ---- Database page, alerts and password requests */
+.banner.err{background:var(--err-bg);border:1px solid rgba(255,122,110,.3);color:#FFC2BA}
+.banner .btn{flex:none}
+.nav .count.badge{min-width:20px;height:20px;padding:0 6px;border-radius:999px;display:grid;place-items:center;font-size:11px;font-weight:650;color:var(--on-accent);background:var(--gold)}
+.txt-warn,.stat .v a.txt-warn{color:var(--warn)}
+.txt-err,.stat .v a.txt-err{color:var(--err)}
+.stat .v a{color:inherit;text-decoration:none}
+.stats{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.meter.ok span{background:var(--ok)}
+.meter.warn span{background:var(--warn)}
+.meter.err span{background:var(--err)}
+.meter.big{position:relative;height:10px;max-width:none;margin-top:14px;overflow:visible}
+.meter.big span{border-radius:999px}
+.meter.big i{position:absolute;top:-4px;bottom:-4px;width:2px;border-radius:2px;background:var(--text-3);opacity:.7}
+.usage-big{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.usage-big b{font-size:40px;font-weight:700;letter-spacing:-.04em;color:var(--platinum);line-height:1}
+.usage-big span{color:var(--text-2);font-size:14px}
+.danger-zone{display:flex;flex-direction:column;align-items:flex-start;gap:12px;margin-top:18px;padding:14px 16px;border-radius:12px;border:1px solid rgba(255,122,110,.25);background:rgba(255,122,110,.04)}
+.danger-zone .grow{flex:1;display:flex;flex-direction:column;gap:4px}
+.danger-zone b{color:var(--platinum);font-size:14px}
+.danger-zone span{color:var(--text-3);font-size:12.5px;line-height:1.5}
+.btn.danger-text{color:var(--err)}
+.btn.danger-text:disabled{color:var(--text-3)}
+.req-card{border-color:var(--gold-line)}
+.req-card h2 .i{width:18px;height:18px;vertical-align:-3px;margin-right:6px;color:var(--accent)}
+.tbl .sub{font-size:12px;color:var(--text-3);margin-top:2px}
+textarea.mono-soft{font-family:var(--mono);font-size:12.5px;line-height:1.55;min-height:180px}

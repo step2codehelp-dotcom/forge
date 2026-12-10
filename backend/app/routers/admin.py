@@ -19,7 +19,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import __version__, appsettings
+from .. import __version__, appsettings, dbusage
 from ..ai import catalog, gateway, limits, platform, registry
 from ..ai.errors import GatewayError
 from ..ai.secrets import KeyStoreUnavailable, decrypt, encrypt, last4
@@ -27,7 +27,7 @@ from ..config import get_settings
 from ..db import engine, get_db
 from ..deps import require_admin
 from ..models import (
-    AuditEntry, Chat, PlatformKey, PlatformModelRow, Project, RefreshToken, Usage, User,
+    AuditEntry, Chat, PasswordRequest, PlatformKey, PlatformModelRow, Project, RefreshToken, Usage, User,
 )
 from ..schemas import KeyIn
 from ..security import hash_password
@@ -92,8 +92,10 @@ def overview(db: Session = Depends(get_db)):
     all_today = db.scalar(select(func.count()).select_from(Usage).where(Usage.created_at >= day)) or 0
     source, models = _forge_cloud_source()
     a = appsettings.get_all()
+    requests_open = db.scalar(select(func.count()).select_from(PasswordRequest).where(PasswordRequest.status == "open")) or 0
     return {
         "users": {"total": users[0], "admins": users[1], "disabled": users[2], "active_24h": users[3], "new_7d": users[4]},
+        "password_requests_open": requests_open,
         "forge_cloud": {"prompts_today": use[0], "tokens_today": int(use[1]), "tokens_month": int(use[2]),
                         "source": source, "models": len(models)},
         "answers_today_all_sources": all_today,
@@ -140,13 +142,9 @@ def _database_health() -> dict:
             conn.execute(text("SELECT 1"))
             out["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
             out["ok"] = True
+            out["size_bytes"] = dbusage.size_bytes(conn)
             if engine.dialect.name == "postgresql":
-                out["size_bytes"] = conn.execute(text("SELECT pg_database_size(current_database())")).scalar()
                 out["server_version"] = conn.execute(text("SHOW server_version")).scalar()
-            elif engine.dialect.name == "sqlite":
-                pages = conn.execute(text("PRAGMA page_count")).scalar() or 0
-                size = conn.execute(text("PRAGMA page_size")).scalar() or 0
-                out["size_bytes"] = pages * size
             try:
                 out["migration"] = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
             except Exception:  # noqa: BLE001
@@ -157,10 +155,9 @@ def _database_health() -> dict:
             out["rows"] = counts
     except Exception as e:  # noqa: BLE001 - report it, don't crash the health page
         out["error"] = type(e).__name__ + ": the database didn't answer."
-    host = settings.sqlalchemy_url.split("@")[-1].split("/")[0]
-    out["neon"] = "neon.tech" in host
-    if out["neon"]:
-        out["size_limit_bytes"] = 1024 * 1024 * 1024   # Neon free plan: 1 GB per project (Oct 2026)
+    out["neon"] = dbusage.on_neon()
+    if dbusage.limit_bytes():
+        out["size_limit_bytes"] = dbusage.limit_bytes()
     return out
 
 
@@ -499,6 +496,7 @@ def _temp_password() -> str:
 
 def _user_json(u: User, usage: dict) -> dict:
     return {"id": str(u.id), "email": u.email, "role": u.role, "disabled": u.disabled,
+            "must_change_password": u.must_change_password,
             "created_at": _iso(u.created_at), "last_seen_at": _iso(u.last_seen_at),
             "limits": {k: getattr(u, k) for k in appsettings.LIMIT_KEYS},
             "usage": usage}
@@ -588,17 +586,30 @@ def patch_user(user_id: uuid.UUID, body: UserPatch, admin: User = Depends(requir
     return _user_json(u, usage)
 
 
+def give_temp_password(db: Session, admin: User, u: User, via: str = "users") -> str:
+    """New temporary password: signs them out everywhere, the app asks for a new password at their next
+    sign-in, and any open "forgot password" request from them is marked done. Callers commit."""
+    password = _temp_password()
+    u.password_hash = hash_password(password)
+    u.must_change_password = True
+    _sign_out_everywhere(db, u.id)
+    db.execute(update(PasswordRequest)
+               .where(PasswordRequest.status == "open",
+                      (PasswordRequest.user_id == u.id) | (PasswordRequest.email == u.email.lower()))
+               .values(status="done", handled_at=_now(), handled_by=admin.email)
+               .execution_options(synchronize_session=False))
+    audit(db, admin, "user.reset_password", u.email, via=via)
+    return password
+
+
 @router.post("/users/{user_id}/reset-password")
 def reset_password(user_id: uuid.UUID, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     u = _user_or_404(db, user_id)
     if u.id == admin.id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Change your own password under Account.")
-    password = _temp_password()
-    u.password_hash = hash_password(password)
-    _sign_out_everywhere(db, u.id)
-    audit(db, admin, "user.reset_password", u.email)
+    password = give_temp_password(db, admin, u)
     db.commit()
-    return {"password": password}
+    return {"password": password, "email": u.email}
 
 
 @router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)

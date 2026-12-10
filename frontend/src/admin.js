@@ -33,7 +33,10 @@ const ICONS = {
   edit: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   power: '<path d="M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10"/>',
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
-  zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>'
+  zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
+  db: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+  mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 6-10 7L2 6"/>'
 };
 const ic = n => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[n] || '') + '</svg>';
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -150,12 +153,13 @@ async function busy(btn, fn) {
 }
 
 // ---------------------------------------------------------------- state and routing
-const S = { me: null, view: 'overview', settings: null, users: { q: '', show: 'all', sort: 'created', offset: 0, data: null }, auditOffset: 0 };
+const S = { me: null, view: 'overview', settings: null, alerts: null, users: { q: '', show: 'all', sort: 'created', offset: 0, data: null, requests: null }, auditOffset: 0 };
 const VIEWS = [
   ['overview', 'grid', 'Overview'],
   ['cloud', 'cloud', 'Forge Cloud'],
   ['users', 'users', 'Users'],
   ['access', 'sliders', 'Limits and access'],
+  ['database', 'db', 'Database'],
   ['system', 'activity', 'System'],
   ['audit', 'list', 'Audit log'],
   ['account', 'user', 'Account']
@@ -224,6 +228,7 @@ async function start() {
   try { S.me = await api.me(); } catch (e) { return showSignIn(e.status === 401 ? '' : e.message); }
   if (S.me.role !== 'admin') return notAdmin();
   try { S.settings = await api.admin('GET', '/settings'); } catch (e) { S.settings = null; }
+  try { S.alerts = await api.admin('GET', '/alerts'); } catch (e) { S.alerts = null; }
   route();
 }
 api.onSignedOut(() => { S.me = null; showSignIn('Your session ended. Please sign in again.'); });
@@ -233,7 +238,7 @@ function renderShell() {
   const m = S.settings && S.settings.maintenance;
   setRoot('<div class="shell"><aside class="side">' +
     '<a class="brand" href="#overview"><span class="mark">' + markSVG() + '</span>Forge <span class="chip accent">Admin</span></a>' +
-    VIEWS.slice(0, 6).map(v => '<a class="nav ' + (S.view === v[0] ? 'on' : '') + '" href="#' + v[0] + '">' + ic(v[1]) + '<span class="label">' + v[2] + '</span></a>').join('') +
+    VIEWS.filter(v => v[0] !== 'account').map(v => '<a class="nav ' + (S.view === v[0] ? 'on' : '') + '" href="#' + v[0] + '" data-nav="' + v[0] + '">' + ic(v[1]) + '<span class="label">' + v[2] + '</span></a>').join('') +
     '<div class="side-sep"></div>' +
     '<div class="side-foot">' +
     '<a class="nav ' + (S.view === 'account' ? 'on' : '') + '" href="#account">' + ic('user') + '<span class="label">Account</span></a>' +
@@ -242,10 +247,34 @@ function renderShell() {
     '<div class="side-user" title="' + esc(S.me.email) + '">' + esc(S.me.email) + '</div></div></aside>' +
     '<main class="main"><div class="page">' +
     (m ? '<div class="banner warn">' + ic('alert') + '<span class="grow"><b>Maintenance mode is on.</b> People can open their chats but can\'t start new answers.</span><button class="btn sm" id="mOff">Turn off</button></div>' : '') +
-    '<div id="view"><div class="boot" style="min-height:40vh">Loading…</div></div></div></main></div>');
+    '<div id="alertBox"></div><div id="view"><div class="boot" style="min-height:40vh">Loading…</div></div></div></main></div>');
   $('#signOut').addEventListener('click', async e => { e.preventDefault(); await api.logout(); S.me = null; showSignIn(); });
   const off = $('#mOff');
   if (off) off.addEventListener('click', () => busy(off, () => saveSettings({ maintenance: false }, 'Maintenance mode is off')));
+  paintAlerts();
+}
+
+// ---------------------------------------------------------------- alerts on every page: database 80% full, password requests
+function usageText(u) {
+  return fmtBytes(u.size_bytes) + (u.limit_bytes ? ' of ' + fmtBytes(u.limit_bytes) : '');
+}
+function paintAlerts() {
+  const a = S.alerts, box = $('#alertBox');
+  const nav = $('[data-nav="users"]');
+  if (nav) {
+    const old = $('.count', nav); if (old) old.remove();
+    if (a && a.password_requests_open) nav.insertAdjacentHTML('beforeend', '<span class="count badge" title="Password requests">' + a.password_requests_open + '</span>');
+  }
+  if (!box) return;
+  const d = a && a.database;
+  if (!d || (d.level !== 'warn' && d.level !== 'critical') || S.view === 'database') { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="banner ' + (d.level === 'critical' ? 'err' : 'warn') + '">' + ic('db') + '<span class="grow"><b>The database is ' + Math.round(d.percent) + '% full</b> (' + usageText(d) + '). ' +
+    (d.level === 'critical' ? 'When it is full, Forge can\'t save new chats or files. ' : '') + 'Download a backup, then delete data you don\'t need, or move to a bigger plan.</span>' +
+    '<a class="btn sm" href="#database">Open Database</a></div>';
+}
+async function refreshAlerts() {
+  try { S.alerts = await api.admin('GET', '/alerts'); } catch (e) { return; }
+  paintAlerts();
 }
 function head(title, sub, actions) {
   return '<div class="page-head"><div><h1>' + esc(title) + '</h1>' + (sub ? '<p>' + sub + '</p>' : '') + '</div>' +
@@ -269,6 +298,7 @@ async function load() {
     else if (v === 'cloud') await loadCloud();
     else if (v === 'users') await loadUsers();
     else if (v === 'access') renderAccess();
+    else if (v === 'database') await loadDatabase();
     else if (v === 'system') await loadSystem();
     else if (v === 'audit') await loadAudit(true);
     else if (v === 'account') renderAccount();
@@ -287,8 +317,10 @@ const SOURCE_TEXT = {
   none: 'Forge Cloud isn\'t set up yet: add a provider key and pick models.'
 };
 async function loadOverview() {
-  const [o, h] = await Promise.all([api.admin('GET', '/overview'), api.admin('GET', '/health')]);
+  const [o, h, al] = await Promise.all([api.admin('GET', '/overview'), api.admin('GET', '/health'), api.admin('GET', '/alerts').catch(() => null)]);
   if (S.view !== 'overview') return;
+  if (al) { S.alerts = al; paintAlerts(); }
+  const du = al && al.database;
   const db = h.database, fc = h.forge_cloud;
   const stat = (k, v, s) => '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="s">' + s + '</div></div>';
   view(head('Overview', 'How Forge is doing right now.', '<button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
@@ -297,7 +329,9 @@ async function loadOverview() {
     stat('Active in the last 24 h', fmtNum(o.users.active_24h), o.users.disabled ? o.users.disabled + ' turned off' : 'Signed in or used Forge') +
     stat('Forge Cloud prompts today', fmtNum(o.forge_cloud.prompts_today), fmtNum(o.answers_today_all_sources) + ' answers from all sources') +
     stat('Forge Cloud tokens today', fmtNum(o.forge_cloud.tokens_today), 'Input and output') +
-    stat('Tokens this month', fmtNum(o.forge_cloud.tokens_month), 'Forge Cloud only') + '</div>' +
+    stat('Tokens this month', fmtNum(o.forge_cloud.tokens_month), 'Forge Cloud only') +
+    (du ? stat('Database', du.percent != null ? '<a href="#database" class="' + (du.level === 'ok' ? '' : du.level === 'critical' ? 'txt-err' : 'txt-warn') + '">' + Math.round(du.percent) + '%</a>' : fmtBytes(du.size_bytes), du.percent != null ? usageText(du) + ' used' : 'Size of all data') : '') +
+    stat('Password requests', o.password_requests_open ? '<a href="#users" class="txt-warn">' + o.password_requests_open + '</a>' : '0', o.password_requests_open ? 'Waiting for a temporary password' : 'Nobody is waiting') + '</div>' +
     '<div class="grid two">' +
     '<div class="card"><div class="card-head"><div><h2>Forge Cloud</h2><p>' + esc(SOURCE_TEXT[fc.source]) + '</p></div><a class="btn sm" href="#cloud">Manage</a></div>' +
     (fc.models.length ? '<div class="rows">' + fc.models.slice(0, 6).map((m, i) => '<div class="row"><span class="num">' + (i + 1) + '</span><div class="grow"><div class="t">' + esc(m.name) + '</div><div class="sub mono">' + esc(m.id) + '</div></div><span class="chip">' + esc(m.provider) + '</span></div>').join('') +
@@ -535,7 +569,10 @@ const LIMIT_FIELDS = [
 async function loadUsers() {
   const u = S.users;
   const qs = '?q=' + encodeURIComponent(u.q) + '&show=' + u.show + '&sort=' + u.sort + '&offset=' + u.offset + '&limit=50';
-  u.data = await api.admin('GET', '/users' + qs);
+  const [data, reqs] = await Promise.all([api.admin('GET', '/users' + qs), api.admin('GET', '/password-requests').catch(() => null)]);
+  u.data = data;
+  u.requests = reqs;
+  if (reqs && S.alerts && S.alerts.password_requests_open !== reqs.open) { S.alerts.password_requests_open = reqs.open; paintAlerts(); }
   if (S.view === 'users') renderUsers();
 }
 function limitText(user, defaults) {
@@ -549,7 +586,8 @@ function renderUsers() {
     const lim = x.limits.limit_prompts_day != null ? x.limits.limit_prompts_day : d.defaults.limit_prompts_day;
     return '<tr data-id="' + x.id + '"><td><div class="email">' + esc(x.email) + (x.id === S.me.id ? ' <span class="chip">You</span>' : '') + '</div></td>' +
       '<td>' + (x.role === 'admin' ? '<span class="chip accent">' + ic('shield') + 'Admin</span>' : '<span class="muted">User</span>') + '</td>' +
-      '<td>' + (x.disabled ? '<span class="chip err"><span class="dot"></span>Turned off</span>' : '<span class="chip ok"><span class="dot"></span>Active</span>') + '</td>' +
+      '<td>' + (x.disabled ? '<span class="chip err"><span class="dot"></span>Turned off</span>' : '<span class="chip ok"><span class="dot"></span>Active</span>') +
+      (x.must_change_password ? ' <span class="chip warn" title="They signed in with a temporary password, or will: Forge asks them for a new one.">Temporary password</span>' : '') + '</td>' +
       '<td class="muted">' + ago(x.last_seen_at) + '</td>' +
       '<td class="muted">' + ago(x.created_at) + '</td>' +
       '<td class="r">' + fmtNum(x.usage.prompts_day) + '<span class="muted"> / ' + (lim == null ? '∞' : fmtNum(lim)) + '</span></td>' +
@@ -560,6 +598,7 @@ function renderUsers() {
   const filters = [['all', 'All'], ['active', 'Active today'], ['admins', 'Admins'], ['disabled', 'Turned off']];
   view(head('Users', 'Everyone with a Forge account. Usage shows Forge Cloud only: answers from people\'s own keys and local models cost you nothing.',
     '<button class="btn primary" id="addUser">' + ic('plus') + 'Add a user</button>') +
+    requestsCard(u.requests) +
     '<div class="card"><div class="toolbar"><div class="search">' + ic('search') + '<input class="input" id="uq" placeholder="Search by email" value="' + esc(u.q) + '"></div>' +
     '<div class="seg" role="tablist">' + filters.map(f => '<button data-show="' + f[0] + '" class="' + (u.show === f[0] ? 'on' : '') + '">' + f[1] + '</button>').join('') + '</div>' +
     '<select class="select" id="usort" style="width:auto;height:36px"><option value="created">Newest first</option><option value="last_seen">Recently active</option><option value="email">Email A–Z</option></select></div>' +
@@ -575,7 +614,8 @@ function renderUsers() {
   $('#prev').addEventListener('click', () => { u.offset = Math.max(0, u.offset - 50); loadUsers(); });
   $('#next').addEventListener('click', () => { u.offset += 50; loadUsers(); });
   $('#addUser').addEventListener('click', addUser);
-  $$('.tbl tbody tr').forEach(tr => {
+  wireRequests(u.requests);
+  $$('.tbl tbody tr[data-id]').forEach(tr => {
     const x = pl(tr.dataset.id);
     $('[data-menu]', tr).addEventListener('click', e => openMenu(e.currentTarget, userActions(x)));
   });
@@ -586,8 +626,8 @@ function userActions(x) {
   const items = [{ icon: 'sliders', label: 'Set limits', run: () => editLimits(x) }];
   if (!self) {
     items.push({ icon: 'key', label: 'Reset password', run: async () => {
-      if (!await confirmBox('Reset the password for ' + x.email + '?', 'Forge makes a new password for them and signs them out everywhere. You give them the new password.', 'Reset password')) return;
-      try { const r = await api.admin('POST', '/users/' + x.id + '/reset-password'); showSecret('New password for ' + x.email, 'Give this to them. They can change it after signing in.', r.password); } catch (e) { fail(e); }
+      if (!await confirmBox('Reset the password for ' + x.email + '?', 'Forge makes a temporary password and signs them out everywhere. You send it to them; at their next sign-in Forge asks them to choose their own.', 'Make temporary password')) return;
+      try { const r = await api.admin('POST', '/users/' + x.id + '/reset-password'); showTempPassword(x.email, r.password, x.disabled); await loadUsers(); } catch (e) { fail(e); }
     } });
     items.push(x.role === 'admin'
       ? { icon: 'shield', label: 'Remove admin role', run: () => patch({ role: 'user' }, x.email + ' is no longer an admin') }
@@ -644,6 +684,154 @@ function addUser() {
         else toast('Account created');
       } catch (err) { fail(err); }
     }))
+  });
+}
+
+// ---------------------------------------------------------------- forgot-password requests (on the Users page)
+function requestsCard(r) {
+  if (!r || !r.items.length) return '';
+  const rows = r.items.map(q => {
+    const acc = q.account;
+    const status = !acc ? '<span class="chip err">No account with this email</span>'
+      : acc.disabled ? '<span class="chip warn">Account turned off</span>'
+      : acc.role === 'admin' ? '<span class="chip accent">' + ic('shield') + 'Admin</span>' : '<span class="chip ok"><span class="dot"></span>Account found</span>';
+    return '<tr data-req="' + q.id + '"><td><div class="email">' + esc(q.email) + '</div>' + (q.note ? '<div class="sub">“' + esc(q.note) + '”</div>' : '') + '</td>' +
+      '<td>' + status + '</td><td class="muted" title="' + esc(when(q.created_at)) + '">' + ago(q.created_at) + '</td>' +
+      '<td class="r" style="white-space:nowrap">' + (acc && acc.role !== 'admin' ? '<button class="btn sm primary" data-answer>' + ic('key') + 'Make temporary password</button> ' : '') +
+      '<button class="btn sm ghost" data-dismiss>Dismiss</button></td></tr>';
+  }).join('');
+  return '<div class="card req-card"><div class="card-head"><div><h2>' + ic('mail') + plural(r.open, 'password request') + '</h2>' +
+    '<p>People who used “Forgot password?”. Make a temporary password, then email it to them: at their next sign-in Forge asks them to choose their own.</p></div></div>' +
+    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Email</th><th>Account</th><th>Asked</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+}
+function wireRequests(r) {
+  if (!r) return;
+  $$('tr[data-req]').forEach(tr => {
+    const q = r.items.find(x => x.id === tr.dataset.req);
+    const ans = $('[data-answer]', tr);
+    if (ans) ans.addEventListener('click', e => busy(e.currentTarget, async () => {
+      try {
+        const res = await api.admin('POST', '/password-requests/' + q.id + '/reset');
+        showTempPassword(res.email, res.password, res.disabled);
+        await loadUsers();
+        refreshAlerts();
+      } catch (err) { fail(err); }
+    }));
+    $('[data-dismiss]', tr).addEventListener('click', e => busy(e.currentTarget, async () => {
+      try { await api.admin('POST', '/password-requests/' + q.id + '/dismiss'); toast('Request dismissed'); await loadUsers(); refreshAlerts(); } catch (err) { fail(err); }
+    }));
+  });
+}
+function tempPasswordEmail(email, password) {
+  const site = location.origin + '/app/';
+  return 'Hi,\n\nHere is a temporary password for your Forge account (' + email + '):\n\n    ' + password + '\n\n' +
+    'Sign in at ' + site + ' with it. Forge will then ask you to choose your own password.\n\n' +
+    'If you didn\'t ask for this, reply to this email.\n\n— The Forge team';
+}
+function showTempPassword(email, password, disabled) {
+  const text = tempPasswordEmail(email, password);
+  const copy = async (value, label) => { try { await navigator.clipboard.writeText(value); toast(label + ' copied'); } catch (e) { toast('Select the text and copy it.', true); } };
+  modal({
+    title: 'Temporary password for ' + email, wide: true,
+    sub: 'Email it to them. Forge doesn\'t keep a readable copy, so this is the only time it is shown.',
+    body: (disabled ? '<div class="banner warn" style="margin:0 0 14px">' + ic('alert') + '<span class="grow">This account is turned off. Turn it on (Users → … → Turn account on) or they can\'t sign in.</span></div>' : '') +
+      '<div class="secret-box"><span>' + esc(password) + '</span><button class="btn sm" data-copy-pw>' + ic('copy') + 'Copy</button></div>' +
+      '<div class="field" style="margin-top:16px"><label for="mailText">Email to send</label><textarea class="input mono-soft" id="mailText" rows="9" readonly>' + esc(text) + '</textarea></div>' +
+      '<p class="muted" style="margin:10px 0 0;font-size:12.5px">They are signed out everywhere. At their next sign-in, Forge asks for a new password before anything else.</p>',
+    foot: '<a class="btn" id="mailOpen" href="#">' + ic('mail') + 'Open in email app</a><span class="grow"></span><button class="btn" data-copy-mail>' + ic('copy') + 'Copy email</button><button class="btn primary" data-close>Done</button>',
+    onMount: el => {
+      $('[data-copy-pw]', el).addEventListener('click', () => copy(password, 'Password'));
+      $('[data-copy-mail]', el).addEventListener('click', () => copy(text, 'Email'));
+      $('#mailOpen', el).href = 'mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent('Your temporary Forge password') + '&body=' + encodeURIComponent(text);
+    }
+  });
+}
+
+// ---------------------------------------------------------------- database: usage, backup, deleting data
+let dbInfo = null;
+async function loadDatabase() {
+  dbInfo = await api.admin('GET', '/database');
+  if (S.view !== 'database') return;
+  if (S.alerts) { S.alerts.database = dbInfo.usage; paintAlerts(); }
+  renderDatabase();
+}
+function renderDatabase() {
+  const d = dbInfo, u = d.usage;
+  const pct = u.percent != null ? Math.min(100, u.percent) : null;
+  const lvl = u.level === 'critical' ? 'err' : u.level === 'warn' ? 'warn' : 'ok';
+  const banner = u.level === 'critical'
+    ? '<div class="banner err">' + ic('alert') + '<span class="grow"><b>The database is almost full.</b> When it is full, Forge can\'t save new chats or files. Download a backup, then delete data you don\'t need below, or move to a bigger plan.</span></div>'
+    : u.level === 'warn'
+      ? '<div class="banner warn">' + ic('alert') + '<span class="grow"><b>The database is over ' + u.warn_percent + '% full.</b> Download a backup, then delete data you don\'t need below, or move to a bigger plan.</span></div>'
+      : '';
+  const rows = d.tables.map(t => '<tr><td><div class="mono">' + esc(t.name) + '</div><div class="sub">' + esc(t.about) + '</div></td>' +
+    '<td class="r">' + fmtNum(t.rows) + '</td><td class="r">' + (t.size_bytes != null ? fmtBytes(t.size_bytes) : '<span class="muted">—</span>') + '</td>' +
+    '<td class="r">' + (t.clearable ? '<button class="btn sm ghost danger-text" data-clear="' + esc(t.name) + '" ' + (t.rows ? '' : 'disabled') + '>' + ic('trash') + (t.name === 'file_blobs' ? 'Delete unused' : t.name === 'users' ? 'Delete non-admins' : 'Delete all rows') + '</button>'
+      : '<span class="muted" title="Managed elsewhere, or must stay">Kept</span>') + '</td></tr>').join('');
+  view(head('Database', 'How full the database is, a full backup, and deleting data. Every backup and delete is in the audit log.',
+    '<button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') + banner +
+    '<div class="grid two">' +
+    '<div class="card"><div class="card-head"><div><h2>Storage</h2><p>' + esc(d.engine === 'postgresql' ? 'PostgreSQL' + (u.neon ? ' on Neon' : '') : d.engine) + ' · schema ' + esc(d.migration || '—') + '</p></div>' +
+      (pct != null ? '<span class="chip ' + lvl + '"><span class="dot"></span>' + (u.level === 'ok' ? 'Plenty of room' : u.level === 'warn' ? 'Getting full' : 'Almost full') + '</span>' : '') + '</div>' +
+      '<div class="usage-big"><b>' + (pct != null ? Math.round(u.percent) + '%' : fmtBytes(u.size_bytes)) + '</b><span>' + (pct != null ? usageText(u) + ' used' : 'used · no plan limit set') + '</span></div>' +
+      (pct != null ? '<div class="meter big ' + lvl + '"><span style="width:' + pct + '%"></span><i style="left:' + u.warn_percent + '%" title="Warning at ' + u.warn_percent + '%"></i></div>' +
+        '<p class="hint" style="margin:10px 0 0">You get a warning on every console page at ' + u.warn_percent + '%. ' + (u.neon ? 'The limit is Neon\'s free plan (1 GB); set DB_SIZE_LIMIT_MB on the server if your plan differs.' : 'Set DB_SIZE_LIMIT_MB on the server to change the limit.') + '</p>'
+        : '<p class="hint" style="margin:10px 0 0">Set DB_SIZE_LIMIT_MB on the server to get a meter and the ' + u.warn_percent + '% warning.</p>') + '</div>' +
+    '<div class="card"><div class="card-head"><div><h2>Backup</h2><p>One JSON file with every table (not sign-in sessions). It holds password hashes and encrypted keys: keep it somewhere private.</p></div></div>' +
+      '<div class="form-foot" style="margin-top:0"><button class="btn primary" id="backup">' + ic('download') + 'Download backup</button></div>' +
+      '<div class="danger-zone"><div class="grow"><b>Delete all data</b><span>' + esc(d.all_what) + '</span></div><button class="btn danger" id="clearAll">' + ic('trash') + 'Delete all data</button></div></div></div>' +
+    '<div class="card"><div class="card-head"><div><h2>Tables</h2><p>Biggest first. Deleting rows can\'t be undone, so download a backup first.</p></div></div>' +
+    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Table</th><th class="r">Rows</th><th class="r">Size</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div></div>');
+  $('#refresh').addEventListener('click', e => busy(e.currentTarget, loadDatabase));
+  $('#backup').addEventListener('click', e => busy(e.currentTarget, downloadBackup));
+  $('#clearAll').addEventListener('click', () => clearDialog(null));
+  $$('[data-clear]').forEach(b => b.addEventListener('click', () => clearDialog(d.tables.find(t => t.name === b.dataset.clear))));
+}
+async function downloadBackup() {
+  try {
+    const r = await api.adminDownload('/database/backup');
+    const blob = await r.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'forge-backup-' + new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-') + '.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+    toast('Backup downloaded (' + fmtBytes(blob.size) + ')');
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+function clearDialog(t) {
+  const all = !t;
+  const title = all ? 'Delete all data?' : t.name === 'file_blobs' ? 'Delete unused file contents?' : 'Delete ' + (t.name === 'users' ? 'every non-admin account' : 'all rows in ' + t.name) + '?';
+  const also = !all && t.also.length ? '<p class="muted" style="margin:8px 0 0;font-size:13px">Also emptied: <span class="mono">' + t.also.map(esc).join(', ') + '</span></p>' : '';
+  modal({
+    title: title,
+    sub: esc(all ? dbInfo.all_what : t.what),
+    body: also + '<div class="banner warn" style="margin:14px 0">' + ic('alert') + '<span class="grow">This can\'t be undone. Download a backup first.</span><button class="btn sm" id="cBackup">' + ic('download') + 'Download backup</button></div>' +
+      '<div class="field"><label for="cType">Type <b class="mono">DELETE</b> to confirm</label><input class="input mono" id="cType" autocomplete="off" spellcheck="false"></div>' +
+      '<div class="field"><label for="cPw">Your admin password</label><input class="input" id="cPw" type="password" autocomplete="current-password"></div>',
+    foot: '<button class="btn" data-close>Cancel</button><button class="btn danger" id="cGo" disabled>' + ic('trash') + (all ? 'Delete all data' : 'Delete') + '</button>',
+    onMount: (el, close) => {
+      const go = $('#cGo', el);
+      const check = () => { go.disabled = !($('#cType', el).value.trim() === 'DELETE' && $('#cPw', el).value); };
+      $('#cType', el).addEventListener('input', check);
+      $('#cPw', el).addEventListener('input', check);
+      $('#cBackup', el).addEventListener('click', e => busy(e.currentTarget, downloadBackup));
+      go.addEventListener('click', () => busy(go, async () => {
+        try {
+          const body = { confirm: $('#cType', el).value.trim(), password: $('#cPw', el).value };
+          if (all) body.all = true; else body.tables = [t.name];
+          const r = await api.admin('POST', '/database/clear', body);
+          close();
+          const n = Object.values(r.deleted).reduce((a, b) => a + b, 0);
+          toast(n ? fmtNum(n) + ' rows deleted' + (r.space_reclaimed ? '' : ' · the space is freed over time') : 'Nothing to delete');
+          if (S.alerts) S.alerts.database = r.usage;
+          await loadDatabase();
+        } catch (e) { fail(e); }
+      }));
+    }
   });
 }
 
@@ -731,7 +919,8 @@ const ACTIONS = {
   'user.delete': 'Deleted an account', 'key.save': 'Saved a provider key', 'key.test': 'Tested a provider key',
   'key.delete': 'Removed a provider key', 'model.add': 'Added Forge Cloud models', 'model.update': 'Changed a model',
   'model.remove': 'Removed a model', 'model.reorder': 'Reordered models', 'settings.update': 'Changed settings',
-  'maintenance.on': 'Turned maintenance on', 'maintenance.off': 'Turned maintenance off', 'forge_cloud.clear_resting': 'Retried resting models'
+  'maintenance.on': 'Turned maintenance on', 'maintenance.off': 'Turned maintenance off', 'forge_cloud.clear_resting': 'Retried resting models',
+  'data.backup': 'Downloaded a backup', 'data.delete': 'Deleted data', 'password_request.dismiss': 'Dismissed a password request'
 };
 let audit = [];
 function detailText(d) {

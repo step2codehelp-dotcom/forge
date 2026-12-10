@@ -34,6 +34,8 @@ class User(Base):
     limit_tokens_day: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     limit_tokens_month: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     limit_streams: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Set when the admin gives this person a temporary password: the app asks for a new one at sign-in.
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     @property
     def is_admin(self) -> bool:
@@ -215,6 +217,21 @@ class AppSetting(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[object] = mapped_column(JSONType)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PasswordRequest(Base):
+    """'Forgot password' from the sign-in screen. The admin answers it with a temporary password."""
+    __tablename__ = "password_requests"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    email: Mapped[str] = mapped_column(String(320), index=True)
+    # The matching account when the request was made; None when no account has this email.
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    note: Mapped[str] = mapped_column(String(500), default="")
+    status: Mapped[str] = mapped_column(String(16), default="open")   # open | done | dismissed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    handled_by: Mapped[str] = mapped_column(String(320), default="")
+    __table_args__ = (Index("ix_password_requests_status_created", "status", "created_at"),)
 
 
 class AuditEntry(Base):

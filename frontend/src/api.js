@@ -146,8 +146,12 @@ export const api = {
   async changePassword(current, next) {
     return saveSession(await request('/api/auth/password', { method: 'POST', body: { current_password: current, new_password: next } }));
   },
+  /** "Forgot password": asks the Forge team for a temporary password. */
+  forgotPassword: (email, note) => request('/api/auth/forgot', { method: 'POST', body: { email: email, note: note || '' }, auth: false }),
   /** Admin console (the server checks the admin role on every call). */
   admin: (method, path, body) => request('/api/admin' + path, { method: method, body: body, timeout: 60000 }),
+  /** Admin console file download (the backup): returns the raw Response. */
+  adminDownload: path => request('/api/admin' + path, { stream: true, timeout: 0 }),
 
   listChats: () => request('/api/chats'),
   upsertChat: chat => request('/api/chats', { method: 'POST', body: chat }),

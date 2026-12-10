@@ -12,7 +12,7 @@ from . import __version__, bootstrap, monitoring
 from .config import get_settings
 from .db import engine
 from .ai import gateway, registry
-from .routers import admin, ai, auth, chats, keys, projects, runs, search
+from .routers import admin, admin_data, ai, auth, chats, keys, projects, runs, search
 
 settings = get_settings()
 settings.check_production()
@@ -87,3 +87,4 @@ app.include_router(keys.router)
 app.include_router(runs.router)
 app.include_router(search.router)
 app.include_router(admin.router)
+app.include_router(admin_data.router)

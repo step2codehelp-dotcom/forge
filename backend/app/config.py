@@ -70,6 +70,17 @@ class Settings(BaseSettings):
     # Load LiteLLM in the background at start-up (it takes several seconds of CPU).
     gateway_preload: bool = True
 
+    # ---------------------------------------------------------------- Forgot password and the database page
+    # Shown on the "Forgot password" screen, and where new requests are emailed (when RESEND_API_KEY is set).
+    support_email: str = ""
+    # Resend (resend.com) API key for that notification email. Empty = requests only appear in the admin console.
+    resend_api_key: str = ""
+    # Sender address. Resend's test sender works without a domain, but only to the Resend account's own address.
+    notify_from: str = "Forge <onboarding@resend.dev>"
+    # The database plan's storage limit in MB, for the usage meter and the 80% warning. 0 = Neon free (1 GB)
+    # on Neon, no limit elsewhere.
+    db_size_limit_mb: int = 0
+
     # ---------------------------------------------------------------- Error reports (Phase 6)
     # Sentry project DSN. Empty = no error reports are sent anywhere.
     sentry_dsn: str = ""

@@ -23,12 +23,18 @@ class UserOut(BaseModel):
     plan: str
     role: str = "user"
     created_at: datetime
+    must_change_password: bool = False   # signed in with a temporary password from the admin
     quota: dict | None = None   # Forge Cloud prompts today (only on /api/me)
 
 
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class ForgotPassword(BaseModel):
+    email: EmailStr
+    note: str = Field(default="", max_length=500)
 
 
 class TokenOut(BaseModel):

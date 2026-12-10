@@ -37,3 +37,5 @@ class SlidingWindow:
 
 # 10 failed logins per email + IP address in 15 minutes.
 failed_logins = SlidingWindow(limit=10, window_seconds=15 * 60)
+# "Forgot password" requests: 5 per IP address an hour.
+forgot_requests = SlidingWindow(limit=5, window_seconds=60 * 60)
