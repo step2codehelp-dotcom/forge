@@ -1,31 +1,54 @@
-# Builds Forge for Windows and puts the installer on a draft GitHub Release.
-# Start it by pushing a tag like desktop-v0.4.0 (it must match the version in
-# desktop/src-tauri/Cargo.toml), or run it by hand from the Actions tab.
+# Builds Forge for Windows and publishes it as a GitHub Release, by itself.
+#
+# It runs after every push to main that changes the app (frontend/, desktop/ or templates/),
+# and by hand from the Actions tab. Each run takes the next version number: the first two
+# numbers come from desktop/src-tauri/Cargo.toml, the last goes up by one from the newest
+# desktop-v* release (0.4.0, 0.4.1, 0.4.2 ...). To start 0.5.0, put 0.5.0 in Cargo.toml.
+#
+# The release holds the installer twice, as Forge_<version>_x64-setup.exe and as
+# Forge-Setup.exe, so .../releases/latest/download/Forge-Setup.exe is always the newest.
+# It is published only once everything is built and uploaded. Installed apps then show
+# "Forge <version> is ready to install" with a Restart and update button.
 #
 # Needs (Settings > Secrets and variables > Actions), see desktop/README.md:
 #   secret   TAURI_SIGNING_PRIVATE_KEY           updater signing key (from `tauri signer generate`)
 #   secret   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
 #   variable TAURI_UPDATER_PUBKEY                the matching public key (the .key.pub file's text)
 #   variable FORGE_API_URL                       the backend address, e.g. https://forge-api.onrender.com
-# The release is a draft: check it, then press Publish. Installed apps update from the
-# latest published release.
+# Optional: variable DESKTOP_AUTO_RELEASE = off  stops the release after each push (by hand still works).
 
 name: Desktop release
 
 on:
   push:
-    tags: ['desktop-v*']
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'desktop/**'
+      - 'templates/**'
+      - '.github/workflows/desktop-release.yml'
+      # Not part of the Windows app:
+      - '!frontend/tests/**'
+      - '!frontend/admin/**'
+      - '!frontend/classic/**'
+      - '!frontend/index.html'
+      - '!frontend/src/home.js'
+      - '!frontend/src/home.css'
+      - '!frontend/src/admin.js'
+      - '!frontend/src/admin.css'
+      - '!desktop/README.md'
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: desktop-release-${{ github.ref }}
+  group: desktop-release       # one release at a time; a newer push waits, older waiting ones are dropped
   cancel-in-progress: false
 
 jobs:
   windows:
+    if: github.event_name == 'workflow_dispatch' || vars.DESKTOP_AUTO_RELEASE != 'off'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -48,19 +71,42 @@ jobs:
         with:
           workspaces: desktop/src-tauri -> target
 
-      - name: Check settings and version
+      - name: Check settings and pick the version
         env:
           PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
           API_URL: ${{ vars.FORGE_API_URL }}
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if (-not $env:PUBKEY) { throw 'Set the TAURI_UPDATER_PUBKEY variable (see desktop/README.md).' }
           if (-not $env:API_URL) { throw 'Set the FORGE_API_URL variable (see desktop/README.md).' }
           if ($env:HAS_KEY -ne 'true') { throw 'Set the TAURI_SIGNING_PRIVATE_KEY secret (see desktop/README.md).' }
-          $version = (Select-String -Path desktop/src-tauri/Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          "Cargo.toml version: $version"
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "desktop-v$version") {
-            throw "The tag $env:GITHUB_REF_NAME doesn't match the version $version in desktop/src-tauri/Cargo.toml."
+          $toml = 'desktop/src-tauri/Cargo.toml'
+          $m = Select-String -Path $toml -Pattern '^version = "(\d+)\.(\d+)\.(\d+)"' | Select-Object -First 1
+          if (-not $m) { throw "No version = ""x.y.z"" line in $toml." }
+          $major = [int]$m.Matches[0].Groups[1].Value
+          $minor = [int]$m.Matches[0].Groups[2].Value
+          $patch = [int]$m.Matches[0].Groups[3].Value
+          # The newest released x.y.N (a published release has a tag; a draft doesn't).
+          $tags = git ls-remote --tags origin "refs/tags/desktop-v$major.$minor.*"
+          if ($LASTEXITCODE) { throw 'Could not read the tags.' }
+          $last = -1
+          foreach ($line in $tags) {
+            if ($line -match "refs/tags/desktop-v$major\.$minor\.(\d+)$") { $last = [Math]::Max($last, [int]$Matches[1]) }
+          }
+          $version = "$major.$minor.$([Math]::Max($patch, $last + 1))"
+          "Cargo.toml says $major.$minor.$patch; newest release tag x.y.$last; this build: $version"
+          # For this build only: the app, the installer's name and latest.json all read Cargo.toml.
+          $text = Get-Content $toml -Raw
+          $text = ([regex]'(?m)^version = "[^"]*"').Replace($text, "version = ""$version""", 1)
+          Set-Content -Path $toml -Value $text -NoNewline -Encoding utf8NoBOM
+          # A draft with this version is left over from a failed run: remove it.
+          $drafts = gh release list --json tagName,isDraft --limit 100 | ConvertFrom-Json
+          foreach ($d in $drafts) {
+            if ($d.isDraft -and $d.tagName -eq "desktop-v$version") {
+              gh release delete "desktop-v$version" --yes
+              if ($LASTEXITCODE) { throw 'Could not remove the old draft.' }
+            }
           }
           "FORGE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
@@ -91,6 +137,7 @@ jobs:
           "RELEASE_CONF=$($path -replace '\\', '/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build the installer and draft the release
+        id: build
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -102,9 +149,29 @@ jobs:
           projectPath: desktop
           tauriScript: npm run tauri   # tauri-action adds the "--" npm needs before the build flags
           args: --config ${{ env.RELEASE_CONF }}
-          tagName: desktop-v__VERSION__
-          releaseName: Forge for Windows __VERSION__
-          releaseBody: See the assets below to download and install Forge for Windows.
-          releaseDraft: true
+          tagName: desktop-v${{ env.FORGE_VERSION }}
+          releaseName: Forge for Windows ${{ env.FORGE_VERSION }}
+          releaseBody: |
+            Download **Forge-Setup.exe** below and run it. Windows 10 and 11, 64-bit.
+            Already installed? Forge offers this version by itself: press **Restart and update**.
+
+            Built from ${{ github.sha }}.
+          releaseDraft: true           # published by the next step, once everything is uploaded
           prerelease: false
           includeUpdaterJson: true
+
+      - name: Add Forge-Setup.exe and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACTS: ${{ steps.build.outputs.artifactPaths }}
+        run: |
+          $tag = "desktop-v$env:FORGE_VERSION"
+          $exe = @($env:ARTIFACTS | ConvertFrom-Json) | Where-Object { $_ -like '*-setup.exe' } | Select-Object -First 1
+          if (-not $exe) { throw "No installer among the build's files: $env:ARTIFACTS" }
+          $fixed = Join-Path $env:RUNNER_TEMP 'Forge-Setup.exe'
+          Copy-Item $exe $fixed
+          gh release upload $tag $fixed --clobber
+          if ($LASTEXITCODE) { throw 'Could not upload Forge-Setup.exe.' }
+          gh release edit $tag --draft=false --latest
+          if ($LASTEXITCODE) { throw 'Could not publish the release.' }
+          "Published Forge for Windows $env:FORGE_VERSION"

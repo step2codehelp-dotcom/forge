@@ -160,31 +160,18 @@ Nothing below has been done for you. No keys, accounts, releases or certificates
 
 4. **The workflow** is `forge/.github/workflows/desktop-release.yml`. It must sit in `.github/workflows/` at the root of the repository. If the repository root is a folder above `forge/`, move the file there and add `forge/` in front of the paths in it.
 
-5. **Release a version:**
-   1. Set the new version in `desktop/src-tauri/Cargo.toml` (`version = "0.4.1"`).
-   2. Commit it.
-   3. Push a matching tag:
-
-      ```powershell
-      git tag desktop-v0.4.1
-      ```
-
-      ```powershell
-      git push origin desktop-v0.4.1
-      ```
-
-   The workflow:
-   1. checks the tag matches `Cargo.toml`
+5. **Releases.** The workflow runs after every push to `main` that changes the app (`frontend/`, `desktop/` or `templates/`), and by hand with **Run workflow**. It:
+   1. picks the version: `major.minor` from `desktop/src-tauri/Cargo.toml`, and the next patch after the newest `desktop-v*` tag (0.4.1, 0.4.2 ...). To start 0.5, set `version = "0.5.0"`.
    2. builds the frontend with `FORGE_API_URL`
    3. runs `cargo test`
    4. turns on signed updates with your public key
-   5. creates a **draft** release with the installer, its `.sig` file and `latest.json`
+   5. drafts a release with the installer, its `.sig` file and `latest.json`, adds a copy of the installer named `Forge-Setup.exe`, then publishes it
 
-   Install the draft's installer on a PC, then press **Publish**.
+   The variable `DESKTOP_AUTO_RELEASE` = `off` stops the release after each push; **Run workflow** still works.
 
-6. **Updates.** Installed apps read `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`, so publishing a release is what makes the update available. The web app checks with `updates.check()` and installs with `updates.install()`. The installer runs in passive mode and Forge restarts.
+6. **Updates.** Installed apps read `https://github.com/<owner>/<repo>/releases/latest/download/latest.json`, so publishing a release is what makes the update available. The web app checks with `updates.check()` a few seconds after start and offers **Restart and update**, which calls `updates.install()`. The installer runs in passive mode and Forge restarts.
 
-7. **Home page download button.** Set `VITE_DESKTOP_DOWNLOAD_URL` to the installer's link on the release page, and `VITE_DESKTOP_VERSION` to the version, then rebuild the site.
+7. **Home page download button.** `frontend/src/home.js` asks the GitHub API for the newest published `desktop-v*` release of `VITE_DESKTOP_REPO` (default `step2codehelp-dotcom/forge`) and links its installer, so it needs no change per version. `https://github.com/<owner>/<repo>/releases/latest/download/Forge-Setup.exe` always downloads the newest one.
 
 8. **Optional: a Windows code-signing certificate.** Without one, SmartScreen shows "Windows protected your PC / Unknown publisher" the first time someone runs the installer; **More info › Run anyway** gets past it.
    - Signing needs an OV or EV certificate, or Azure Trusted Signing.

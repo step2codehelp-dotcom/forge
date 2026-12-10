@@ -101,7 +101,7 @@ https://forge-web-xxxx.onrender.com,http://tauri.localhost
 The home page is at forge-web's address, the app at `/app/` and the admin console at `/admin/`. `render.yaml` also gives the site its security headers and long caching for `/assets/`.
 
 - **Your own domain:** add it under **forge-web → Settings → Custom Domains**, then add it to `CORS_ORIGINS` too.
-- **Windows download button:** once the desktop app is released, set `VITE_DESKTOP_DOWNLOAD_URL` and `VITE_DESKTOP_VERSION` on forge-web and redeploy it (section 8). Until then the button says the Windows app is on its way.
+- **Windows download button:** nothing to set. The home page asks GitHub for the newest Windows release each visit (section 8), so a new version needs no redeploy. Until there is one, the button says the Windows app is on its way. If your repository isn't `step2codehelp-dotcom/forge`, set `VITE_DESKTOP_REPO` on forge-web to yours (`owner/name`).
 
 ## 3b. Optional: the website on Cloudflare Pages instead
 
@@ -109,7 +109,7 @@ Cloudflare Pages has no bandwidth limit, so use it if your traffic outgrows Rend
 
 1. At dash.cloudflare.com, open **Workers & Pages → Create → Pages → Connect to Git**, and pick the same repository.
 2. Build settings: framework preset **Vite** (or None), root directory `frontend`, build command `npm run build`, output directory `dist`.
-3. Environment variables (Production): `VITE_API_URL` = forge-api's address, `NODE_VERSION` = `22`, and the optional `VITE_DESKTOP_DOWNLOAD_URL`, `VITE_DESKTOP_VERSION` and `VITE_SENTRY_DSN`.
+3. Environment variables (Production): `VITE_API_URL` = forge-api's address, `NODE_VERSION` = `22`, and the optional `VITE_DESKTOP_REPO` and `VITE_SENTRY_DSN`.
 4. Save and deploy. The site is at `https://<project>.pages.dev`. Its security headers come from `frontend/public/_headers`.
 5. Put the Pages address in forge-api's `CORS_ORIGINS` instead of forge-web's.
 6. To stop running forge-web, delete its block from `render.yaml` and push, then delete the service in Render (**forge-web → Settings → Delete**).
@@ -253,25 +253,18 @@ npx tauri signer generate -w "$HOME\.tauri\forge-updater.key"
 | `FORGE_API_URL` | Variable | forge-api's address, for example `https://forge-api-xxxx.onrender.com` (no slash at the end) |
 
 3. **Check `CORS_ORIGINS`** on forge-api includes `http://tauri.localhost` (step 3 adds it). The installed app loads from that address.
-4. **Build a release.** The version is in `desktop/src-tauri/Cargo.toml` (now `0.4.0`). Commit and push, then push a tag with the same version:
+4. **Releases build themselves.** Every push to `main` that changes the app (`frontend/`, `desktop/` or `templates/`) starts the "Desktop release" run in the **Actions** tab. You can also start it there by hand (**Run workflow**). It takes about 15 minutes:
+   - picks the next version: the first two numbers from `desktop/src-tauri/Cargo.toml` (now `0.4`), the last one up by one from the newest release (0.4.1, 0.4.2 ...). Put `0.5.0` in `Cargo.toml` to start 0.5.
+   - checks the settings, runs the Rust tests and builds the installer with `FORGE_API_URL`
+   - signs the update and publishes "Forge for Windows 0.4.x" with `Forge_0.4.x_x64-setup.exe`, the same file as `Forge-Setup.exe`, the `.sig` file and `latest.json`
+5. **Installed apps update themselves.** A few seconds after it starts, Forge checks for a newer release and shows **Restart and update**.
+6. **The Download button finds it too.** The home page asks GitHub for the newest release, so the button always offers the latest installer. `https://github.com/OWNER/REPO/releases/latest/download/Forge-Setup.exe` is a link that never changes, for anywhere else.
 
-```powershell
-git tag desktop-v0.4.0
-```
-
-```powershell
-git push origin desktop-v0.4.0
-```
-
-   The **Actions** tab shows the "Desktop release" run. It checks the settings and that the tag matches `Cargo.toml`, runs the Rust tests, builds the installer with `FORGE_API_URL`, signs the update and creates a **draft** release, "Forge for Windows 0.4.0", with `Forge_0.4.0_x64-setup.exe`, its `.sig` file and `latest.json`.
-5. **Test, then publish.** Open the draft under **Releases**, download the installer, install it and sign in. If it works, press **Publish release**.
-6. **Turn on the Download button.** Copy the installer's link from the release page. On **forge-web → Environment**, set `VITE_DESKTOP_DOWNLOAD_URL` to it and `VITE_DESKTOP_VERSION` to `0.4.0`, then **Save, rebuild, and deploy**. Until then the home page's button says the Windows app is on its way.
-
-**Later versions:** raise `version` in `Cargo.toml` (for example `0.4.1`), commit and push, push the tag `desktop-v0.4.1`, test the draft and publish it. Installed apps find the update and install it themselves (Forge restarts). Also update `VITE_DESKTOP_DOWNLOAD_URL` and `VITE_DESKTOP_VERSION`: the installer's file name includes the version.
+Every change to the app goes out to everyone this way, so try it in the browser first. To pause automatic releases, add the variable `DESKTOP_AUTO_RELEASE` = `off` (Settings → Secrets and variables → Actions → Variables); **Run workflow** still makes one when you want it.
 
 **What your users see:** the app runs on Windows 10 and 11, 64-bit. Without a paid code-signing certificate, Windows shows "Windows protected your PC" the first time; **More info → Run anyway** gets past it (a certificate removes it: `desktop/README.md`, Release step 8). They sign in with the same account as on the website, or use the app without an account, and then everything stays on that PC.
 
-**If the run fails,** open it in the Actions tab: the first failing step says what's missing, for example "Set the FORGE_API_URL variable", or that the tag doesn't match the version in `Cargo.toml`.
+**If the run fails,** open it in the Actions tab: the first failing step says what's missing, for example "Set the FORGE_API_URL variable". Nothing is published by a failed run; the next push or **Run workflow** tries the same version again.
 
 ## Environment variables
 
@@ -304,5 +297,5 @@ git push origin desktop-v0.4.0
 | `ALLOW_PRIVATE_URLS` | forge-api | `1` lets "My key" base URLs point at private networks (for self-hosting inside a company). Off in production by default. |
 | `VITE_API_URL` | forge-web | forge-api's address, which the website calls. Built into the site: redeploy forge-web after changing it. |
 | `VITE_SENTRY_DSN` | forge-web | Sentry project for web app error reports. Empty = none are sent. |
-| `VITE_DESKTOP_DOWNLOAD_URL`, `VITE_DESKTOP_VERSION` | forge-web | Windows installer link and version for the home page. |
+| `VITE_DESKTOP_REPO` | forge-web | The GitHub repository (`owner/name`) whose newest Windows release the home page offers. Default `step2codehelp-dotcom/forge`. `VITE_DESKTOP_DOWNLOAD_URL` with `VITE_DESKTOP_VERSION` sets a fixed link instead. |
 | `NODE_VERSION`, `SKIP_INSTALL_DEPS` | forge-web | Set by `render.yaml`: Node 22, and the build command installs exactly what `package-lock.json` lists. |

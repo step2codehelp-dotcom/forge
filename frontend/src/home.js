@@ -48,10 +48,13 @@ if (signedIn) {
 }
 
 // ---------------------------------------------------------------- Download for Windows
-// Set VITE_DESKTOP_DOWNLOAD_URL to the installer, for example
-// https://github.com/OWNER/REPO/releases/latest/download/Forge-Setup.exe
-const DOWNLOAD_URL = (import.meta.env.VITE_DESKTOP_DOWNLOAD_URL || '').trim();
-const VERSION = (import.meta.env.VITE_DESKTOP_VERSION || '').trim();
+// The button finds the newest published "Forge for Windows" release on GitHub by itself
+// (.github/workflows/desktop-release.yml publishes one after every change to the app), so a
+// new version needs no change here. VITE_DESKTOP_REPO is the repository (owner/name).
+// VITE_DESKTOP_DOWNLOAD_URL, with VITE_DESKTOP_VERSION, sets a fixed link instead.
+const FIXED_URL = (import.meta.env.VITE_DESKTOP_DOWNLOAD_URL || '').trim();
+const FIXED_VERSION = (import.meta.env.VITE_DESKTOP_VERSION || '').trim();
+const REPO = (import.meta.env.VITE_DESKTOP_REPO || 'step2codehelp-dotcom/forge').trim();
 const modal = document.getElementById('dlModal');
 let lastFocus = null;
 function openModal() {
@@ -68,21 +71,52 @@ function closeModal() {
 modal.addEventListener('click', e => { if (e.target === modal || e.target.closest('[data-close]')) closeModal(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !modal.hidden) closeModal(); });
 
-document.querySelectorAll('[data-download]').forEach(a => {
-  if (DOWNLOAD_URL) {
-    a.href = DOWNLOAD_URL;
+// Until a release is found, the buttons open "The Windows app is on its way".
+let downloadUrl = '';
+document.querySelectorAll('[data-download]').forEach(a => a.addEventListener('click', e => {
+  if (!downloadUrl) { e.preventDefault(); openModal(); }
+}));
+function enableDownload(url, version) {
+  downloadUrl = url;
+  document.querySelectorAll('[data-download]').forEach(a => {
+    a.href = url;
     a.setAttribute('download', '');
     a.rel = 'noopener';
-  } else {
-    a.addEventListener('click', e => { e.preventDefault(); openModal(); });
-  }
-});
-if (DOWNLOAD_URL) {
+  });
   document.body.classList.add('dl-ready');
   const status = document.getElementById('dlStatus');
-  if (status) status.textContent = VERSION ? 'Version ' + VERSION : 'Ready to download';
+  if (status) status.textContent = version ? 'Version ' + version : 'Ready to download';
+  if (version) document.getElementById('dlMeta').textContent = 'Version ' + version + ' · Windows 10 and 11 · 64-bit · free during the beta';
 }
-if (VERSION) document.getElementById('dlMeta').textContent = 'Version ' + VERSION + ' · Windows 10 and 11 · 64-bit · free during the beta';
+
+/** The newest published desktop release as { url, version }, or null when there is none yet.
+ *  Kept for 10 minutes in this tab: GitHub answers 60 lookups an hour per visitor. */
+async function latestDesktopRelease() {
+  const key = 'forge.desktopRelease.' + REPO;
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(key) || 'null');
+    if (kept && Date.now() - kept.at < 10 * 60 * 1000) return kept.release;
+  } catch (e) { /* storage off */ }
+  const res = await fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=20', { headers: { Accept: 'application/vnd.github+json' } });
+  if (!res.ok) throw new Error('GitHub answered ' + res.status);
+  let release = null;
+  for (const r of await res.json()) {
+    if (r.draft || r.prerelease || !/^desktop-v/.test(r.tag_name || '')) continue;
+    const assets = r.assets || [];
+    const exe = assets.find(a => /_x64-setup\.exe$/i.test(a.name)) || assets.find(a => a.name === 'Forge-Setup.exe');
+    if (exe) { release = { url: exe.browser_download_url, version: r.tag_name.replace(/^desktop-v/, '') }; break; }
+  }
+  try { sessionStorage.setItem(key, JSON.stringify({ at: Date.now(), release })); } catch (e) { /* storage off */ }
+  return release;
+}
+
+if (FIXED_URL) enableDownload(FIXED_URL, FIXED_VERSION);
+else if (/^[\w.-]+\/[\w.-]+$/.test(REPO)) {
+  latestDesktopRelease().then(r => { if (r) enableDownload(r.url, r.version); }, () => {
+    // GitHub didn't answer (offline, blocked, rate limit): the fixed name always points at the newest.
+    enableDownload('https://github.com/' + REPO + '/releases/latest/download/Forge-Setup.exe', '');
+  });
+}
 if (!/Windows/i.test(navigator.userAgent)) {
   const os = document.getElementById('dlOs');
   os.hidden = false;

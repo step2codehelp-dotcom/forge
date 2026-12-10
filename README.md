@@ -266,7 +266,7 @@ forge/
 
 Forge runs free on **Neon** (database) and **Render** (API and website) from the Blueprint in [`render.yaml`](render.yaml). Every step, every setting and the Windows release are in **[docs/DEPLOY.md](docs/DEPLOY.md)**.
 
-The Windows app is built by GitHub Actions when you push a `desktop-v*` tag. How to build it on your PC: [desktop/README.md](desktop/README.md).
+Every change to the app also makes a new Windows version: GitHub Actions builds and publishes it, installed apps offer **Restart and update**, and the website's Download button picks it up. How to build it on your PC: [desktop/README.md](desktop/README.md).
 
 ## Tests
 

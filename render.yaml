@@ -92,8 +92,9 @@ services:
         value: "22"
       - key: SKIP_INSTALL_DEPS     # the build command installs exactly what package-lock.json lists
         value: "true"
-      # Add later in the dashboard: VITE_DESKTOP_DOWNLOAD_URL and VITE_DESKTOP_VERSION (the Windows installer),
-      # VITE_SENTRY_DSN (error reports). They are read when the site is built, so redeploy after changing them.
+      # Optional, in the dashboard: VITE_DESKTOP_REPO (owner/name whose newest Windows release the Download
+      # button offers; default step2codehelp-dotcom/forge), VITE_SENTRY_DSN (error reports). They are read
+      # when the site is built, so redeploy after changing them.
     headers:                       # the same rules as frontend/public/_headers (used only by Cloudflare Pages)
       - path: /*
         name: X-Content-Type-Options
