@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>My App</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="app">
+      <h1>My list</h1>
+      <form class="add" id="addForm">
+        <input id="title" placeholder="Add an item" aria-label="New item" />
+        <button type="submit">Add</button>
+      </form>
+      <p class="error" id="error" hidden></p>
+      <ul class="items" id="items"></ul>
+      <p class="muted" id="empty" hidden>Nothing here yet.</p>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

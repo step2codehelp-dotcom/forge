@@ -1,0 +1,11 @@
+{
+  "id": "react-express-postgres",
+  "name": "React + Express + Postgres",
+  "description": "Template A with a Postgres database that runs in Docker. For apps that need a real database server.",
+  "needs": "Node.js LTS and Docker Desktop",
+  "start": [
+    "docker compose up -d",
+    "npm install",
+    "npm run dev"
+  ]
+}

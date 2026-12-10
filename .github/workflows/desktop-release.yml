@@ -1,0 +1,110 @@
+# Builds Forge for Windows and puts the installer on a draft GitHub Release.
+# Start it by pushing a tag like desktop-v0.4.0 (it must match the version in
+# desktop/src-tauri/Cargo.toml), or run it by hand from the Actions tab.
+#
+# Needs (Settings > Secrets and variables > Actions), see desktop/README.md:
+#   secret   TAURI_SIGNING_PRIVATE_KEY           updater signing key (from `tauri signer generate`)
+#   secret   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+#   variable TAURI_UPDATER_PUBKEY                the matching public key (the .key.pub file's text)
+#   variable FORGE_API_URL                       the backend address, e.g. https://forge-api.onrender.com
+# The release is a draft: check it, then press Publish. Installed apps update from the
+# latest published release.
+
+name: Desktop release
+
+on:
+  push:
+    tags: ['desktop-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Check settings and version
+        env:
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          API_URL: ${{ vars.FORGE_API_URL }}
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if (-not $env:PUBKEY) { throw 'Set the TAURI_UPDATER_PUBKEY variable (see desktop/README.md).' }
+          if (-not $env:API_URL) { throw 'Set the FORGE_API_URL variable (see desktop/README.md).' }
+          if ($env:HAS_KEY -ne 'true') { throw 'Set the TAURI_SIGNING_PRIVATE_KEY secret (see desktop/README.md).' }
+          $version = (Select-String -Path desktop/src-tauri/Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          "Cargo.toml version: $version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "desktop-v$version") {
+            throw "The tag $env:GITHUB_REF_NAME doesn't match the version $version in desktop/src-tauri/Cargo.toml."
+          }
+          "FORGE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install the web app's packages
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install the Tauri CLI
+        working-directory: desktop
+        run: npm ci
+
+      - name: Rust tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+      - name: Turn on signed updates for this build
+        env:
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: |
+          $conf = @{
+            bundle  = @{ createUpdaterArtifacts = $true }
+            plugins = @{ updater = @{
+              pubkey    = $env:PUBKEY.Trim()
+              endpoints = @("https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/latest.json")
+            } }
+          }
+          $path = Join-Path $env:RUNNER_TEMP 'tauri.release.conf.json'
+          $conf | ConvertTo-Json -Depth 6 | Out-File -FilePath $path -Encoding utf8NoBOM
+          "RELEASE_CONF=$($path -replace '\\', '/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build the installer and draft the release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # desktop/scripts/build-frontend.mjs builds the frontend with this server address first.
+          VITE_API_URL: ${{ vars.FORGE_API_URL }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: desktop
+          tauriScript: npm run tauri --
+          args: --config ${{ env.RELEASE_CONF }}
+          tagName: desktop-v__VERSION__
+          releaseName: Forge for Windows __VERSION__
+          releaseBody: See the assets below to download and install Forge for Windows.
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true

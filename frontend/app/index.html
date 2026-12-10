@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Forge · Workspace</title>
+<meta name="theme-color" content="#0B0A08">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='ft' x1='0' y1='0' x2='0' y2='32' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%232B241C'/%3E%3Cstop offset='1' stop-color='%230C0A08'/%3E%3C/linearGradient%3E%3CradialGradient id='fg' cx='16' cy='22' r='14' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%23FF7A45' stop-opacity='.45'/%3E%3Cstop offset='1' stop-color='%23FF6B3D' stop-opacity='0'/%3E%3C/radialGradient%3E%3ClinearGradient id='fr' x1='0' y1='0' x2='0' y2='32' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%23F7E3B6' stop-opacity='.85'/%3E%3Cstop offset='.55' stop-color='%23E6C07A' stop-opacity='.2'/%3E%3Cstop offset='1' stop-color='%23E6C07A' stop-opacity='.1'/%3E%3C/linearGradient%3E%3ClinearGradient id='fm' x1='7' y1='6' x2='25' y2='26' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%23FCEDC8'/%3E%3Cstop offset='.48' stop-color='%23E9B966'/%3E%3Cstop offset='1' stop-color='%23FF6B3D'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23ft)'/%3E%3Crect width='32' height='32' rx='8' fill='url(%23fg)'/%3E%3Crect x='.5' y='.5' width='31' height='31' rx='7.5' fill='none' stroke='url(%23fr)'/%3E%3Cg transform='translate(16 16) scale(.9) translate(-16.5 -15.5)'%3E%3Cpath d='M5 13h16c1 2.6 3.4 3.9 7 4v1.8h-7.2l-2 3.2h3.4V25H9.8v-3h3.4l-2-3.4C7.8 18 5.7 16.3 5 13z' fill='url(%23fm)'/%3E%3Cpath d='M15 5.5v3M19.6 6.6l-1.3 2.6M10.4 6.6l1.3 2.6' stroke='url(%23fm)' stroke-width='1.9' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E">
+<!-- Linked here, not imported from the script, so the page never shows without its styles. -->
+<link rel="stylesheet" href="/src/fonts.css">
+<link rel="stylesheet" href="/src/styles.css">
+</head>
+<body>
+
+<div class="auth" id="auth" hidden></div>
+<div class="boot" id="boot"><span class="mark"><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="fmBoott" x1="0" y1="0" x2="0" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2B241C"/><stop offset="1" stop-color="#0C0A08"/></linearGradient><radialGradient id="fmBootg" cx="16" cy="22" r="14" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FF7A45" stop-opacity=".45"/><stop offset="1" stop-color="#FF6B3D" stop-opacity="0"/></radialGradient><linearGradient id="fmBootr" x1="0" y1="0" x2="0" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#F7E3B6" stop-opacity=".85"/><stop offset=".55" stop-color="#E6C07A" stop-opacity=".2"/><stop offset="1" stop-color="#E6C07A" stop-opacity=".1"/></linearGradient><linearGradient id="fmBootm" x1="7" y1="6" x2="25" y2="26" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FCEDC8"/><stop offset=".48" stop-color="#E9B966"/><stop offset="1" stop-color="#FF6B3D"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#fmBoott)"/><rect width="32" height="32" rx="8" fill="url(#fmBootg)"/><rect x=".5" y=".5" width="31" height="31" rx="7.5" fill="none" stroke="url(#fmBootr)"/><g transform="translate(16 16) scale(.9) translate(-16.5 -15.5)"><path d="M5 13h16c1 2.6 3.4 3.9 7 4v1.8h-7.2l-2 3.2h3.4V25H9.8v-3h3.4l-2-3.4C7.8 18 5.7 16.3 5 13z" fill="url(#fmBootm)"/><path d="M15 5.5v3M19.6 6.6l-1.3 2.6M10.4 6.6l1.3 2.6" stroke="url(#fmBootm)" stroke-width="1.9" stroke-linecap="round"/></g></svg></span><span id="bootText">Loading Forge…</span></div>
+
+
+<div class="app" id="app" inert>
+  <aside class="sidebar">
+    <a class="brand" href="/" title="Forge home"><span class="mark"><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="fmSidet" x1="0" y1="0" x2="0" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2B241C"/><stop offset="1" stop-color="#0C0A08"/></linearGradient><radialGradient id="fmSideg" cx="16" cy="22" r="14" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FF7A45" stop-opacity=".45"/><stop offset="1" stop-color="#FF6B3D" stop-opacity="0"/></radialGradient><linearGradient id="fmSider" x1="0" y1="0" x2="0" y2="32" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#F7E3B6" stop-opacity=".85"/><stop offset=".55" stop-color="#E6C07A" stop-opacity=".2"/><stop offset="1" stop-color="#E6C07A" stop-opacity=".1"/></linearGradient><linearGradient id="fmSidem" x1="7" y1="6" x2="25" y2="26" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FCEDC8"/><stop offset=".48" stop-color="#E9B966"/><stop offset="1" stop-color="#FF6B3D"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#fmSidet)"/><rect width="32" height="32" rx="8" fill="url(#fmSideg)"/><rect x=".5" y=".5" width="31" height="31" rx="7.5" fill="none" stroke="url(#fmSider)"/><g transform="translate(16 16) scale(.9) translate(-16.5 -15.5)"><path d="M5 13h16c1 2.6 3.4 3.9 7 4v1.8h-7.2l-2 3.2h3.4V25H9.8v-3h3.4l-2-3.4C7.8 18 5.7 16.3 5 13z" fill="url(#fmSidem)"/><path d="M15 5.5v3M19.6 6.6l-1.3 2.6M10.4 6.6l1.3 2.6" stroke="url(#fmSidem)" stroke-width="1.9" stroke-linecap="round"/></g></svg></span>Forge<span class="badge">Beta</span></a>
+    <button class="newchat" data-act="new-chat"><i data-i="plus"></i>New chat</button>
+    <div class="side-label">Recent</div>
+    <div class="history" id="history"></div>
+    <div class="side-foot">
+      <a class="side-btn" href="/"><i data-i="home"></i>Home</a>
+      <button class="side-btn" data-act="open-settings"><i data-i="key"></i>Models and keys</button>
+      <a class="side-btn" href="/admin/" id="sideAdmin" hidden><i data-i="shield"></i>Admin console</a>
+      <button class="side-btn" data-act="theme" id="sideTheme"></button>
+      <button class="side-btn" data-act="sign-out"><i data-i="logout"></i>Sign out</button>
+      <div class="side-user"><span id="sideUser"></span><span class="sync-status" id="syncStatus"></span></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="icon-btn" data-act="sb-toggle" title="Show or hide the sidebar" aria-label="Show or hide the sidebar"><i data-i="panelL"></i></button>
+      <div class="seg" role="group" aria-label="Mode">
+        <button data-act="mode" data-mode="agent" id="modeAgent"><i data-i="sparkles"></i>Agent</button>
+        <button data-act="mode" data-mode="code" id="modeCode"><i data-i="code"></i>Code</button>
+      </div>
+      <div class="picker" id="picker">
+        <button class="picker-btn" data-act="picker" id="pickerBtn" aria-haspopup="true" aria-expanded="false"></button>
+        <div class="menu" id="menu"></div>
+      </div>
+      <button class="pill sim" id="statusPill" data-act="open-settings" title="Models and keys"></button>
+      <div class="spacer"></div>
+      <button class="icon-btn" data-act="theme" id="themeBtn" title="Light or dark" aria-label="Light or dark"></button>
+      <button class="icon-btn" data-act="open-settings" title="Models and keys" aria-label="Models and keys"><i data-i="key"></i></button>
+      <button class="icon-btn" data-act="ws-toggle" title="Show or hide the workspace" aria-label="Show or hide the workspace"><i data-i="panelR"></i></button>
+    </header>
+
+    <div class="maint" id="maintBar" role="status" hidden></div>
+    <div class="content" id="content">
+      <section class="chat">
+        <div class="messages" id="messages"></div>
+        <div class="composer-wrap">
+          <div class="composer">
+            <textarea id="input" rows="1" aria-label="Message"></textarea>
+            <div class="comp-row">
+              <div class="comp-hint" id="compHint"></div>
+              <button class="send" id="sendBtn" data-act="send" aria-label="Send"></button>
+            </div>
+          </div>
+          <div class="comp-err" id="compErr" role="alert"></div>
+        </div>
+      </section>
+      <section class="workspace" id="workspace">
+        <div class="ws-tabs" id="wsTabs"></div>
+        <div class="ws-body" id="wsBody"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="settingsModal">
+  <div class="dialog keys" role="dialog" aria-modal="true" aria-labelledby="setTitle">
+    <div class="dlg-head"><div><h3 id="setTitle">Models and keys</h3><p>Choose where the AI runs. You can switch any time from the model menu.</p></div><button class="icon-btn" data-act="close-settings" aria-label="Close"><i data-i="x"></i></button></div>
+    <div class="dlg-body" id="keysBody"></div>
+    <div class="dlg-foot"><div class="spacer"></div><button class="btn primary" data-act="close-settings">Done</button></div>
+  </div>
+</div>
+
+<div class="present" id="present">
+  <div class="stage" id="presentStage" data-act="present-next"></div>
+  <button class="icon-btn close" data-act="present-close" aria-label="Exit presentation"><i data-i="x"></i></button>
+  <div class="hint">Use the arrow keys or click to move · Esc to exit</div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

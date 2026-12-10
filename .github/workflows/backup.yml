@@ -1,0 +1,92 @@
+# Weekly database backup (plan section 18): dump Neon, restore it into a throwaway Postgres and check
+# every table's row count, then encrypt the dump and upload it to Cloudflare R2.
+# Setup and restore steps: docs/DEPLOY.md, section 7.
+name: Weekly database backup
+
+on:
+  schedule:
+    - cron: "30 21 * * 6"   # Saturdays 21:30 UTC (Sundays 03:00 in India)
+  workflow_dispatch:         # "Run workflow" button, for a backup now or to test the setup
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      restore:               # empty Postgres for the restore check; gone when the job ends
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: restore-check
+          POSTGRES_DB: restore_check
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PG_BIN: /usr/lib/postgresql/18/bin
+      RESTORE_URL: postgresql://postgres:restore-check@localhost:5432/restore_check
+      NEON_DIRECT_URL: ${{ secrets.NEON_DIRECT_URL }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      # R2 doesn't need the newer default checksums some AWS CLI versions send.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the secrets are set
+        run: |
+          missing=0
+          for v in NEON_DIRECT_URL BACKUP_PASSPHRASE R2_ACCOUNT_ID R2_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+            if [ -z "${!v}" ]; then echo "::error::A repository secret for $v is not set (see docs/DEPLOY.md, section 7)"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Install the PostgreSQL 18 client
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql-client-18
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - run: pip install "psycopg[binary]==3.3.10"
+
+      - name: Dump the database
+        run: python backend/scripts/backup.py dump "$NEON_DIRECT_URL" forge.dump
+
+      - name: Restore it into an empty Postgres and check every table
+        run: |
+          "$PG_BIN/pg_restore" --no-owner --no-acl --exit-on-error --dbname="$RESTORE_URL" forge.dump
+          python backend/scripts/backup.py check "$RESTORE_URL" forge.dump.counts.json
+
+      - name: Encrypt the dump
+        run: |
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 -o forge.dump.gpg forge.dump
+          rm forge.dump
+
+      - name: Upload to R2
+        run: |
+          name="forge-$(date -u +%Y-%m-%d-%H%M).dump.gpg"
+          endpoint="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          aws s3 cp forge.dump.gpg "s3://$R2_BUCKET/backups/$name" --endpoint-url "$endpoint" --only-show-errors
+          aws s3 cp forge.dump.counts.json "s3://$R2_BUCKET/backups/$name.counts.json" --endpoint-url "$endpoint" --only-show-errors
+          echo "Uploaded backups/$name" >> "$GITHUB_STEP_SUMMARY"
+          cat forge.dump.counts.json >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,136 @@
+"""Settings, read from environment variables (or a local .env file)."""
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEV_SECRET = "dev-only-change-me"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    environment: str = "development"  # "production" on Render
+    database_url: str = "sqlite:///./forge.db"
+    # Optional: Neon's direct (non-pooled) URL, used only for migrations.
+    migration_database_url: str = ""
+    jwt_secret: str = DEV_SECRET
+    access_token_minutes: int = 15
+    refresh_token_days: int = 30
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    # Local development only: run_dev.py creates this account if it doesn't exist. Not used on Render.
+    demo_email: str = ""
+    demo_password: str = ""
+
+    # ---------------------------------------------------------------- Admin console
+    # The admin account is never registered: the server creates it on start from these two settings.
+    # After that the password is changed in the admin console. Forgot it? Set a new ADMIN_PASSWORD and
+    # ADMIN_PASSWORD_RESET=1, restart once, then remove ADMIN_PASSWORD_RESET.
+    admin_email: str = ""
+    admin_password: str = ""
+    admin_password_reset: bool = False
+    # Who may create an account until the admin changes it in the console:
+    # "open" (anyone) or "invite" (only the admin creates accounts; the self-host default).
+    signup_mode: str = "open"
+
+    # Mock AI: fake streamed answers so the app and load tests work without a provider.
+    mock_ai: bool = False
+    mock_ai_tokens: int = 400
+    mock_ai_delay_ms: int = 20
+
+    # Limits (plan section 15)
+    max_file_bytes: int = 500_000
+    max_project_bytes: int = 5_000_000
+    max_project_files: int = 500
+    max_message_bytes: int = 600_000
+    max_request_bytes: int = 8_000_000
+    versions_kept: int = 10
+
+    # ---------------------------------------------------------------- AI gateway (Phase 2)
+    # Secret used to encrypt users' provider keys. Comma-separated to rotate: the first encrypts,
+    # all of them decrypt. Required in production.
+    encryption_key: str = ""
+    # Forge Cloud models in fallback order, as LiteLLM names, comma-separated. "@N" after a name
+    # caps its output tokens, e.g. "openrouter/qwen/qwen3-coder:free,groq/llama-3.3-70b-versatile@4000".
+    platform_models: str = ""
+    openrouter_api_key: str = ""
+    groq_api_key: str = ""
+    gemini_api_key: str = ""
+    vllm_base_url: str = ""   # our own GPU server (vLLM), e.g. through Cloudflare Tunnel
+    vllm_api_key: str = ""
+    daily_quota: int = 20             # Forge Cloud prompts per user per day (UTC)
+    platform_rpm: int = 15            # Forge Cloud requests per minute, all users together
+    queue_max_wait_s: int = 120       # longest wait in the Forge Cloud queue
+    max_output_tokens: int = 16_000
+    max_streams_per_user: int = 2     # answers streaming at the same time per user
+    max_input_chars: int = 600_000    # total characters sent to a model in one request
+    ai_timeout_s: int = 120           # longest silence from a provider before giving up
+    # Allow "My key" base URLs on private networks (localhost, 10.x, 192.168.x ...).
+    # Default: allowed in development, refused in production (set to 1 for self-hosting).
+    allow_private_urls: bool | None = None
+    # Load LiteLLM in the background at start-up (it takes several seconds of CPU).
+    gateway_preload: bool = True
+
+    # ---------------------------------------------------------------- Error reports (Phase 6)
+    # Sentry project DSN. Empty = no error reports are sent anywhere.
+    sentry_dsn: str = ""
+    sentry_traces_rate: float = 0.0   # share of requests to time (0 to 1); 0 = errors only
+
+    # ---------------------------------------------------------------- Web search (Phase 3)
+    # Set one of these to turn on the Sources tab. SearXNG is free and self-hosted.
+    searxng_url: str = ""
+    tavily_api_key: str = ""
+    exa_api_key: str = ""
+    serper_api_key: str = ""
+    search_timeout_s: float = 12.0
+
+    # Password hashing: kept small so 512 MB servers survive many logins at once.
+    argon2_memory_kib: int = 19_456  # 19 MiB (OWASP minimum recommendation)
+    argon2_time_cost: int = 2
+    argon2_parallelism: int = 1
+    max_parallel_hashes: int = 4
+
+    @property
+    def cors_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @staticmethod
+    def to_sqlalchemy(url: str) -> str:
+        """Accept Neon/Render style URLs and point them at the psycopg 3 driver."""
+        url = url.strip()
+        for prefix in ("postgres://", "postgresql://"):
+            if url.startswith(prefix):
+                return "postgresql+psycopg://" + url[len(prefix):]
+        return url
+
+    @property
+    def sqlalchemy_url(self) -> str:
+        return self.to_sqlalchemy(self.database_url)
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.sqlalchemy_url.startswith("sqlite")
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment == "production"
+
+    @property
+    def private_urls_allowed(self) -> bool:
+        return (not self.is_production) if self.allow_private_urls is None else self.allow_private_urls
+
+    def check_production(self) -> None:
+        if not self.is_production:
+            return
+        if self.jwt_secret == DEV_SECRET:
+            raise RuntimeError("JWT_SECRET must be set in production.")
+        if not self.encryption_key.strip():
+            raise RuntimeError("ENCRYPTION_KEY must be set in production (it protects users' provider keys).")
+        if self.admin_email.strip() and len(self.admin_password) < 12:
+            raise RuntimeError("ADMIN_PASSWORD must be at least 12 characters in production.")
+        if self.signup_mode not in ("open", "invite"):
+            raise RuntimeError('SIGNUP_MODE must be "open" or "invite".')
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

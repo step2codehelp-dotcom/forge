@@ -1,0 +1,321 @@
+"""Phase 2: model list, encrypted keys, Forge Cloud quota/queue/fallback and error codes, against a fake provider."""
+import asyncio
+import json
+import time
+from collections import deque
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from . import fake_provider
+from .conftest import register
+
+pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
+
+
+@pytest.fixture(scope="module")
+def fake():
+    server, url = fake_provider.start()
+    yield url
+    server.shutdown()
+
+
+@pytest.fixture()
+def cfg(monkeypatch):
+    """Settings for one test; Forge Cloud limits are reset before and after."""
+    from app import appsettings
+    from app.ai import limits
+    from app.config import get_settings
+    s = get_settings()
+    limits.cooldowns.clear()
+    limits.streams.active.clear()
+    old_gate = limits.gate
+    limits.gate = limits.PlatformGate(s.platform_rpm)
+
+    def change(**kw):
+        for k, v in kw.items():
+            monkeypatch.setattr(s, k, v)
+        appsettings.clear_cache()   # admin-console defaults come from these settings
+    yield change
+    limits.cooldowns.clear()
+    limits.gate = old_gate
+    monkeypatch.undo()
+    appsettings.clear_cache()
+
+
+def stream(client, headers, **body):
+    body.setdefault("messages", [{"role": "user", "content": body.pop("prompt", "hello")}])
+    with client.stream("POST", "/api/ai/stream", json=body, headers=headers) as r:
+        assert r.status_code == 200, r.read()
+        return [json.loads(line[6:]) for line in r.iter_lines() if line.startswith("data: ")]
+
+
+def text_of(events):
+    return "".join(e["text"] for e in events if e["type"] == "delta")
+
+
+# ---------------------------------------------------------------- model list and keys
+def test_model_list(client, user, cfg):
+    data = client.get("/api/ai/models", headers=user).json()
+    ids = {p["id"]: p for p in data["providers"]}
+    for pid in ["openai", "anthropic", "gemini", "azure", "bedrock", "mistral", "deepseek", "groq", "openrouter",
+                "together", "xai", "sarvam", "vllm", "nvidia_nim", "openai_compatible"]:
+        assert pid in ids, pid
+    for blocked in ["chatgpt", "github_copilot", "abliteration", "refuseless", "palm", "gigachat"]:
+        assert blocked not in ids
+    assert ids["openai"]["section"] == "featured" and ids["vllm"]["section"] == "selfhosted"
+    assert any(m["code"] for m in ids["anthropic"]["models"])
+    assert ids["gemini"]["note"]                          # free-tier data notice
+    assert data["mock"] is True and data["platform"]["available"] is False
+    assert data["platform"]["quota"]["limit"] == 20
+
+    cfg(platform_models="mock,gemini/gemini-2.5-flash")
+    data = client.get("/api/ai/models", headers=user).json()
+    assert [m["id"] for m in data["platform"]["models"]] == ["mock", "gemini/gemini-2.5-flash"]
+    assert "Gemini" in data["platform"]["notice"]
+    assert client.get("/api/ai/models").status_code == 401
+
+
+def test_keys_are_encrypted_and_private(client, user, cfg):
+    from app.db import SessionLocal
+    from app.models import ApiKey
+    secret = "sk-test-abcdefgh1234"
+    r = client.put("/api/keys/openai", headers=user, json={"values": {"api_key": secret}})
+    assert r.status_code == 200, r.text
+    assert r.json()["last4"] == "1234" and secret not in r.text
+    listed = client.get("/api/keys", headers=user)
+    assert [k["provider"] for k in listed.json()] == ["openai"] and secret not in listed.text
+    models = client.get("/api/ai/models", headers=user).json()
+    assert next(p for p in models["providers"] if p["id"] == "openai")["saved"] is True
+    with SessionLocal() as db:
+        rows = db.query(ApiKey).all()
+        assert rows and all(secret not in row.ciphertext for row in rows)
+
+    # Other users never see it.
+    other, _ = register(client)
+    assert client.get("/api/keys", headers=other).json() == []
+
+    # Validation
+    assert client.put("/api/keys/nope", headers=user, json={"values": {"api_key": "x"}}).status_code == 404
+    assert client.put("/api/keys/openai", headers=user, json={"values": {"api_key": "x", "evil": "1"}}).status_code == 422
+    assert client.put("/api/keys/groq", headers=user, json={"values": {}}).status_code == 422
+    assert client.put("/api/keys/azure", headers=user,
+                      json={"values": {"api_key": "k" * 20, "api_base": "ftp://x", "api_version": "1"}}).status_code == 422
+
+    # Updating a non-secret field keeps the saved secret; URLs are shown back, keys never.
+    r = client.put("/api/keys/vllm", headers=user, json={"values": {"api_base": "http://127.0.0.1:9/v1", "api_key": "vk-secret-9876"}})
+    assert r.status_code == 200 and r.json()["values"] == {"api_base": "http://127.0.0.1:9/v1"}
+    r = client.put("/api/keys/vllm", headers=user, json={"values": {"api_base": "http://127.0.0.1:10/v1", "api_key": ""}})
+    assert r.json()["last4"] == "9876"
+
+    # Private addresses are refused when the server doesn't allow them (the production default).
+    cfg(allow_private_urls=False)
+    r = client.put("/api/keys/vllm", headers=user, json={"values": {"api_base": "https://127.0.0.1/v1"}})
+    assert r.status_code == 422 and "private" in r.json()["detail"]
+    r = client.put("/api/keys/vllm", headers=user, json={"values": {"api_base": "http://example.com/v1"}})
+    assert r.status_code == 422
+
+    assert client.delete("/api/keys/openai", headers=user).status_code == 204
+    assert [k["provider"] for k in client.get("/api/keys", headers=user).json()] == ["vllm"]
+
+
+def test_secrets_rotation(cfg):
+    from app.ai import secrets
+    cfg(encryption_key="old-key")
+    secrets._cipher.cache_clear()
+    token = secrets.encrypt({"api_key": "abc"})
+    cfg(encryption_key="new-key,old-key")      # rotate: new key first, old still decrypts
+    secrets._cipher.cache_clear()
+    assert secrets.decrypt(token) == {"api_key": "abc"}
+    cfg(encryption_key="other-key")
+    secrets._cipher.cache_clear()
+    with pytest.raises(secrets.KeyStoreUnavailable):
+        secrets.decrypt(token)
+    cfg(encryption_key="test-encryption-key")
+    secrets._cipher.cache_clear()
+    with pytest.raises(secrets.UnsafeUrl):
+        secrets.check_base_url("https://user:pw@example.com/v1")
+
+
+# ---------------------------------------------------------------- My key
+def test_my_key_streams_through_the_gateway(client, user, fake, cfg):
+    fake_provider.Handler.requests.clear()
+    r = client.put("/api/keys/openai_compatible", headers=user,
+                   json={"values": {"api_base": fake + "/v1", "api_key": "sk-user-key-5555"}})
+    assert r.status_code == 200
+    events = stream(client, user, mode="byok", provider="openai_compatible", model="fake-coder", prompt="Build an app")
+    types = [e["type"] for e in events]
+    assert types[0] in ("status", "start") and types[-1] == "done", types
+    assert "```html" in text_of(events)
+    assert events[-1]["usage"]["out"] > 0 and "quota" not in events[-1]
+    sent = fake_provider.Handler.requests[-1]
+    assert sent["auth"] == "Bearer sk-user-key-5555" and sent["body"]["model"] == "fake-coder"
+    assert sent["body"]["max_tokens"] == 16000
+
+    # A saved key with no key value still never borrows a server key.
+    client.put("/api/keys/vllm", headers=user, json={"values": {"api_base": fake + "/v1"}})
+    events = stream(client, user, mode="byok", provider="vllm", model="fake-coder")
+    assert events[-1]["type"] == "done"
+    assert fake_provider.Handler.requests[-1]["auth"] == "Bearer forge-no-key"
+
+
+def test_my_key_errors_become_codes(client, user, fake, cfg):
+    events = stream(client, user, mode="byok", provider="groq", model="llama-3.3-70b-versatile")
+    assert events[-1]["code"] == "auth_failed" and "Add your Groq key" in events[-1]["message"]
+
+    client.put("/api/keys/openai_compatible", headers=user, json={"values": {"api_base": fake + "/v1", "api_key": "sk-x-12345678"}})
+    expected = {"[fake:429]": "rate_limited", "[fake:quota]": "quota_exceeded", "[fake:401]": "auth_failed",
+                "[fake:404]": "model_not_found", "[fake:500]": "provider_down", "[fake:context]": "context_too_long"}
+    for trigger, code in expected.items():
+        events = stream(client, user, mode="byok", provider="openai_compatible", model="fake-coder", prompt=f"hi {trigger}")
+        err = events[-1]
+        assert err["type"] == "error" and err["code"] == code, (trigger, err)
+        assert err["partial"] is False and "sk-x-12345678" not in err["message"]
+        if code == "rate_limited":
+            wait = datetime.fromisoformat(err["resets_at"].replace("Z", "+00:00")) - datetime.now(timezone.utc)
+            assert timedelta(seconds=3) < wait < timedelta(seconds=10)     # from Retry-After: 7
+        if code == "quota_exceeded":
+            assert err["resets_at"]
+
+    # The connection drops mid-answer: the text so far arrives, then a clean error the app can resume from.
+    events = stream(client, user, mode="byok", provider="openai_compatible", model="fake-coder", prompt="hi [fake:cut]")
+    assert text_of(events) and events[-1]["type"] == "error" and events[-1]["partial"] is True
+    assert events[-1]["code"] in ("network", "provider_down")
+
+    events = stream(client, user, mode="byok", provider="openai_compatible", model="bad model!")
+    assert events[-1]["code"] == "model_not_found"
+
+
+# ---------------------------------------------------------------- Forge Cloud
+def test_forge_cloud_falls_back_and_rests_busy_models(client, user, fake, cfg):
+    cfg(platform_models="hosted_vllm/busy-model,hosted_vllm/good-model", vllm_base_url=fake + "/v1")
+    events = stream(client, user, mode="platform", prompt="hello")
+    starts = [e["model"] for e in events if e["type"] == "start"]
+    assert starts == ["hosted_vllm/busy-model", "hosted_vllm/good-model"]
+    assert any(e["type"] == "notice" for e in events)
+    assert events[-1]["type"] == "done" and events[-1]["quota"]["used"] == 1
+    # The busy model is skipped until its Retry-After passes.
+    events = stream(client, user, mode="platform", prompt="hello again")
+    assert [e["model"] for e in events if e["type"] == "start"] == ["hosted_vllm/good-model"]
+
+
+def test_forge_cloud_forced_429_pauses_without_using_quota(client, user, fake, cfg):
+    cfg(platform_models="hosted_vllm/busy-a,hosted_vllm/spent-b", vllm_base_url=fake + "/v1")
+    events = stream(client, user, mode="platform")
+    err = events[-1]
+    assert err["type"] == "error" and err["code"] in ("rate_limited", "quota_exceeded") and err["resets_at"]
+    assert "busy" in err["message"] and err["partial"] is False
+    time.sleep(0.3)   # usage is written in the background
+    assert client.get("/api/ai/quota", headers=user).json()["used"] == 0     # failed prompts don't count
+    # Both models are resting now: answered at once, without calling the provider.
+    n = len(fake_provider.Handler.requests)
+    err = stream(client, user, mode="platform")[-1]
+    assert err["type"] == "error" and err["resets_at"] and len(fake_provider.Handler.requests) == n
+
+
+def test_daily_quota(client, cfg):
+    headers, _ = register(client)
+    cfg(platform_models="mock", daily_quota=2)
+    for _ in range(2):
+        assert stream(client, headers, mode="platform")[-1]["type"] == "done"
+    time.sleep(0.3)
+    err = stream(client, headers, mode="platform")[-1]
+    assert err["code"] == "quota_exceeded" and "My key or Local" in err["message"]
+    assert err["resets_at"].endswith("T00:00:00Z")
+    me = client.get("/api/me", headers=headers).json()
+    assert me["quota"]["used"] == 2 and me["quota"]["left"] == 0
+    # My key and test mode are not limited by the Forge Cloud quota.
+    assert stream(client, headers, mode="mock")[-1]["type"] == "done"
+
+
+def test_queue_reports_position_then_answers(client, user, cfg):
+    from app.ai import limits
+    cfg(platform_models="mock", platform_rpm=1)
+    limits.gate = limits.PlatformGate(1, window=1.5)
+    limits.gate.starts = deque([time.monotonic()])          # this minute's request is already used
+    t = time.perf_counter()
+    events = stream(client, user, mode="platform")
+    queue = [e for e in events if e["type"] == "queue"]
+    assert queue and queue[0]["position"] == 1 and queue[0]["eta_s"] >= 1
+    assert events[-1]["type"] == "done" and time.perf_counter() - t >= 1.0
+
+
+def test_queue_gives_up_after_max_wait(client, user, cfg):
+    from app.ai import limits
+    cfg(platform_models="mock", queue_max_wait_s=1)
+    limits.gate = limits.PlatformGate(1, window=60)
+    limits.gate.starts = deque([time.monotonic()])
+    err = stream(client, user, mode="platform")[-1]
+    assert err["code"] == "rate_limited" and "busy" in err["message"]
+    time.sleep(0.3)
+    assert client.get("/api/ai/quota", headers=user).json()["used"] == 0
+
+
+def test_per_user_stream_cap(client, user, cfg):
+    from app.ai import limits
+    from app.security import decode_access_token
+    cfg(max_streams_per_user=1)
+    uid = decode_access_token(user["Authorization"].split()[1])
+    with limits.streams.hold(uid, 1):
+        err = stream(client, user, mode="mock")[-1]
+    assert err["code"] == "rate_limited"
+    assert stream(client, user, mode="mock")[-1]["type"] == "done"
+
+
+def test_input_size_limit(client, user, cfg):
+    cfg(max_input_chars=100)
+    err = stream(client, user, mode="mock", prompt="x" * 200)[-1]
+    assert err["code"] == "context_too_long"
+
+
+# ---------------------------------------------------------------- units
+def test_gate_is_fair_and_limits_per_window():
+    from app.ai.limits import PlatformGate
+
+    async def run():
+        gate = PlatformGate(2, window=0.4)
+        began = time.monotonic()
+        order = []
+
+        async def one(i):
+            await gate.acquire(max_wait=5)
+            order.append((i, round(time.monotonic() - began, 1)))
+
+        tasks = []
+        for i in range(5):
+            tasks.append(asyncio.create_task(one(i)))
+            await asyncio.sleep(0.01)
+        await asyncio.gather(*tasks)
+        return order
+
+    started = dict(asyncio.run(run()))
+    # 2 per window, first come first served: 0 and 1 at once, 2 and 3 one window later, 4 after two windows.
+    assert started[0] < 0.2 and started[1] < 0.2
+    assert 0.3 <= started[2] < 0.7 and 0.3 <= started[3] < 0.7
+    assert started[4] >= 0.7
+
+
+def test_normalize_reads_reset_times():
+    from app.ai.errors import normalize
+
+    class E(Exception):
+        def __init__(self, msg, status=None, headers=None):
+            super().__init__(msg)
+            self.status_code, self.headers = status, headers
+
+    now = datetime.now(timezone.utc)
+    e = normalize(E("Too many requests", 429, {"retry-after": "30"}))
+    assert e.code == "rate_limited" and timedelta(seconds=25) < e.resets_at - now < timedelta(seconds=35)
+    e = normalize(E('Gemini quota exceeded per day "retryDelay": "41s"', 429))
+    assert e.code == "quota_exceeded" and timedelta(seconds=35) < e.resets_at - now < timedelta(seconds=45)
+    e = normalize(E("Rate limit reached. Please try again in 1m12.5s.", 429))
+    assert e.code == "rate_limited" and timedelta(seconds=65) < e.resets_at - now < timedelta(seconds=80)
+    reset_ms = str(int((now + timedelta(minutes=5)).timestamp() * 1000))
+    e = normalize(E("Rate limit exceeded: free-models-per-day", 429, {"x-ratelimit-reset": reset_ms}))
+    assert e.code == "quota_exceeded" and timedelta(minutes=4) < e.resets_at - now < timedelta(minutes=6)
+    assert normalize(E("Payment required", 402)).code == "quota_exceeded"
+    assert normalize(E("bad key sk-secret-777777", 401), secrets=["sk-secret-777777"]).message.count("sk-secret") == 0
+    assert normalize(E("Your request was flagged by our content policy", 400)).code == "content_refused"
+    assert normalize(E("The model `x` does not exist", 404)).code == "model_not_found"
+    assert normalize(E("prompt is too long: 250000 tokens", 400)).code == "context_too_long"
+    assert normalize(E("oops", 503)).code == "provider_down"

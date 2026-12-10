@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Forge · You describe it. Forge builds it.</title>
+<meta name="description" content="An AI workspace for apps, slides and spreadsheets. Forge writes real files, runs them and shows you the result, with free cloud models, your own API key or a model on your own machine.">
+<meta name="theme-color" content="#0E0D0B">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='ft' x1='0' y1='0' x2='0' y2='32' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%232B241C'/%3E%3Cstop offset='1' stop-color='%230C0A08'/%3E%3C/linearGradient%3E%3CradialGradient id='fg' cx='16' cy='22' r='14' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%23FF7A45' stop-opacity='.45'/%3E%3Cstop offset='1' stop-color='%23FF6B3D' stop-opacity='0'/%3E%3C/radialGradient%3E%3ClinearGradient id='fr' x1='0' y1='0' x2='0' y2='32' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%23F7E3B6' stop-opacity='.85'/%3E%3Cstop offset='.55' stop-color='%23E6C07A' stop-opacity='.2'/%3E%3Cstop offset='1' stop-color='%23E6C07A' stop-opacity='.1'/%3E%3C/linearGradient%3E%3ClinearGradient id='fm' x1='7' y1='6' x2='25' y2='26' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%23FCEDC8'/%3E%3Cstop offset='.48' stop-color='%23E9B966'/%3E%3Cstop offset='1' stop-color='%23FF6B3D'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23ft)'/%3E%3Crect width='32' height='32' rx='8' fill='url(%23fg)'/%3E%3Crect x='.5' y='.5' width='31' height='31' rx='7.5' fill='none' stroke='url(%23fr)'/%3E%3Cg transform='translate(16 16) scale(.9) translate(-16.5 -15.5)'%3E%3Cpath d='M5 13h16c1 2.6 3.4 3.9 7 4v1.8h-7.2l-2 3.2h3.4V25H9.8v-3h3.4l-2-3.4C7.8 18 5.7 16.3 5 13z' fill='url(%23fm)'/%3E%3Cpath d='M15 5.5v3M19.6 6.6l-1.3 2.6M10.4 6.6l1.3 2.6' stroke='url(%23fm)' stroke-width='1.9' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E">
+<!-- Linked here, not imported from the script, so the page never shows without its styles. -->
+<link rel="stylesheet" href="/src/fonts.css">
+<link rel="stylesheet" href="/src/home.css">
+</head>
+<body>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav" id="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="/classic/" aria-label="Forge home, classic style"><span class="mark" data-mark></span><span class="word">Forge</span><span class="tag">Beta</span></a>
+    <nav class="nav-links" id="navLinks" aria-label="Main">
+      <a href="#features">Product</a>
+      <a href="#models">Models</a>
+      <a href="#how">How it works</a>
+      <a href="#download">Desktop</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="nav-cta">
+      <a class="nav-signin" id="navSignIn" href="/app/">Sign in</a>
+      <a class="btn btn-primary btn-sm" href="/app/?mode=signup" data-try><span data-try-label>Start free</span></a>
+      <button class="nav-toggle" id="navToggle" aria-expanded="false" aria-controls="navLinks" aria-label="Menu"><i data-i="menu"></i></button>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- ================================================================ hero -->
+<section class="hero">
+  <div class="hero-bg" aria-hidden="true"></div>
+  <div class="wrap hero-in">
+    <a class="pill" href="#models"><span class="pill-dot"></span>Public beta · free cloud models, your own key, or local Ollama<i data-i="arrowR"></i></a>
+    <h1>You describe it.<br>Forge <em>builds</em> it.</h1>
+    <p class="lede">The AI workspace for apps, slides and spreadsheets. Forge writes real files, runs them in a sandbox and shows you the result while it works.</p>
+    <div class="actions center">
+      <a class="btn btn-primary btn-lg" href="/app/?mode=signup" data-try><i data-i="play"></i><span data-try-label>Try it in your browser</span></a>
+      <a class="btn btn-ghost btn-lg" href="#download" data-download><i data-i="windows"></i>Download for Windows</a>
+    </div>
+    <p class="hero-note"><span><i data-i="check"></i>No credit card</span><span><i data-i="check"></i>20 cloud prompts a day</span><span><i data-i="check"></i>Bring any API key</span></p>
+  </div>
+
+  <!-- product screenshot: a faithful copy of the real app -->
+  <div class="wrap-wide">
+    <div class="product" aria-label="The Forge app building a habit tracker">
+      <div class="pw">
+        <aside class="pw-side">
+          <div class="pw-brand"><span class="mark" data-mark></span>Forge<span class="tag">Beta</span></div>
+          <div class="pw-new"><i data-i="plus"></i>New chat</div>
+          <div class="pw-label">Recent</div>
+          <div class="pw-chat on"><i data-i="code"></i>Habit tracker with streaks</div>
+          <div class="pw-chat"><i data-i="sparkles"></i>Pitch deck: EV market in India</div>
+          <div class="pw-chat"><i data-i="code"></i>Rent splitter for flatmates</div>
+          <div class="pw-chat"><i data-i="sparkles"></i>Q3 budget spreadsheet</div>
+          <div class="pw-foot"><span><i data-i="key"></i>Models and keys</span><span class="pw-user"><b>A</b>you@example.com</span></div>
+        </aside>
+        <div class="pw-main">
+          <div class="pw-top">
+            <span class="pw-seg"><span><i data-i="sparkles"></i>Agent</span><b><i data-i="code"></i>Code</b></span>
+            <span class="pw-picker"><span class="dot key"></span>Claude Sonnet 5.5<i data-i="chevD"></i></span>
+            <span class="pw-pill">Anthropic · your key</span>
+          </div>
+          <div class="pw-body">
+            <div class="pw-convo">
+              <div class="pw-user-msg">Build a habit tracker with streaks and a weekly grid</div>
+              <div class="pw-meta"><span class="mark sm" data-mark></span><b>Forge</b><span>Claude Sonnet 5.5 · 14s</span></div>
+              <div class="pw-steps">
+                <div class="ps-head"><i data-i="check"></i>Completed 5 steps</div>
+                <div class="ps ok"><i data-i="check"></i><span>Planning the files</span></div>
+                <div class="ps ok"><i data-i="check"></i><span>Writing index.html</span><em>148 lines</em></div>
+                <div class="ps ok"><i data-i="check"></i><span>Writing app.js</span><em>96 lines</em></div>
+                <div class="ps ok"><i data-i="check"></i><span>Opening the live preview</span><em>localhost:3000</em></div>
+              </div>
+              <p class="pw-text">Here's your habit tracker. Tap a day to tick it off; streaks count back from today and everything is saved in the browser.</p>
+              <div class="pw-file"><i data-i="file"></i><span><b>index.html</b><small>148 lines</small></span><em>Open in editor</em></div>
+              <div class="pw-composer"><span>Make the grid start on Monday</span><b><i data-i="arrowUp"></i></b></div>
+            </div>
+            <div class="pw-ws">
+              <div class="pw-tabs"><span><i data-i="code"></i>Editor <small>2</small></span><span><i data-i="terminal"></i>Terminal</span><b><i data-i="eye"></i>Preview</b></div>
+              <div class="pw-browser">
+                <div class="pw-url"><i data-i="lock"></i>localhost:3000</div>
+                <div class="pw-app">
+                  <div class="ha-head"><div><b>This week</b><span>7 to 13 December</span></div><span class="ha-badge">3 habits</span></div>
+                  <div class="ha-days"><span></span><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span><span></span></div>
+                  <div class="ha-row"><span class="ha-name">Read 20 pages</span><i class="y"></i><i class="y"></i><i class="y"></i><i class="y"></i><i></i><i></i><i></i><span class="ha-streak">4 days</span></div>
+                  <div class="ha-row"><span class="ha-name">Morning walk</span><i class="y"></i><i class="y"></i><i></i><i class="y"></i><i class="y"></i><i class="y"></i><i></i><span class="ha-streak">3 days</span></div>
+                  <div class="ha-row"><span class="ha-name">Ship one thing</span><i class="y"></i><i class="y"></i><i class="y"></i><i class="y"></i><i class="y"></i><i></i><i></i><span class="ha-streak">5 days</span></div>
+                  <div class="ha-add">+ Add a habit</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ providers -->
+<section class="logos" aria-label="Works with">
+  <div class="wrap">
+    <p class="logos-title">Works with the models you already use</p>
+    <ul class="logos-row">
+      <li>OpenAI</li><li>Anthropic</li><li>Gemini</li><li>Mistral</li><li>DeepSeek</li><li>Groq</li><li>OpenRouter</li><li>xAI</li><li>Azure</li><li>Bedrock</li><li>Ollama</li><li>vLLM</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ================================================================ features (bento) -->
+<section class="section" id="features">
+  <div class="wrap">
+    <div class="sec-head">
+      <span class="eyebrow">Product</span>
+      <h2>Everything you need to go from idea to working app.</h2>
+      <p>Not a chatbot that pastes code at you. Forge does the work, shows every step, and leaves you with real files.</p>
+    </div>
+    <div class="bento">
+      <article class="cell c-wide">
+        <div class="cell-text">
+          <span class="cell-kicker"><i data-i="code"></i>Code mode</span>
+          <h3>A live preview that updates while it writes.</h3>
+          <p>HTML, CSS and JavaScript land in real files, run in a sandbox, and show up beside the chat. Edit by hand any time.</p>
+        </div>
+        <div class="vis vis-code" aria-hidden="true">
+          <div class="vc-ed">
+            <div class="vc-tabs"><b>index.html</b><span>app.js</span></div>
+<pre><span class="ln">1</span><span class="t">&lt;section</span> <span class="a">class</span>=<span class="s">"habits"</span><span class="t">&gt;</span>
+<span class="ln">2</span>  <span class="t">&lt;h1&gt;</span>This week<span class="t">&lt;/h1&gt;</span>
+<span class="ln">3</span>  <span class="t">&lt;ul</span> <span class="a">id</span>=<span class="s">"list"</span><span class="t">&gt;&lt;/ul&gt;</span>
+<span class="ln">4</span>  <span class="t">&lt;button</span> <span class="a">id</span>=<span class="s">"add"</span><span class="t">&gt;</span>+ Add<span class="t">&lt;/button&gt;</span>
+<span class="ln">5</span><span class="t">&lt;/section&gt;</span><span class="caret"></span></pre>
+          </div>
+          <div class="vc-pv"><b>This week</b><span class="bar"><i class="y"></i><i class="y"></i><i class="y"></i><i></i><i></i></span><span class="bar"><i class="y"></i><i></i><i class="y"></i><i class="y"></i><i></i></span><span class="add">+ Add</span></div>
+        </div>
+      </article>
+      <article class="cell">
+        <div class="cell-text">
+          <span class="cell-kicker"><i data-i="layers"></i>Any model</span>
+          <h3>Switch models in one click.</h3>
+          <p>Free Forge Cloud, your own key from 40+ providers, or Ollama on your PC.</p>
+        </div>
+        <div class="vis vis-menu" aria-hidden="true">
+          <div class="vm-i"><span class="dot forge"></span>Forge Cloud<small>18 left</small></div>
+          <div class="vm-i on"><span class="dot key"></span>Claude Sonnet 5.5<small>your key</small></div>
+          <div class="vm-i"><span class="dot local"></span>qwen2.5-coder:7b<small>local</small></div>
+        </div>
+      </article>
+      <article class="cell">
+        <div class="cell-text">
+          <span class="cell-kicker"><i data-i="pause"></i>Never lose work</span>
+          <h3>Limits pause the answer. They don't end it.</h3>
+          <p>Out of quota mid-answer? Forge keeps what it wrote. Pick another model and press Continue.</p>
+        </div>
+        <div class="vis vis-paused" aria-hidden="true">
+          <div class="vp-head"><i data-i="pause"></i>Paused · quota used up</div>
+          <div class="vp-text">Resets at 05:30. The answer so far is kept.</div>
+          <div class="vp-actions"><span class="go"><i data-i="play"></i>Continue</span><span>Switch model</span></div>
+        </div>
+      </article>
+      <article class="cell">
+        <div class="cell-text">
+          <span class="cell-kicker"><i data-i="shield"></i>Private keys</span>
+          <h3>Your keys never come back to the browser.</h3>
+          <p>Encrypted on our server and used only for your prompts. We show the last four characters, nothing more.</p>
+        </div>
+        <div class="vis vis-key" aria-hidden="true">
+          <div class="vk-row"><span>Anthropic</span><code>sk-ant-••••••••••3f9a</code><i data-i="lock"></i></div>
+          <div class="vk-row"><span>OpenAI</span><code>sk-••••••••••••81c2</code><i data-i="lock"></i></div>
+        </div>
+      </article>
+      <article class="cell">
+        <div class="cell-text">
+          <span class="cell-kicker"><i data-i="sparkles"></i>Agent mode</span>
+          <h3>Slides, docs and spreadsheets too.</h3>
+          <p>Forge researches a topic, then builds something you can edit, present or download.</p>
+        </div>
+        <div class="vis vis-slides" aria-hidden="true">
+          <div class="vs-slide"><b>EV market in India</b><span class="vs-bars"><i style="height:30%"></i><i style="height:46%"></i><i style="height:62%"></i><i style="height:88%"></i></span></div>
+          <div class="vs-thumbs"><i class="on"></i><i></i><i></i><i></i></div>
+        </div>
+      </article>
+      <article class="cell c-full">
+        <div class="cell-text">
+          <span class="cell-kicker"><i data-i="history"></i>Saved and versioned</span>
+          <h3>Every save is a version you can go back to.</h3>
+          <p>Chats and projects sync to your account, so you can pick up on another device. The last ten versions of each project are kept.</p>
+        </div>
+        <div class="vis vis-versions" aria-hidden="true">
+          <div class="vv"><span class="vv-dot"></span><b>v7</b><span>Grid starts on Monday</span><em>now</em></div>
+          <div class="vv"><span class="vv-dot"></span><b>v6</b><span>Add streak counter</span><em>4 min ago</em></div>
+          <div class="vv"><span class="vv-dot"></span><b>v5</b><span>Save to localStorage</span><em>12 min ago</em></div>
+          <div class="vv dim"><span class="vv-dot"></span><b>v4</b><span>First version</span><em>20 min ago</em></div>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ models -->
+<section class="section alt" id="models">
+  <div class="wrap">
+    <div class="sec-head">
+      <span class="eyebrow">Models</span>
+      <h2>Pick where the AI runs.</h2>
+      <p>Switch any time from the menu at the top of the app. Your chats and projects stay the same.</p>
+    </div>
+    <div class="modes">
+      <article class="mode">
+        <div class="mode-icon"><i data-i="cloud"></i></div>
+        <h3>Forge Cloud</h3>
+        <p class="mode-sub">Free. Nothing to set up.</p>
+        <p>Open models we run for you. If one is busy, Forge moves to the next on its own.</p>
+        <ul class="ticks"><li><i data-i="check"></i>20 prompts a day</li><li><i data-i="check"></i>Failed prompts don't count</li><li><i data-i="check"></i>Resets at midnight UTC</li></ul>
+      </article>
+      <article class="mode featured">
+        <span class="mode-badge">Most flexible</span>
+        <div class="mode-icon"><i data-i="key"></i></div>
+        <h3>Your own key</h3>
+        <p class="mode-sub">Your account, your limits.</p>
+        <p>OpenAI, Anthropic, Gemini and 40 more, or your own server: vLLM, NVIDIA NIM or any OpenAI-style URL.</p>
+        <ul class="ticks"><li><i data-i="check"></i>No Forge limit</li><li><i data-i="check"></i>Encrypted, never shown again</li><li><i data-i="check"></i>You pay your provider directly</li></ul>
+      </article>
+      <article class="mode">
+        <div class="mode-icon"><i data-i="cpu"></i></div>
+        <h3>Local</h3>
+        <p class="mode-sub">Runs on your machine.</p>
+        <p>The browser talks to Ollama directly, so your prompts never reach our server.</p>
+        <div class="cmd"><code>ollama pull qwen2.5-coder:7b</code><button type="button" data-copy="ollama pull qwen2.5-coder:7b" aria-label="Copy command"><i data-i="copy"></i><span>Copied</span></button></div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ how it works -->
+<section class="section" id="how">
+  <div class="wrap">
+    <div class="sec-head">
+      <span class="eyebrow">How it works</span>
+      <h2>From one sentence to a running app.</h2>
+    </div>
+    <ol class="steps">
+      <li><span class="step-n">01</span><h3>Say what you want</h3><p>Plain words are enough: an app, a pitch deck, a budget sheet, or a change to what you have.</p><code class="step-code"><b>&gt;</b> A rent splitter for three flatmates</code></li>
+      <li><span class="step-n">02</span><h3>Watch it work</h3><p>Forge plans, writes each file and runs it. Every step is listed, so you always know what it's doing.</p><code class="step-code"><b>✓</b> index.html · split.js · preview</code></li>
+      <li><span class="step-n">03</span><h3>Keep what it made</h3><p>Edit the code, ask for changes, or download the app. It's your code, in plain files.</p><code class="step-code"><b>↓</b> rent-splitter.zip</code></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ================================================================ web vs desktop -->
+<section class="section alt" id="compare">
+  <div class="wrap">
+    <div class="sec-head">
+      <span class="eyebrow">Web and desktop</span>
+      <h2>Start in the browser. Go further on your PC.</h2>
+      <p>Same account, same chats and projects, wherever you open them.</p>
+    </div>
+    <div class="table-card">
+      <table class="compare">
+        <thead><tr><th scope="col"><span class="sr">Feature</span></th><th scope="col"><i data-i="globe"></i>Web</th><th scope="col"><i data-i="monitor"></i>Desktop <span class="soon">Coming soon</span></th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Install</th><td>Nothing. Open the page.</td><td>Windows installer</td></tr>
+          <tr><th scope="row">Models</th><td>Forge Cloud, your key, Ollama</td><td>The same, plus fully offline local models</td></tr>
+          <tr><th scope="row">Running the app</th><td>Live preview in a sandbox</td><td>A real terminal. You approve each command.</td></tr>
+          <tr><th scope="row">Your project</th><td>Download the files</td><td>Saved to a folder on your PC</td></tr>
+          <tr><th scope="row">Existing code</th><td class="no">Not yet</td><td>Open a folder, with Git safety and undo</td></tr>
+          <tr><th scope="row">Price</th><td>Free in beta</td><td>Free in beta</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ download -->
+<section class="section" id="download">
+  <div class="wrap">
+    <div class="dl">
+      <div class="dl-glow" aria-hidden="true"></div>
+      <div class="dl-text">
+        <span class="eyebrow">Desktop app</span>
+        <h2>Forge for Windows</h2>
+        <p>A real terminal, offline local models, and projects saved straight to a folder on your PC. Same account as the web app.</p>
+        <div class="actions">
+          <a class="btn btn-primary btn-lg" href="#download" data-download><i data-i="download"></i>Download for Windows</a>
+          <a class="btn btn-ghost btn-lg" href="/app/?mode=signup" data-try><span data-try-label>Use it in the browser</span></a>
+        </div>
+        <p class="dl-meta" id="dlMeta">Windows 10 and 11 · 64-bit · free during the beta</p>
+        <p class="dl-os" id="dlOs" hidden></p>
+      </div>
+      <div class="dl-vis" aria-hidden="true">
+        <div class="inst">
+          <div class="inst-bar"><span class="mark sm" data-mark></span>Forge Setup<span class="inst-x"><i data-i="x"></i></span></div>
+          <div class="inst-body">
+            <span class="mark xl" data-mark></span>
+            <b>Installing Forge</b>
+            <div class="inst-prog"><i></i></div>
+            <small>Copying files…</small>
+          </div>
+          <span class="inst-soon" id="dlStamp">Coming soon</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ FAQ -->
+<section class="section alt" id="faq">
+  <div class="wrap">
+    <div class="sec-head center">
+      <span class="eyebrow">FAQ</span>
+      <h2>Questions, answered.</h2>
+    </div>
+    <div class="faq">
+      <details><summary>Is Forge really free?</summary><p>Yes, during the beta. Every account gets 20 Forge Cloud prompts a day. With your own key there's no Forge limit: you pay your provider directly. Local models are always free.</p></details>
+      <details><summary>Where are my API keys stored?</summary><p>On the Forge server, encrypted. They're used only to answer your prompts, never sent back to the browser, and only the last four characters are ever shown.</p></details>
+      <details><summary>Which models are best for code?</summary><p>The model menu marks the ones we'd pick for code. Claude Sonnet, GPT-5, Gemini 2.5 Pro, Qwen3 Coder and DeepSeek all do well. For local use, Qwen2.5 Coder is a good start.</p></details>
+      <details><summary>Can I use a local model in the browser?</summary><p>Yes. Install Ollama and start it with OLLAMA_ORIGINS set to this site's address. The browser talks to Ollama directly, so your prompts never reach our server.</p></details>
+      <details><summary>What happens when a model hits its limit?</summary><p>The answer pauses and keeps what was written. Forge shows the reason and when the limit resets. Switch model and press Continue to finish it.</p></details>
+      <details><summary>Can my company host Forge itself?</summary><p>Yes. Forge is built to be self-hosted, with your own database and your own model server, such as vLLM or an internal OpenAI-style endpoint.</p></details>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================ final -->
+<section class="final">
+  <div class="final-glow" aria-hidden="true"></div>
+  <div class="wrap final-in">
+    <span class="mark xl" data-mark></span>
+    <h2>Go build <em>something.</em></h2>
+    <p>Create a free account and have your first app running in a few minutes.</p>
+    <div class="actions center">
+      <a class="btn btn-primary btn-lg" href="/app/?mode=signup" data-try><i data-i="play"></i><span data-try-label>Try it in your browser</span></a>
+      <a class="btn btn-ghost btn-lg" href="#download" data-download><i data-i="windows"></i>Download for Windows</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap foot-in">
+    <div class="foot-brand">
+      <a class="brand" href="/classic/" aria-label="Forge home, classic style"><span class="mark" data-mark></span><span class="word">Forge</span></a>
+      <p>The AI workspace that writes, runs and shows you real apps.</p>
+    </div>
+    <nav class="foot-cols" aria-label="Footer">
+      <div><b>Product</b><a href="#features">Features</a><a href="#models">Models</a><a href="#how">How it works</a><a href="#compare">Web and desktop</a></div>
+      <div><b>Get started</b><a href="/app/?mode=signup" data-try>Create an account</a><a href="/app/">Sign in</a><a href="#download" data-download>Download</a></div>
+      <div><b>Help</b><a href="#faq">FAQ</a><a href="#models">Using your own key</a><a href="#models">Local models</a></div>
+    </nav>
+  </div>
+  <div class="wrap foot-bottom"><span>© <span id="year"></span> Forge</span><span>Beta software. Please use test data only.</span></div>
+</footer>
+
+<div class="dl-modal" id="dlModal" role="dialog" aria-modal="true" aria-labelledby="dlModalTitle" hidden>
+  <div class="dm-card">
+    <div class="dm-icon"><i data-i="monitor"></i></div>
+    <h3 id="dlModalTitle">The Windows app is on its way</h3>
+    <p>We're still building the installer. Everything else works in your browser today with the same account, and your chats will be waiting in the desktop app when it ships.</p>
+    <div class="dm-actions">
+      <a class="btn btn-primary" href="/app/?mode=signup" data-try><i data-i="play"></i><span data-try-label>Try it in your browser</span></a>
+      <button class="btn btn-ghost" type="button" data-close>Close</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/src/home.js"></script>
+</body>
+</html>

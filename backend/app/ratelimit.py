@@ -1,0 +1,39 @@
+"""Small in-memory rate limiter. Fine for one server instance (Render free runs exactly one)."""
+import threading
+import time
+from collections import deque
+
+
+class SlidingWindow:
+    def __init__(self, limit: int, window_seconds: float):
+        self.limit = limit
+        self.window = window_seconds
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def _prune(self, key: str, now: float) -> deque[float]:
+        q = self._hits.setdefault(key, deque())
+        while q and now - q[0] > self.window:
+            q.popleft()
+        return q
+
+    def blocked(self, key: str) -> bool:
+        with self._lock:
+            return len(self._prune(key, time.monotonic())) >= self.limit
+
+    def hit(self, key: str) -> None:
+        with self._lock:
+            now = time.monotonic()
+            self._prune(key, now).append(now)
+            if len(self._hits) > 50_000:  # keep memory bounded
+                for k in list(self._hits)[:10_000]:
+                    if not self._hits[k]:
+                        del self._hits[k]
+
+    def reset(self, key: str) -> None:
+        with self._lock:
+            self._hits.pop(key, None)
+
+
+# 10 failed logins per email + IP address in 15 minutes.
+failed_logins = SlidingWindow(limit=10, window_seconds=15 * 60)

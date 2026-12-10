@@ -1,0 +1,2580 @@
+// Forge app UI (moved from the v1 single file). startApp() is called after sign-in.
+import { SAMPLES } from './samples.js';
+import { markSVG } from './brand.js';
+import { parseBlocks, planIntro, applyEditBlock } from './engine/blocks.js';
+import { runChecks } from './engine/checks.js';
+import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest } from './engine/preview.js';
+import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, stepSystem, editSystem, fixSystem, handoff, editRetryPrompt, checksPrompt, previewPrompt, pastedErrorPrompt, staticForgeMd, staticReadme } from './engine/prompts.js';
+import { safeName, downloadZip, exportPptx, exportDocx, exportXlsx } from './engine/exports.js';
+import { createDesktopUI } from './desktop-ui.js';
+
+export function startApp(hooks) {
+hooks.ensureChat = hooks.ensureChat || (async () => null);
+hooks.checkpoint = hooks.checkpoint || (async () => false);
+let DK = { enabled: false };   // Forge for Windows (desktop-ui.js); set in init()
+
+
+// ---------------------------------------------------------------- helpers
+const $ = (s, el) => (el || document).querySelector(s);
+const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Server records use UUIDs, so local ids do too.
+const uid = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID()
+  : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
+const L = (...lines) => lines.join('\n');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const CANCEL = { cancelled: true };
+const CUR = '⁣';
+const numOr0 = v => { if (typeof v === 'number') return v; const n = parseFloat(String(v == null ? '' : v).replace(/[^0-9.\-]/g, '')); return isNaN(n) ? 0 : n; };
+function readJSON(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+function writeJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage full or blocked */ } }
+
+const ICONS = {
+  bolt: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
+  cloud: '<path d="M17.5 19H7a5 5 0 1 1 .9-9.9A6 6 0 0 1 19 10a4.5 4.5 0 0 1-1.5 9z"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+  stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+  play: '<path d="M7 4v16l13-8z"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5"/>',
+  external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+  doc: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/>',
+  terminal: '<path d="m4 17 6-6-6-6M12 19h8"/>',
+  code: '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>',
+  sparkles: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15v4M17 17h4"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+  panelR: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
+  panelL: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
+  key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M15 8l2 2"/>',
+  pen: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  chart: '<path d="M3 3v18h18M7 16v-5M12 16V8M17 16v-8"/>',
+  table: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>',
+  slides: '<path d="M2 3h20M4 3v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V3M12 16v5M8 21h8"/>',
+  box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
+  chevR: '<path d="m9 18 6-6-6-6"/>',
+  chevL: '<path d="m15 18-6-6 6-6"/>',
+  chevD: '<path d="m6 9 6 6 6-6"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  max: '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5V21h16"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>',
+  wrench: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>'
+};
+const ic = (n, cls) => '<svg class="i ' + (cls || '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[n] || '') + '</svg>';
+
+// ---------------------------------------------------------------- models and settings
+// Where answers come from:
+//   Forge Cloud - models on the Forge server, with a daily prompt limit per person
+//   My key      - the user's own provider key, stored encrypted on the Forge server (never in this browser)
+//   Local       - Ollama on this computer, called straight from the browser
+// The sample chats ("Try a sample") are played back without AI and are labelled Sample.
+const SOURCE_COLORS = { forge: '#FF6B3D', key: '#56B6C2', local: '#A7B86F', demo: '#B59A7A' };
+const GROUPS = ['Forge Cloud', 'My key', 'Local'];
+const DEFAULTS = { ollamaUrl: 'http://localhost:11434', ollamaModel: 'qwen2.5-coder:7b', byokModels: {} };
+const settings = Object.assign({}, DEFAULTS, readJSON('forge.settings', {}));
+settings.byokModels = Object.assign({}, settings.byokModels);
+try { localStorage.removeItem('forge.keys'); } catch (e) { /* the old demo kept provider keys in the browser: never again */ }
+let catalog = { loaded: false, platform: { available: false, models: [], notice: '', quota: null }, mock: !!hooks.mockAI, providers: [] };
+
+function saveSettings() {
+  writeJSON('forge.settings', { ollamaUrl: settings.ollamaUrl, ollamaModel: settings.ollamaModel, byokModels: settings.byokModels });
+}
+// My keys form: the Forge server's provider list, or (desktop app, no account or offline) the
+// providers whose keys can stay on this PC.
+const keyProviders = () => (catalog.providers.length || !DK.enabled ? catalog.providers : DK.pcProviders());
+const providerInfo = id => keyProviders().find(p => p.id === id);
+function byokModelFor(p) { return settings.byokModels[p.id] || ((p.models.find(m => m.code) || p.models[0] || {}).id) || ''; }
+const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : String(n);
+function quotaText() {
+  const q = catalog.platform.quota;
+  if (!q) return 'Free daily prompts';
+  const parts = [q.left == null ? 'No daily prompt limit' : q.left + ' of ' + q.limit + ' prompts left today'];
+  const td = q.tokens_day, tm = q.tokens_month;
+  if (td && td.left != null) parts.push(fmtTok(td.left) + ' tokens left today');
+  else if (tm && tm.left != null) parts.push(fmtTok(tm.left) + ' tokens left this month');
+  return parts.join(' · ');
+}
+const quotaShort = () => { const q = catalog.platform.quota; return q && q.left != null ? q.left + ' left' : ''; };
+const allowKeys = () => catalog.allow_byok !== false;
+const allowLocal = () => catalog.allow_local !== false;
+function modelList() {
+  const out = [{ id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: 'Forge Cloud', menuName: 'Auto', tag: 'Recommended', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
+    desc: catalog.noAccount ? 'Needs a Forge account · sign in to use it' : catalog.loaded && !catalog.platform.available ? 'Not set up on this server yet' : 'Picks a free model for you · ' + quotaText() }];
+  // Each Forge Cloud model the admin turned on: the chosen one is tried first, then the rest in order.
+  if (catalog.platform.available) (catalog.platform.models || []).forEach(x => out.push({ id: 'forge:' + x.id, mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: x.name, model: x.id,
+    tag: x.provider || 'Forge Cloud', color: SOURCE_COLORS.forge, speed: 1.4, live: true, desc: '' }));
+  if (catalog.mock) out.push({ id: 'forge:mock', mode: 'mock', provider: 'forge', group: 'Forge Cloud', name: 'Forge test model', tag: 'Test', color: SOURCE_COLORS.forge, speed: 1.6, live: true, desc: 'Instant test answers. Uses no quota.' });
+  if (allowKeys()) catalog.providers.filter(p => p.saved).forEach(p => {
+    const ids = [...new Set([byokModelFor(p)].concat(p.models.map(m => m.id)))].filter(Boolean).slice(0, 4);
+    ids.forEach(mid => {
+      const info = p.models.find(m => m.id === mid);
+      out.push({ id: 'key:' + p.id + ':' + mid, mode: 'byok', provider: p.id, providerName: p.name, model: mid, group: 'My key', name: (info && info.name) || mid, tag: p.name,
+        color: SOURCE_COLORS.key, speed: 1.3, live: true, desc: (info && info.code ? 'Good for code · ' : '') + (p.last4 ? 'Your key ••' + p.last4 : 'Your key') });
+    });
+  });
+  // Desktop app: keys kept on this PC, called from this computer (no Forge server, no account).
+  if (DK.enabled) DK.pcModels().forEach(x => out.push(Object.assign({ mode: 'byok', onPc: true, group: 'My key', color: SOURCE_COLORS.key, speed: 1.3, live: true }, x, { tag: x.tag || x.providerName })));
+  if (!allowLocal()) return out;
+  out.push({ id: 'local', mode: 'local', provider: 'ollama', group: 'Local', name: 'Local · ' + settings.ollamaModel, menuName: settings.ollamaModel, tag: 'Ollama', model: settings.ollamaModel, color: SOURCE_COLORS.local, speed: 0.8, live: true,
+    desc: 'On this computer · ' + settings.ollamaUrl.replace(/^https?:\/\//, '') });
+  // Desktop app: your own OpenAI-compatible server, its key in Windows Credential Manager.
+  const srv = DK.enabled && DK.server();
+  if (srv) out.push({ id: 'local:server', mode: 'local', provider: 'openai', group: 'Local', name: srv.model, tag: 'Your server', model: srv.model, color: SOURCE_COLORS.local, speed: 0.9, live: true,
+    desc: 'Your server · ' + srv.url.replace(/^https?:\/\//, '') + (srv.last4 ? ' · key ••' + srv.last4 : '') });
+  return out;
+}
+const getModel = id => { const list = modelList(); return list.find(m => m.id === (id || S.modelId)) || list[0]; };
+const isLive = m => !!m.live;
+function sourceName(m) {
+  return m.mode === 'byok' ? m.providerName : m.mode === 'local' ? (m.provider === 'openai' ? 'Your server' : 'Ollama') : 'Forge Cloud';
+}
+// With no account (desktop app, no-account.js) only the local model can answer.
+function defaultModelId() {
+  if (catalog.noAccount) return allowLocal() ? 'local' : 'forge:auto';
+  if (catalog.loaded && !catalog.platform.available) {
+    const other = modelList().find(m => m.mode === 'mock') || modelList().find(m => m.mode !== 'platform');
+    if (other) return other.id;
+  }
+  return 'forge:auto';
+}
+function fixModelChoice() {
+  const m = modelList().find(x => x.id === S.modelId);
+  if (!m || (m.mode === 'platform' && catalog.loaded && !catalog.platform.available)) S.modelId = defaultModelId();
+}
+async function loadCatalog() {
+  try {
+    const data = await hooks.api.aiModels();
+    catalog = Object.assign({ loaded: true }, data);
+    catalog.loadedAt = Date.now();
+  } catch (e) { return false; }
+  fixModelChoice();
+  renderTop();
+  renderMaintenance();
+  if ($('#settingsModal').classList.contains('open')) renderKeys();
+  return true;
+}
+function setQuota(q) { if (!q) return; catalog.platform.quota = q; renderTop(); }
+function refreshQuota() { hooks.api.aiQuota().then(setQuota).catch(() => { /* offline */ }); }
+
+// ---------------------------------------------------------------- app state
+const S = { chats: [], cur: null, modelId: 'forge:auto', theme: 'dark' };
+const cur = () => S.chats.find(c => c.id === S.cur);
+const isCur = chat => !!chat && chat.id === S.cur;
+function newWS(mode) {
+  return { tab: mode === 'code' ? 'editor' : 'slides', files: {}, order: [], active: null, term: [], tests: null,
+    slides: [], slideIdx: 0, slidesTitle: '', doc: '', docWriting: false, sheet: null, sources: [], device: 'desktop', previewKey: 0, termBusy: false,
+    drafts: {}, changed: [], pvErrors: [], template: null, checks: null };
+}
+function createChat(mode) {
+  const c = { id: uid(), title: 'New chat', mode: mode, created: Date.now(), messages: [], ws: newWS(mode) };
+  S.chats.unshift(c);
+  return c;
+}
+let saveTimer = null;
+function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveState, 400); }
+function saveState() {
+  const chats = S.chats.map(c => { const o = Object.assign({}, c); delete o.running; o.ws = Object.assign({}, c.ws, { termBusy: false, drafts: {}, pvErrors: [] }); return o; });
+  hooks.saveLocal({ v: 1, cur: S.cur, modelId: S.modelId, chats: chats });
+  hooks.onChange(S);
+  if (DK.enabled) DK.mirrorSoon(S.chats);
+}
+
+// ---------------------------------------------------------------- markdown
+function inlineMd(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+function codeCardHTML(lang, body, closed) {
+  const name = !lang || /^html?$/i.test(lang) ? 'index.html' : 'snippet.' + lang.toLowerCase();
+  const n = body ? body.split('\n').length : 0;
+  return '<div class="codecard">' + ic('file') + '<div><div class="n">' + esc(name) + '</div><div class="d">' + n + ' lines' + (closed ? '' : ' · writing…') + '</div></div><button class="mini" data-act="open-editor">' + ic('code') + ' Open in editor</button></div>';
+}
+function md(src, opt) {
+  opt = opt || {};
+  const lines = String(src).replace(/\r/g, '').split('\n');
+  let out = '', i = 0;
+  const isBlock = l => /^```/.test(l) || /^#{1,6}\s/.test(l) || /^\s*[-*+]\s+/.test(l) || /^\s*\d+[.)]\s+/.test(l) || /^\s*\|/.test(l) || /^\s*(---+|\*\*\*+)\s*$/.test(l);
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) {
+      const lang = l.slice(3).trim(); const code = []; let closed = false; i++;
+      while (i < lines.length) { if (/^```/.test(lines[i])) { closed = true; i++; break; } code.push(lines[i]); i++; }
+      const body = code.join('\n').replace(CUR, '');
+      out += opt.codeCard ? codeCardHTML(lang, body, closed) : '<pre class="mdpre"><code>' + esc(body) + '</code></pre>';
+      continue;
+    }
+    if (/^#{1,6}\s/.test(l)) { const n = Math.min(3, l.match(/^#+/)[0].length); out += '<h' + n + '>' + inlineMd(l.replace(/^#+\s*/, '')) + '</h' + n + '>'; i++; continue; }
+    if (/^\s*(---+|\*\*\*+)\s*$/.test(l)) { out += '<hr>'; i++; continue; }
+    if (/^\s*\|/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      const row = s => s.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+      const head = row(l); i += 2; const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) { rows.push(row(lines[i])); i++; }
+      out += '<table><thead><tr>' + head.map(h => '<th>' + inlineMd(h) + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(r => '<tr>' + r.map(c => '<td>' + inlineMd(c) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+      continue;
+    }
+    if (/^\s*[-*+]\s+/.test(l)) {
+      out += '<ul>';
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) { out += '<li>' + inlineMd(lines[i].replace(/^\s*[-*+]\s+/, '')) + '</li>'; i++; }
+      out += '</ul>'; continue;
+    }
+    if (/^\s*\d+[.)]\s+/.test(l)) {
+      out += '<ol>';
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) { out += '<li>' + inlineMd(lines[i].replace(/^\s*\d+[.)]\s+/, '')) + '</li>'; i++; }
+      out += '</ol>'; continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    const para = [l]; i++;
+    while (i < lines.length && lines[i].trim() && !isBlock(lines[i])) { para.push(lines[i]); i++; }
+    out += '<p>' + inlineMd(para.join(' ')) + '</p>';
+  }
+  return out;
+}
+const withCursor = html => html.replace(CUR, '<span class="cursor"></span>');
+
+// ---------------------------------------------------------------- syntax highlighting
+// ---------------------------------------------------------------- slides
+const SLIDE_CSS = `
+.slide{position:absolute;inset:0;padding:6cqw 7cqw 7cqw;display:flex;flex-direction:column;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#1a1a2e;background:#fff;text-align:left}
+.slide .kicker{font-size:1.5cqw;letter-spacing:.14em;text-transform:uppercase;color:#5b5bd6;font-weight:700;margin-bottom:1.4cqw}
+.slide h2{font-size:4.2cqw;margin:0 0 2.6cqw;line-height:1.15;font-weight:750;color:inherit}
+.slide ul{margin:0;padding-left:3cqw;font-size:2.3cqw;line-height:1.6;color:#34344c;overflow:hidden}
+.slide li{margin:.4cqw 0}
+.slide li::marker{color:#5b5bd6}
+.slide .sp{font-size:2.2cqw;color:#44445a;margin:0 0 1.6cqw;line-height:1.5}
+.slide.title{justify-content:center;background:#1e1e3f;color:#fff}
+.slide.title .kicker{color:#a5a5ff}
+.slide.title h2{font-size:5.8cqw;margin-bottom:2cqw}
+.slide.title p{font-size:2.3cqw;color:#c7c7ee;margin:0;line-height:1.5}
+.slide .foot{position:absolute;left:7cqw;right:7cqw;bottom:2.8cqw;display:flex;justify-content:space-between;font-size:1.3cqw;color:#9a9ab0}
+.slide.title .foot{color:#7f7fb0}
+.slide .bars{display:flex;align-items:flex-end;gap:2.2cqw;height:21cqw;margin:2.5cqw 0 4cqw}
+.slide .bar{flex:1;background:#5b5bd6;border-radius:.8cqw .8cqw 0 0;position:relative;transform-origin:bottom;animation:barGrow .6s ease-out both}
+.slide .bar:last-child{background:#8f8ff0}
+.slide .bar span{position:absolute;top:-2.8cqw;left:0;right:0;text-align:center;font-size:1.6cqw;color:#34344c;font-weight:650}
+.slide .bar em{position:absolute;bottom:-2.9cqw;left:0;right:0;text-align:center;font-size:1.5cqw;color:#7a7a90;font-style:normal}
+.slide .snote{font-size:1.5cqw;color:#8a8aa0}
+.slide .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:2.2cqw;margin:1cqw 0 2.4cqw}
+.slide .stat{background:#f3f3fb;border-radius:1.4cqw;padding:2.6cqw 2.4cqw}
+.slide .stat b{display:block;font-size:4.6cqw;color:#5b5bd6;line-height:1.1;margin-bottom:.8cqw}
+.slide .stat span{font-size:1.9cqw;color:#44445a}
+@keyframes barGrow{from{transform:scaleY(0)}}
+`;
+function slideHTML(s, i, n) {
+  const foot = '<div class="foot"><span>' + esc(s.footer || 'Sample data · made with Forge') + '</span><span>' + (i + 1) + ' / ' + n + '</span></div>';
+  const kick = s.kicker ? '<div class="kicker">' + esc(s.kicker) + '</div>' : '';
+  if (s.type === 'title') return '<div class="slide title">' + kick + '<h2>' + esc(s.title) + '</h2>' + (s.sub ? '<p>' + esc(s.sub) + '</p>' : '') + foot + '</div>';
+  let body = '';
+  if (s.type === 'chart') {
+    const max = Math.max.apply(null, s.bars.map(b => b[1]));
+    body = '<div class="bars">' + s.bars.map((b, k) => '<div class="bar" style="height:' + (b[1] / max * 100).toFixed(1) + '%;animation-delay:' + (k * 60) + 'ms"><span>' + b[1] + '</span><em>' + esc(b[0]) + '</em></div>').join('') + '</div>' + (s.note ? '<div class="snote">' + esc(s.note) + '</div>' : '');
+  } else if (s.type === 'stats') {
+    body = '<div class="stats">' + s.stats.map(x => '<div class="stat"><b>' + esc(x[0]) + '</b><span>' + esc(x[1]) + '</span></div>').join('') + '</div>' + (s.note ? '<div class="snote">' + esc(s.note) + '</div>' : '');
+  } else {
+    body = (s.paras || []).map(p => '<p class="sp">' + inlineMd(p) + '</p>').join('') + (s.bullets && s.bullets.length ? '<ul>' + s.bullets.map(b => '<li>' + inlineMd(b) + '</li>').join('') + '</ul>' : '');
+  }
+  return '<div class="slide">' + kick + '<h2>' + esc(s.title) + '</h2>' + body + foot + '</div>';
+}
+function slidesDocument(slides, title) {
+  return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' +
+    'body{margin:0;background:#e9e9ef;padding:24px;font-family:system-ui,sans-serif}' +
+    '.stage{max-width:960px;margin:0 auto 24px;aspect-ratio:16/9;background:#fff;border-radius:10px;position:relative;overflow:hidden;container-type:inline-size;box-shadow:0 4px 20px rgba(0,0,0,.08)}' +
+    SLIDE_CSS + '@media print{body{padding:0;background:#fff}.stage{box-shadow:none;border-radius:0;margin:0;break-after:page}}</style></head><body>' +
+    slides.map((s, i) => '<div class="stage">' + slideHTML(s, i, slides.length) + '</div>').join('') + '</body></html>';
+}
+
+// ---------------------------------------------------------------- sample chats (played back without AI)
+const SUGS = {
+  code: [
+    { i: 'list', t: 'Build a to-do app with filters' },
+    { i: 'code', t: 'Make a calculator that works with the keyboard' },
+    { i: 'globe', t: 'Create a landing page for a coffee shop' }
+  ],
+  agent: [
+    { i: 'slides', t: 'Make a pitch deck on the EV market in India' },
+    { i: 'doc', t: 'Write a research report on remote work trends' },
+    { i: 'table', t: 'Create a monthly budget spreadsheet' }
+  ]
+};
+
+const CODE_SC = {
+  todo: {
+    title: 'To-do app', match: /to-?do|tasks?\b|checklist/i, plan: 'plan: 3 files · vanilla HTML, CSS and JavaScript',
+    tests: ['renders the starting tasks', 'adds a new task', 'marks a task as done', 'filters active and done tasks', 'deletes a task'],
+    summary: L(
+      'I built a **to-do app** and it\'s running in the Preview tab now.', '',
+      '**What it does**',
+      '- Add a task with the box at the top (press Enter or click **Add**)',
+      '- Tick a task to mark it done, or click ✕ to delete it',
+      '- Filter by **All**, **Active** or **Done**, and clear finished tasks',
+      '- Shows how many tasks are left', '',
+      '**Files:** `index.html`, `style.css`, `app.js`', '',
+      '**Try it:** the preview is a real, working app. You can change the code in the Code tab and press **Run**.')
+  },
+  calc: {
+    title: 'Calculator', match: /calc|arithmetic|math/i, plan: 'plan: 3 files · keypad layout, keyboard support',
+    tests: ['adds and subtracts', 'multiplies and divides', 'handles percentages', 'ignores repeated operators', 'supports the keyboard'],
+    summary: L(
+      'I built a **calculator** and it\'s running in the Preview tab.', '',
+      '**What it does**',
+      '- Add, subtract, multiply and divide, plus **%**',
+      '- Shows the last calculation above the result',
+      '- **⌫** deletes the last digit and **C** clears everything',
+      '- Works with your keyboard too: numbers, + − * /, Enter and Backspace', '',
+      '**Files:** `index.html`, `style.css`, `app.js`', '',
+      '**Try it:** click inside the preview and type `12*3` then Enter.')
+  },
+  landing: {
+    title: 'Coffee shop landing page', match: /landing|coffee|caf[eé]|website|homepage|shop|restaurant|bakery|portfolio|business/i, plan: 'plan: 3 files · hero, menu, booking form',
+    tests: ['renders 4 menu items', 'adds items to the cart', 'checks the booking form', 'scrolls to each section'],
+    summary: L(
+      'I built a **landing page for a coffee shop** called Ember Coffee. It\'s live in the Preview tab.', '',
+      '**What\'s on the page**',
+      '- A hero section with a call to action',
+      '- Today\'s menu with **Add** buttons and a working cart counter',
+      '- A table booking form that checks for a name and confirms the time',
+      '- Smooth scrolling from the top menu links', '',
+      '**Files:** `index.html`, `style.css`, `app.js`', '',
+      '**Try it:** add a few items, then click **Cart**. Switch the preview to the phone view to check the mobile layout.')
+  }
+};
+
+const DECK = {
+  title: 'The EV opportunity in India',
+  sources: [
+    { t: 'India EV market outlook (sample)', d: 'market-research.example', s: 'Sales forecasts for electric two-wheelers, three-wheelers and cars to 2030.' },
+    { t: 'EV sales tracker, 2022 to 2026 (sample)', d: 'ev-data.example', s: 'Monthly registrations of electric vehicles by segment and state.' },
+    { t: 'Battery price trends (sample)', d: 'energy-review.example', s: 'How lithium-ion battery pack prices have changed over the last decade.' },
+    { t: 'National EV incentive schemes (sample)', d: 'policy-portal.example', s: 'Summary of purchase subsidies and tax benefits for EV buyers.' },
+    { t: 'Public charging network report (sample)', d: 'infra-watch.example', s: 'Number and spread of public chargers across major cities.' },
+    { t: 'Battery swapping pilots (sample)', d: 'mobility-news.example', s: 'Early results from swap-station pilots for delivery riders.' }
+  ],
+  slides: [
+    { type: 'title', kicker: 'Investor pitch · sample deck', title: 'The EV opportunity in India', sub: 'Market overview, growth drivers and where we fit' },
+    { type: 'bullets', kicker: '01 · Opportunity', title: 'Why now', bullets: ['Fuel prices and city pollution push buyers toward electric', 'Two-wheelers and three-wheelers are electrifying fastest', 'Government incentives lower the upfront price', 'Battery costs keep falling every year'] },
+    { type: 'chart', kicker: '02 · Market size', title: 'EV sales are growing fast', note: 'Annual EV sales in millions of units. Illustrative figures for this demo.', bars: [['2022', 1.0], ['2023', 1.5], ['2024', 2.0], ['2025', 2.6], ['2026', 3.4], ['2028', 5.5], ['2030', 8.5]] },
+    { type: 'stats', kicker: '03 · Segments', title: 'Where the volume is', stats: [['~60%', 'Two-wheelers'], ['~30%', 'Three-wheelers'], ['~10%', 'Cars and buses']], note: 'Share of EV unit sales. Illustrative figures for this demo.' },
+    { type: 'bullets', kicker: '04 · Drivers', title: 'What is driving growth', bullets: ['Lower running cost per kilometre than petrol', 'Delivery and ride-hailing fleets switching to electric', 'More models at lower price points', 'State-level road tax and registration waivers'] },
+    { type: 'bullets', kicker: '05 · Challenges', title: 'What still holds it back', bullets: ['Too few public chargers outside big cities', 'Higher upfront price than petrol models', 'Battery supply depends on imports', 'Buyers worry about battery life and resale value'] },
+    { type: 'bullets', kicker: '06 · Our solution', title: 'Battery swapping for two-wheelers', bullets: ['Swap a battery in under two minutes', 'Stations at fuel pumps, markets and metro stops', 'Pay per swap, with no battery to buy', 'Start in three cities, then expand'] },
+    { type: 'title', kicker: '07 · The ask', title: 'Raising a seed round', sub: 'To build the first 150 swap stations · founders@example.com' }
+  ],
+  notes: L(
+    '# EV market in India: deck outline', '',
+    '*Speaker notes for the sample deck. All figures are illustrative.*', '',
+    '## 1. Title', 'Introduce the team and say what you want from the meeting.', '',
+    '## 2. Why now', 'Explain the four forces making EVs attractive right now.', '',
+    '## 3. Market size', 'Walk through the chart. Stress the speed of growth, not the exact numbers.', '',
+    '## 4. Segments', 'Two-wheelers and three-wheelers are the biggest opportunity.', '',
+    '## 5. Drivers and 6. Challenges', 'Be honest about charging gaps. They are why our product exists.', '',
+    '## 7. Our solution', 'Battery swapping removes charging time and the upfront battery cost.', '',
+    '## 8. The ask', 'Say how much you are raising and what it pays for.'),
+  summary: L(
+    'Your **8-slide pitch deck** on the EV market in India is ready in the Slides tab.', '',
+    '**What\'s inside**',
+    '1. Title slide', '2. Why now', '3. Market size chart (2022 to 2030)', '4. Segments: two-wheelers, three-wheelers, cars', '5. Growth drivers', '6. Challenges', '7. Your solution: battery swapping', '8. The ask', '',
+    'I used **6 sources** (see the Sources tab) and put speaker notes in the Document tab. The numbers are **sample data** for this demo, so check them before you use the deck.', '',
+    'Use the arrows to flip through, **Present** to show it full screen, **PowerPoint** to download it as a .pptx file, or **HTML** for a page you can print to PDF.')
+};
+
+const REPORT = {
+  sources: [
+    { t: 'Hybrid work survey 2026 (sample)', d: 'workplace-study.example', s: 'Survey of office workers on how many days they work from home.' },
+    { t: 'Remote hiring trends (sample)', d: 'jobs-data.example', s: 'Share of job ads that offer remote or hybrid work.' },
+    { t: 'Office use and real estate (sample)', d: 'property-insights.example', s: 'How companies are resizing and redesigning offices.' },
+    { t: 'Productivity and async work (sample)', d: 'research-journal.example', s: 'Study comparing meeting-heavy and async-first teams.' },
+    { t: 'Employee wellbeing report (sample)', d: 'people-analytics.example', s: 'Commute time, flexibility and burnout across work styles.' }
+  ],
+  doc: L(
+    '# Remote work trends: 2026 brief', '',
+    '*Sample report played back without AI. Figures are illustrative.*', '',
+    '## Summary',
+    'Hybrid work has become the default for office jobs. Most companies now ask people to come in two or three days a week, while fully remote roles are fewer but still common in tech, design and customer support.', '',
+    '## Key findings',
+    '- **Hybrid is the norm.** About half of office workers split their week between home and the office.',
+    '- **Fully remote is shrinking slowly.** Remote-only job ads have dropped, but they still get the most applicants.',
+    '- **Offices are being redesigned** for meetings and teamwork instead of rows of desks.',
+    '- **Async tools matter more than video calls.** Teams that write things down report fewer meetings and less burnout.', '',
+    '## Work arrangements at a glance',
+    '| Arrangement | Share of office workers | Trend |',
+    '|---|---|---|',
+    '| Hybrid | 50% | Growing |',
+    '| Fully on-site | 32% | Stable |',
+    '| Fully remote | 18% | Shrinking slowly |', '',
+    '## What employees want',
+    'Flexibility now ranks next to pay when people choose a job. Most say they would accept a small pay cut to keep two or more home days. The biggest complaints about the office are the commute and coming in only to sit on video calls.', '',
+    '## Recommendations',
+    '1. Pick shared **anchor days** so teams are in the office together.',
+    '2. Use office days for planning, workshops and onboarding, not solo work.',
+    '3. Write decisions down so people who are remote stay in the loop.',
+    '4. Measure results, not hours online.'),
+  summary: L(
+    'Your **research report on remote work trends** is ready in the Document tab.', '',
+    '**Highlights**',
+    '- Hybrid work is now the default, at about half of office workers',
+    '- Fully remote roles are shrinking slowly but stay popular with applicants',
+    '- Offices are being redesigned around meetings and teamwork',
+    '- Four practical recommendations for teams', '',
+    'I read **5 sources** (Sources tab). The figures are **sample data** for this demo.', '',
+    'You can copy the report or download it as Markdown or a Word file.')
+};
+
+const BUDGET = {
+  title: 'Monthly budget',
+  baseCols: [{ name: 'Category', type: 'text' }, { name: 'Budget', type: 'num', fmt: 'money' }, { name: 'Actual', type: 'num', fmt: 'money' }],
+  calcCols: [{ name: 'Left', type: 'calc', f: 'left', fmt: 'money' }, { name: 'Status', type: 'calc', f: 'status' }],
+  rows: [['Rent', 1200, 1200], ['Groceries', 400, 452], ['Transport', 150, 128], ['Utilities', 180, 171], ['Phone and internet', 60, 60], ['Dining out', 200, 265], ['Entertainment', 120, 90], ['Savings', 500, 500]],
+  notes: L(
+    '# Budget notes', '',
+    '*Sample played back without AI, with made-up numbers.*', '',
+    '## Where the money went',
+    'You spent **$2,866** against a budget of **$2,810**, so you were **$56 over**.', '',
+    '## Over budget',
+    '- **Dining out:** $65 over',
+    '- **Groceries:** $52 over', '',
+    '## Ideas for next month',
+    '- Plan meals for the week and shop once',
+    '- Set a weekly limit for eating out',
+    '- Move the $61 you saved on transport, utilities and entertainment into savings'),
+  summary: L(
+    'Your **monthly budget spreadsheet** is ready in the Sheet tab.', '',
+    '- **8 categories** with budget and actual amounts',
+    '- Formulas for **what\'s left** and an **over or on track** status',
+    '- A chart comparing actual spending with the budget', '',
+    'With the sample numbers you spent **$2,866** against a budget of **$2,810**, so you\'re **$56 over**, mostly from **Dining out** (+$65) and **Groceries** (+$52).', '',
+    '**Edit any number** in the Budget or Actual columns and the totals, status and chart update right away. Use **Excel** to download it with the formulas and chart, or **CSV** for Google Sheets.')
+};
+
+function sample(name) {
+  const out = {};
+  SAMPLES.filter(x => x.s === name).forEach(x => { out[x.f] = x.v; });
+  return out;
+}
+const pickCode = t => ['calc', 'landing', 'todo'].find(k => CODE_SC[k].match.test(t)) || null;
+function pickAgent(t) {
+  if (/slide|deck|pitch|presentation|ppt/i.test(t)) return 'deck';
+  if (/budget|spreadsheet|sheet|excel|expense|finance|tracker|table/i.test(t)) return 'budget';
+  if (/report|research|doc|brief|article|essay|summary|write|analysis|trend/i.test(t)) return 'report';
+  return null;
+}
+// ---------------------------------------------------------------- run context
+class Ctx {
+  constructor(chat, msg, model, instant) {
+    this.chat = chat; this.msg = msg; this.model = model; this.speed = model.speed || 1;
+    this.instant = !!instant; this.cancelled = false; this.pending = new Set();
+    this.ac = new AbortController(); this.stopReason = null;
+  }
+  wait(ms) {
+    if (this.cancelled) return Promise.reject(CANCEL);
+    if (this.instant) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const p = { reject: reject };
+      p.t = setTimeout(() => { this.pending.delete(p); resolve(); }, Math.max(0, ms / this.speed));
+      this.pending.add(p);
+    });
+  }
+  check() { if (this.cancelled) throw CANCEL; }
+  cancel() {
+    if (this.cancelled) return;
+    this.cancelled = true;
+    try { this.ac.abort(); } catch (e) { /* ignore */ }
+    this.pending.forEach(p => { clearTimeout(p.t); p.reject(CANCEL); });
+    this.pending.clear();
+  }
+}
+
+function addStep(ctx, s) { const st = Object.assign({ status: 'running' }, s); ctx.msg.steps.push(st); renderMsg(ctx.chat, ctx.msg); return st; }
+function endStep(ctx, st, status) { st.status = status || 'done'; renderMsg(ctx.chat, ctx.msg); }
+async function step(ctx, s, ms, fn) {
+  ctx.check();
+  const st = addStep(ctx, s);
+  if (fn) await fn(st);
+  await ctx.wait(ms || 0);
+  endStep(ctx, st);
+  return st;
+}
+async function streamText(ctx, text) {
+  const m = ctx.msg; ctx.check();
+  if (ctx.instant) { m.text = text; return; }
+  m.streaming = true; m.text = '';
+  const parts = text.split(/(\s+)/);
+  for (let i = 0; i < parts.length; i += 4) {
+    m.text += parts.slice(i, i + 4).join('');
+    renderMsg(ctx.chat, m);
+    await ctx.wait(26);
+  }
+  m.text = text; m.streaming = false; renderMsg(ctx.chat, m);
+}
+async function typeFile(ctx, name, content) {
+  const ws = ctx.chat.ws;
+  if (!ws.order.includes(name)) ws.order.push(name);
+  ws.active = name; ws.files[name] = '';
+  setTab(ctx.chat, 'editor');
+  if (ctx.instant) { ws.files[name] = content; return; }
+  const chunk = Math.max(4, Math.ceil(content.length / 80));
+  for (let i = chunk; i < content.length; i += chunk) {
+    ws.files[name] = content.slice(0, i);
+    liveEditor(ctx.chat);
+    await ctx.wait(18);
+  }
+  ws.files[name] = content; liveEditor(ctx.chat); scheduleSave();
+}
+async function addSources(ctx, list) {
+  const ws = ctx.chat.ws;
+  for (const s of list) { ws.sources.push(s); refresh(ctx.chat, 'sources'); await ctx.wait(320); }
+}
+// ---------------------------------------------------------------- sample playback
+async function runSim(ctx, text) {
+  await step(ctx, { label: 'Understanding your request', detail: 'Sample · played back without AI' }, 700);
+  if (ctx.chat.mode === 'code') return runCodeScenario(ctx, pickCode(text) || 'todo');
+  const key = pickAgent(text) || 'report';
+  if (key === 'deck') return runDeck(ctx);
+  if (key === 'budget') return runBudget(ctx);
+  return runReport(ctx);
+}
+
+async function runCodeScenario(ctx, key) {
+  const sc = CODE_SC[key], chat = ctx.chat, ws = chat.ws, files = sample(key);
+  ws.files = {}; ws.order = []; ws.active = null; ws.template = 'static';
+  await step(ctx, { label: 'Planning the ' + sc.title.toLowerCase(), detail: sc.plan }, 900);
+  for (const name of Object.keys(files)) {
+    const n = files[name].split('\n').length;
+    await step(ctx, { label: 'Writing ' + name, detail: n + ' lines' }, 150, () => typeFile(ctx, name, files[name]));
+  }
+  await step(ctx, { label: 'Opening the preview', detail: 'index.html' }, 200, () => { ws.previewKey++; setTab(chat, 'preview'); });
+  await streamText(ctx, sc.summary);
+}
+
+async function runDeck(ctx) {
+  const chat = ctx.chat, ws = chat.ws;
+  ws.sources = []; ws.slides = [];
+  await step(ctx, { label: 'Planning the deck', detail: 'plan: 8 slides · investor audience' }, 900);
+  await step(ctx, { label: 'Searching the web', detail: 'web_search("India EV market size forecast")' }, 0, async () => { setTab(chat, 'sources'); await addSources(ctx, DECK.sources.slice(0, 3)); });
+  await step(ctx, { label: 'Searching the web', detail: 'web_search("India EV policy and charging network")' }, 0, () => addSources(ctx, DECK.sources.slice(3)));
+  await step(ctx, { label: 'Reading 6 pages', detail: 'read_page × 6 · pulling out figures' }, 1400);
+  await step(ctx, { label: 'Writing the outline and speaker notes', detail: 'write_doc("Deck outline")' }, 700, () => { ws.doc = DECK.notes; });
+  await step(ctx, { label: 'Building the market size chart', detail: 'create_chart("bar", 2022–2030)' }, 800);
+  ws.slidesTitle = DECK.title; ws.slideIdx = 0;
+  await step(ctx, { label: 'Designing slides', detail: '0 of ' + DECK.slides.length }, 0, async st => {
+    setTab(chat, 'slides');
+    for (let k = 0; k < DECK.slides.length; k++) {
+      ws.slides.push(DECK.slides[k]); ws.slideIdx = k;
+      st.detail = 'create_slide(' + (k + 1) + ') · ' + (k + 1) + ' of ' + DECK.slides.length;
+      renderMsg(chat, ctx.msg); refresh(chat, 'slides');
+      await ctx.wait(450);
+    }
+    ws.slideIdx = 0; refresh(chat, 'slides');
+  });
+  await streamText(ctx, DECK.summary);
+}
+
+async function runReport(ctx) {
+  const chat = ctx.chat, ws = chat.ws;
+  ws.sources = [];
+  await step(ctx, { label: 'Planning the report', detail: 'plan: summary, findings, table, recommendations' }, 900);
+  await step(ctx, { label: 'Searching the web', detail: 'web_search("hybrid work statistics 2026")' }, 0, async () => { setTab(chat, 'sources'); await addSources(ctx, REPORT.sources.slice(0, 3)); });
+  await step(ctx, { label: 'Searching the web', detail: 'web_search("async work productivity study")' }, 0, () => addSources(ctx, REPORT.sources.slice(3)));
+  await step(ctx, { label: 'Reading 5 pages', detail: 'read_page × 5 · comparing findings' }, 1300);
+  await step(ctx, { label: 'Writing the report', detail: 'write_doc("Remote work trends")' }, 200, async () => {
+    setTab(chat, 'document'); ws.doc = ''; ws.docWriting = true;
+    const words = REPORT.doc.split(/(\s+)/);
+    for (let i = 0; i < words.length; i += 10) {
+      ws.doc += words.slice(i, i + 10).join('');
+      refresh(chat, 'document');
+      await ctx.wait(32);
+    }
+    ws.doc = REPORT.doc; ws.docWriting = false; refresh(chat, 'document');
+  });
+  await streamText(ctx, REPORT.summary);
+}
+
+async function runBudget(ctx) {
+  const chat = ctx.chat, ws = chat.ws;
+  await step(ctx, { label: 'Planning the spreadsheet', detail: 'plan: categories, budget vs actual, formulas, chart' }, 800);
+  await step(ctx, { label: 'Creating the sheet', detail: 'create_sheet("' + BUDGET.title + '")' }, 400, () => {
+    ws.sheet = { title: BUDGET.title, cols: BUDGET.baseCols.slice(), rows: [], chart: { label: 0, value: 2, ref: 1 } };
+    setTab(chat, 'sheet');
+  });
+  await step(ctx, { label: 'Adding 8 categories', detail: 'write_rows(A2:C9)' }, 100, async st => {
+    for (let k = 0; k < BUDGET.rows.length; k++) {
+      ws.sheet.rows.push(BUDGET.rows[k].slice()); st.detail = 'write_rows · ' + (k + 1) + ' of ' + BUDGET.rows.length;
+      renderMsg(chat, ctx.msg); refresh(chat, 'sheet'); await ctx.wait(230);
+    }
+  });
+  await step(ctx, { label: 'Adding formulas', detail: 'D = Budget − Actual · E = status' }, 600, () => { ws.sheet.cols = BUDGET.baseCols.concat(BUDGET.calcCols); refresh(chat, 'sheet'); });
+  await step(ctx, { label: 'Building the chart and notes', detail: 'create_chart("bar") · write_doc("Budget notes")' }, 700, () => { ws.doc = BUDGET.notes; });
+  await streamText(ctx, BUDGET.summary);
+}
+
+// ---------------------------------------------------------------- live AI (optional API keys)
+const SYS_AGENT = L(
+  'You are Forge, a general AI agent. You produce finished deliverables in Markdown.',
+  '- For slides, a deck or a presentation: write 6 to 10 slides. Start each slide with "## " and its title, then 3 to 5 short bullet points. Put a line containing only --- between slides. Write nothing before the first slide.',
+  '- For a spreadsheet, budget, tracker or table: give one Markdown table with a header row. Write numbers as plain numbers without currency symbols or thousands separators. You may add a short explanation after the table.',
+  '- For anything else: write a well-structured document with a # title, ## section headings, short paragraphs and lists.');
+const SYS_NO_SEARCH = 'You cannot search the web here, so say clearly when figures are estimates and where to check them.';
+function sourcesBlock(list) {
+  return 'Sources found on the web for this request. Use them for facts and figures, cite them inline as [1], [2], and end with a "## Sources" list of the ones you used, with their links. Say when a figure is an estimate.\n' +
+    list.map((x, i) => '[' + (i + 1) + '] ' + x.t + ' (' + x.u + ')\n' + (x.s || '')).join('\n');
+}
+function hostOf(url) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return ''; } }
+
+function apiHistory(chat, upto) {
+  const out = [];
+  for (const m of chat.messages) {
+    if (m === upto) break;
+    const content = m.role === 'user' ? m.text : (m.text || '');
+    if (!content.trim()) continue;
+    const role = m.role === 'user' ? 'user' : 'assistant';
+    if (out.length && out[out.length - 1].role === role) out[out.length - 1].content += '\n\n' + content;
+    else out.push({ role: role, content: content });
+  }
+  while (out.length && out[0].role !== 'user') out.shift();
+  return out;
+}
+async function* readLines(resp) {
+  const reader = resp.body.getReader(), dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const r = await reader.read();
+    if (r.done) break;
+    buf += dec.decode(r.value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) { yield buf.slice(0, i).replace(/\r$/, ''); buf = buf.slice(i + 1); }
+  }
+  if (buf.trim()) yield buf;
+}
+function sseData(line) {
+  if (!line.startsWith('data:')) return null;
+  const v = line.slice(5).trim();
+  if (v === '[DONE]') return '[DONE]';
+  if (!v) return null;
+  try { return JSON.parse(v); } catch (e) { return null; }
+}
+// A stop the user can recover from: shown as a "Paused" box with Continue.
+class Paused extends Error {
+  constructor(code, message, resetsAt) { super(message); this.name = 'Paused'; this.code = code; this.resetsAt = resetsAt || null; }
+}
+async function ollamaError(r, model) {
+  let detail = '';
+  try {
+    const t = await r.text();
+    try { const j = JSON.parse(t); const e = j.error; detail = (e && typeof e === 'object' ? e.message : e) || t; } catch (e) { detail = t; }
+  } catch (e) { /* ignore */ }
+  detail = String(detail || '').slice(0, 200);
+  if (r.status === 404) return new Paused('model_not_found', 'Ollama doesn\'t have the model "' + model + '". Run: ollama pull ' + model);
+  if (r.status === 403) return new Paused('auth_failed', 'Ollama refused this page. Start Ollama with OLLAMA_ORIGINS set to ' + location.origin + '.');
+  if (r.status === 401) return new Paused('auth_failed', 'The local server needs a key.' + (detail ? ' (' + detail + ')' : ''));
+  if (r.status === 429) return new Paused('rate_limited', 'The local server is busy.' + (detail ? ' (' + detail + ')' : ''));
+  if (r.status === 400 && /context|too long|tokens/i.test(detail)) return new Paused('context_too_long', 'The conversation is too long for this model. (' + detail + ')');
+  return new Paused('provider_down', 'Ollama returned ' + r.status + (detail ? ': ' + detail : ''));
+}
+async function* ollamaStream(o) {
+  const base = (settings.ollamaUrl || DEFAULTS.ollamaUrl).replace(/\/+$/, '');
+  let r;
+  try {
+    r = await fetch(base + '/api/chat', {
+      method: 'POST', signal: o.signal, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: o.apiId, stream: true, messages: [{ role: 'system', content: o.system }].concat(o.messages),
+        // Ollama's default context is small; agent prompts carry project files.
+        options: { num_ctx: Math.min(32768, Math.max(4096, Math.ceil((o.system.length + o.messages.reduce((n, x) => n + x.content.length, 0)) / 3) + 2048)) } })
+    });
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    throw new Paused('network', 'Couldn\'t reach Ollama at ' + base + '. Make sure it\'s running and was started with OLLAMA_ORIGINS set to ' + location.origin + '.');
+  }
+  if (!r.ok) throw await ollamaError(r, o.apiId);
+  o.onOpen();
+  o.onModel('Ollama · ' + o.apiId);
+  for await (const line of readLines(r)) {
+    if (!line.trim()) continue;
+    let d; try { d = JSON.parse(line); } catch (e) { continue; }
+    if (d.error) throw new Paused('provider_down', 'Ollama: ' + d.error);
+    if (d.message && d.message.content) yield d.message.content;
+    if (d.done && d.done_reason) o.onStop(d.done_reason === 'length' ? 'max_tokens' : d.done_reason);
+    if (d.done && o.onUsage) o.onUsage({ in: d.prompt_eval_count || 0, out: d.eval_count || 0 });
+  }
+}
+// In the desktop app Forge calls Ollama itself, so OLLAMA_ORIGINS isn't needed.
+function localStream(o) {
+  if (!DK.enabled) return ollamaStream(o);
+  const m = o.model || {};
+  const where = m.onPc ? DK.pcStream(m.provider) : m.provider === 'openai' ? DK.serverStream() : { baseUrl: settings.ollamaUrl || DEFAULTS.ollamaUrl };
+  if (!where) return (async function* () { throw new Paused('auth_failed', 'The ' + (m.providerName || 'provider') + ' key is no longer on this PC. Add it again in Models and keys.'); })();
+  return DK.localStream(Object.assign({}, o, where, { makeError: (code, message) => new Paused(code, message) }));
+}
+// Forge Cloud, My key and test mode all go through the Forge server's AI gateway.
+async function* gatewayStream(o) {
+  const m = o.model;
+  const body = { mode: m.mode, model: m.mode === 'byok' || (m.mode === 'platform' && m.model) ? m.model : 'auto', purpose: o.purpose || 'agent',
+    messages: [{ role: 'system', content: o.system }].concat(o.messages) };
+  if (m.mode === 'byok') body.provider = m.provider;
+  if (o.runId) { body.run_id = o.runId; if (o.step != null) body.step = o.step; }
+  let r;
+  try { r = await hooks.api.streamAI(body, o.signal); } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    if (e && e.offline) throw new Paused('network', 'Couldn\'t reach the Forge server. Check your connection.');
+    throw new Paused('provider_down', (e && e.message) || 'The Forge server refused this request.');
+  }
+  let opened = false, finished = false;
+  for await (const line of readLines(r)) {
+    const d = sseData(line);
+    if (!d || d === '[DONE]') continue;
+    if (d.type === 'delta') yield d.text;
+    else if (d.type === 'queue') o.onInfo('Waiting in line', 'Forge Cloud is busy · you are number ' + d.position + ' · about ' + Math.max(1, d.eta_s) + 's');
+    else if (d.type === 'status') o.onInfo(d.text, '');
+    else if (d.type === 'start') { if (!opened) { opened = true; o.onOpen(); } o.onModel(d.label); }
+    else if (d.type === 'notice') o.onNotice(d.text);
+    else if (d.type === 'done') {
+      finished = true;
+      if (d.quota) setQuota(d.quota);
+      if (d.usage && o.onUsage) o.onUsage(d.usage);
+      o.onStop(d.stop_reason === 'length' ? 'max_tokens' : d.stop_reason === 'refusal' ? 'refusal' : 'end_turn');
+    } else if (d.type === 'error') {
+      if (m.mode === 'platform') refreshQuota();
+      if (d.code === 'maintenance' || d.code === 'not_allowed') loadCatalog();
+      throw new Paused(d.code, d.message, d.resets_at);
+    }
+  }
+  if (!finished) throw new Paused('network', 'The connection to the Forge server dropped before the answer finished.');
+}
+
+function parseSlides(text, footer) {
+  if (!/^\s*---\s*$/m.test(text)) return null;
+  const chunks = text.split(/^\s*---\s*$/m).map(c => c.trim()).filter(Boolean);
+  const slides = [];
+  for (const c of chunks) {
+    let title = ''; const bullets = [], paras = [];
+    c.split('\n').forEach(l => {
+      const t = l.trim(); if (!t) return;
+      if (/^#{1,4}\s/.test(t)) { if (!title) title = t.replace(/^#+\s*/, '').replace(/\*\*/g, ''); else paras.push(t.replace(/^#+\s*/, '')); }
+      else if (/^([-*+]|\d+[.)])\s+/.test(t)) bullets.push(t.replace(/^([-*+]|\d+[.)])\s+/, ''));
+      else paras.push(t);
+    });
+    if (title) slides.push({ type: 'bullets', title: title, bullets: bullets.slice(0, 6), paras: paras.slice(0, 2), footer: footer });
+  }
+  if (slides.length < 2) return null;
+  if (slides[0].bullets.length <= 1) { const s = slides[0]; slides[0] = { type: 'title', kicker: 'Presentation', title: s.title, sub: (s.bullets[0] || s.paras[0] || '').replace(/\*\*/g, ''), footer: footer }; }
+  return slides;
+}
+function parseTable(text) {
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (!/^\s*\|/.test(lines[i]) || !/^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) continue;
+    const row = s => s.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim().replace(/\*\*/g, ''));
+    const head = row(lines[i]); const rows = [];
+    for (let j = i + 2; j < lines.length && /^\s*\|/.test(lines[j]); j++) rows.push(row(lines[j]));
+    if (!rows.length) return null;
+    const isNum = v => /^-?[$€£₹]?\s?-?[\d,]+(\.\d+)?%?$/.test(String(v).trim());
+    const cols = head.map((h, ci) => {
+      const vals = rows.map(r => r[ci]).filter(v => v != null && v !== '');
+      const numeric = ci > 0 && vals.length > 0 && vals.every(isNum);
+      return { name: h || 'Column ' + (ci + 1), type: numeric ? 'num' : 'text', fmt: numeric && vals.some(v => /[$€£₹]/.test(v)) ? 'money' : '' };
+    });
+    const data = rows.map(r => cols.map((c, ci) => c.type === 'num' ? numOr0(r[ci]) : (r[ci] || '')));
+    const firstNum = cols.findIndex(c => c.type === 'num');
+    return { title: 'Table', cols: cols, rows: data, chart: firstNum > 0 ? { label: 0, value: firstNum } : null };
+  }
+  return null;
+}
+const PAUSE_TITLES = {
+  quota_exceeded: 'quota used up', rate_limited: 'too many requests', auth_failed: 'key not accepted',
+  model_not_found: 'model not available', provider_down: 'provider problem', context_too_long: 'conversation too long',
+  content_refused: 'request refused', network: 'connection lost', interrupted: 'interrupted', error: 'error',
+  maintenance: 'maintenance', not_allowed: 'not allowed on this server'
+};
+function pauseFrom(e, msg) {
+  if (e && e.name === 'Paused') return { code: e.code, message: e.message, resets_at: e.resetsAt, partial: !!(msg.text || '').trim() };
+  if (e && e.name === 'TypeError' && /fetch|network|load/i.test(e.message || '')) {
+    return { code: 'network', message: 'The connection was lost.', resets_at: null, partial: !!(msg.text || '').trim() };
+  }
+  return null;
+}
+function resetText(iso) {
+  const t = new Date(iso), secs = Math.round((t - Date.now()) / 1000);
+  if (!(secs > 0)) return 'You can try again now.';
+  if (secs < 90) return 'Try again in ' + secs + 's.';
+  const sameDay = t.toDateString() === new Date().toDateString();
+  return 'It resets ' + (sameDay ? 'at ' : 'on ' + t.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) + ' at ') +
+    t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '.';
+}
+const CONTINUE_PROMPT = 'Your previous answer was cut off. Continue exactly where it stopped, starting with the next character. ' +
+  'Do not repeat anything you already wrote and do not add an introduction.';
+
+async function runLive(ctx) {
+  const chat = ctx.chat, msg = ctx.msg, model = ctx.model, ws = chat.ws;
+  const apiId = model.mode === 'local' && model.provider !== 'openai' ? settings.ollamaModel : (model.model || model.mode);
+  const resume = !!ctx.resume && !!(msg.text || '').trim();
+  const history = apiHistory(chat, msg);
+  if (resume) history.push({ role: 'assistant', content: msg.text }, { role: 'user', content: CONTINUE_PROMPT });
+  // Sources (plan section 11): search first when the server has a search provider.
+  if (!resume && catalog.search && history.length) {
+    const q = history[history.length - 1].content.replace(/\s+/g, ' ').trim().slice(0, 380);
+    const sS = addStep(ctx, { label: 'Searching the web', detail: q.slice(0, 120) });
+    try {
+      const r = await hooks.api.search(q, 6);
+      ctx.check();
+      msg.sources = (r.results || []).map(x => ({ t: x.title, d: hostOf(x.url), s: x.snippet, u: x.url }));
+      ws.sources = msg.sources.slice();
+      sS.detail = ws.sources.length + (ws.sources.length === 1 ? ' source' : ' sources') + ' · ' + r.provider;
+      endStep(ctx, sS);
+      refresh(chat, 'sources');
+    } catch (e) {
+      if (e === CANCEL || ctx.cancelled) throw CANCEL;
+      msg.sources = [];
+      sS.detail = 'Search failed (' + ((e && e.message) || e) + '). Answering without sources.';
+      endStep(ctx, sS, 'error');
+    }
+  }
+  const system = SYS_AGENT + '\n' + (msg.sources && msg.sources.length ? sourcesBlock(msg.sources) : SYS_NO_SEARCH);
+  const s1 = addStep(ctx, { label: (resume ? 'Continuing with ' : 'Connecting to ') + sourceName(model), detail: model.mode === 'platform' ? 'free models' : apiId });
+  let sThink = null, sGen = null;
+  const opts = {
+    model: model, apiId: apiId, system: system, purpose: 'agent', messages: history, signal: ctx.ac.signal,
+    onStop: r => { ctx.stopReason = r; },
+    onOpen: () => { endStep(ctx, s1); sThink = addStep(ctx, { label: 'Thinking', detail: model.name }); },
+    onInfo: (label, detail) => { if (s1.status === 'running') { s1.label = label; s1.detail = detail; renderMsg(chat, msg); } },
+    onModel: label => { msg.modelLabel = label; if (sThink && sThink.status === 'running') sThink.detail = label; renderMsg(chat, msg); },
+    onNotice: text => { const n = addStep(ctx, { label: 'Switched model', detail: text }); endStep(ctx, n); }
+  };
+  const gen = model.mode === 'local' || model.onPc ? localStream(opts) : gatewayStream(opts);
+  if (!resume) msg.text = '';
+  for await (const delta of gen) {
+    ctx.check();
+    if (!sGen) { if (sThink) endStep(ctx, sThink); sGen = addStep(ctx, { label: 'Writing the answer', detail: 'streaming' }); msg.streaming = true; }
+    msg.text += delta;
+    sGen.detail = 'streaming · ~' + Math.round(msg.text.length / 4) + ' tokens';
+    renderMsg(chat, msg);
+  }
+  msg.streaming = false;
+  if (s1.status === 'running') endStep(ctx, s1);
+  if (sThink && sThink.status === 'running') endStep(ctx, sThink);
+  if (sGen) { sGen.detail = '~' + Math.round(msg.text.length / 4) + ' tokens'; endStep(ctx, sGen); }
+  if (ctx.stopReason === 'refusal') msg.note = 'The model declined this request.';
+  else if (ctx.stopReason === 'max_tokens' || ctx.stopReason === 'length') msg.note = 'The answer hit the length limit and was cut off.';
+  if (!msg.text.trim()) { if (!msg.note) msg.note = 'The model returned an empty answer.'; renderMsg(chat, msg); return; }
+  const slides = parseSlides(msg.text, 'Made with Forge · ' + model.name);
+  const table = slides ? null : parseTable(msg.text);
+  ws.doc = msg.text;
+  if (slides) await step(ctx, { label: 'Building ' + slides.length + ' slides', detail: 'create_slides()' }, 300, () => { ws.slides = slides; ws.slideIdx = 0; ws.slidesTitle = slides[0].title; setTab(chat, 'slides'); });
+  else if (table) await step(ctx, { label: 'Building the spreadsheet', detail: table.rows.length + ' rows × ' + table.cols.length + ' columns' }, 300, () => { ws.sheet = table; setTab(chat, 'sheet'); });
+  else await step(ctx, { label: 'Saving the document', detail: 'write_doc()' }, 250, () => setTab(chat, 'document'));
+  scheduleSave();
+}
+
+// ---------------------------------------------------------------- Code mode agent (plan section 8)
+// A new project: the model writes a plan, the user approves it, then each step is its own request
+// with the handoff context (goal, plan, FORGE.md, files, last error), so any model can continue
+// where another stopped. An existing project: one request makes the change.
+// FILE drafts show live in the editor and are saved when their block closes.
+const TEMPLATE_NAMES = { static: 'HTML, CSS and JavaScript', 'react-express-sqlite': 'React + Express + SQLite', 'html-fastapi-sqlite': 'HTML + FastAPI + SQLite', 'react-express-postgres': 'React + Express + Postgres' };
+const MAX_FIX = 3;   // automatic fix rounds per step (section 8.3)
+const PV = { ready: false };
+let templatesP = null;
+let interruptedRuns = [];
+const loadTemplates = () => templatesP || (templatesP = import('./engine/templates.gen.js').then(m => m.default));
+const lineCount = t => (t ? String(t).replace(/\n$/, '').split('\n').length : 0);
+const fileText = (ws, p) => (ws.drafts && ws.drafts[p] != null ? ws.drafts[p] : ws.files[p] != null ? ws.files[p] : '');
+const allPaths = ws => ws.order.filter(p => ws.files[p] != null).concat(Object.keys(ws.drafts || {}).filter(p => ws.files[p] == null));
+const planFor = r => r.steps.map(x => ({ title: x.title, status: x.status, summary: x.summary }));
+const plural = (n, one, many) => n + ' ' + (n === 1 ? one : (many || one + 's'));
+
+// Run and step updates go to the server in the background, one after another, so the build
+// never waits for them and a step's "done" can't overtake its "running".
+const runQueues = new Map();
+function serverRun(r, fn) {
+  if (!r || !r.server) return;
+  const next = (runQueues.get(r.id) || Promise.resolve()).then(fn)
+    .catch(e => { if (typeof console !== 'undefined') console.warn('Run not saved to the server:', e && e.message); });
+  runQueues.set(r.id, next);
+}
+// Checkpoints copy the files at once and upload in the background (sync.js keeps them in order).
+function checkpointLater(chat, r) {
+  Promise.resolve(hooks.checkpoint(chat, r && r.server ? r.id : null)).catch(() => {});
+}
+function shortSummary(prose) {
+  const t = String(prose || '').replace(/^TEMPLATE:.*$/gim, '').replace(/\s+/g, ' ').trim();
+  return t.length > 220 ? t.slice(0, 217).replace(/\s+\S*$/, '') + '…' : t;
+}
+
+// One request to the selected model. Returns {text, usage}.
+async function streamModel(ctx, o) {
+  const model = ctx.model, chat = ctx.chat, msg = ctx.msg;
+  const apiId = model.mode === 'local' && model.provider !== 'openai' ? settings.ollamaModel : (model.model || model.mode);
+  let text = '', usage = null;
+  ctx.stopReason = null;
+  const gen = (model.mode === 'local' || model.onPc ? localStream : gatewayStream)({
+    model: model, apiId: apiId, system: o.system, purpose: 'code', runId: o.runId, step: o.step,
+    messages: [{ role: 'user', content: o.prompt }], signal: ctx.ac.signal,
+    onStop: r => { ctx.stopReason = r; },
+    onUsage: u => { usage = u; },
+    onOpen: () => { if (o.onOpen) o.onOpen(); },
+    onInfo: (label, detail) => { if (o.onInfo) o.onInfo(label, detail); },
+    onModel: label => { msg.modelLabel = label; ctx.modelLabel = label; renderMsg(chat, msg); },
+    onNotice: t => endStep(ctx, addStep(ctx, { label: 'Switched model', detail: t }))
+  });
+  for await (const d of gen) { ctx.check(); text += d; if (o.onDelta) o.onDelta(text); }
+  return { text: text, usage: usage };
+}
+
+// One model answer. FILE and EDIT blocks are applied as soon as each one closes.
+async function agentTurn(ctx, o) {
+  const chat = ctx.chat, ws = chat.ws, msg = ctx.msg;
+  const done = new Set(), segSteps = {}, failures = [], changed = [];
+  const wait = addStep(ctx, { label: o.label, detail: 'Waiting for ' + sourceName(ctx.model) });
+  let parsed = null, timer = null, latest = '';
+  const touch = p => { if (!changed.includes(p)) changed.push(p); if (!ws.changed.includes(p)) ws.changed.push(p); };
+  function apply(text, final) {
+    const b = parseBlocks(text);
+    b.segments.forEach((seg, i) => {
+      if (seg.type !== 'file' && seg.type !== 'edit') return;
+      const key = i + seg.type, name = seg.path || seg.rawPath || 'a file';
+      let st = segSteps[key];
+      if (!st) {
+        if (wait.status === 'running') { wait.detail = ctx.modelLabel || ctx.model.name; endStep(ctx, wait); }
+        st = segSteps[key] = addStep(ctx, { label: (seg.type === 'file' ? 'Writing ' : 'Editing ') + name, detail: '' });
+        if (seg.type === 'file' && seg.path && !ctx.shownEditor && isCur(chat)) { ctx.shownEditor = true; if (ws.tab !== 'editor') setTab(chat, 'editor'); }
+      }
+      if (done.has(key)) return;
+      if (!seg.closed && !final) {
+        if (seg.type === 'file' && seg.path) { ws.drafts[seg.path] = seg.content; ws.active = seg.path; st.detail = lineCount(seg.content) + ' lines so far'; }
+        return;
+      }
+      done.add(key);
+      const fail = (reason, text) => { failures.push({ path: name, reason: reason, seg: i }); st.detail = text; st.status = 'error'; };
+      if (!seg.path) { fail('bad_path', 'Skipped: not a safe file path'); return; }
+      if (seg.type === 'file') {
+        delete ws.drafts[seg.path];
+        if (!seg.closed) { fail('cut_off', 'The answer stopped before this file was finished. Not saved.'); return; }
+        ws.files[seg.path] = seg.content;
+        if (!ws.order.includes(seg.path)) ws.order.push(seg.path);
+        st.detail = lineCount(seg.content) + ' lines';
+      } else {
+        if (!seg.closed) { fail('cut_off', 'The answer stopped in the middle of this edit. Not applied.'); return; }
+        if (ws.files[seg.path] == null) { fail('missing', 'This file does not exist'); return; }
+        const r = applyEditBlock(ws.files[seg.path], seg.pairs);
+        if (!r.ok) { fail(r.reason, r.reason === 'ambiguous' ? 'The text to replace matches more than one place' : 'The text to replace was not found'); return; }
+        ws.files[seg.path] = r.content;
+        st.detail = plural(seg.pairs.length, 'change');
+      }
+      touch(seg.path); ws.active = seg.path; st.status = 'done';
+      scheduleSave();
+    });
+    parsed = b;
+    liveEditor(chat);
+    renderMsg(chat, msg);
+  }
+  let res;
+  try {
+    res = await streamModel(ctx, {
+      system: o.system, prompt: o.prompt, runId: o.runId, step: o.step,
+      onOpen: () => { wait.detail = 'Thinking · ' + (ctx.modelLabel || ctx.model.name); renderMsg(chat, msg); },
+      onInfo: (label, detail) => { wait.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, msg); },
+      onDelta: text => {
+        latest = text;
+        if (o.onText) o.onText(text);
+        if (!timer) timer = setTimeout(() => { timer = null; apply(latest, false); }, 70);
+      }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+  apply(res.text, true);
+  if (wait.status === 'running') { wait.detail = Object.keys(segSteps).length ? '' : 'No file changes in this answer'; endStep(ctx, wait); }
+  ws.drafts = {};
+  return { text: res.text, prose: parsed ? parsed.prose : '', changed: changed, failures: failures, usage: res.usage, waitStep: wait };
+}
+// In the desktop app a project in a folder gets the code map and FIND / READ / LIST lookups
+// (desktop-agent.js): an answer that asks for lookups gets the results and continues.
+async function deskTurn(ctx, o) {
+  const res = await agentTurn(ctx, o);
+  if (!DK.enabled) return res;
+  const out = await DK.agent.lookupRounds(ctx.chat, o, res, deskHelpers(ctx));
+  ctx.dkText = (ctx.dkText || '') + '\n' + out.text;
+  return out;
+}
+function deskHelpers(ctx, extra) {
+  return Object.assign({
+    turn: o => agentTurn(ctx, o),
+    step: (label, detail) => addStep(ctx, { label: label, detail: detail || '' }),
+    end: (st, status, detail) => { if (detail != null) st.detail = detail; endStep(ctx, st, status); },
+    render: () => renderMsg(ctx.chat, ctx.msg),
+    check: () => ctx.check(),
+    signal: ctx.ac.signal
+  }, extra || {});
+}
+
+// An answer plus up to MAX_FIX rounds that ask again for files whose blocks did not apply.
+async function turnWithRetries(ctx, o) {
+  if (DK.enabled) o = await DK.agent.prepare(ctx.chat, o);
+  let res = await deskTurn(ctx, o);
+  const out = { text: res.text, prose: res.prose, changed: res.changed.slice(), failures: res.failures, firstFailures: res.failures, tokensIn: 0, tokensOut: 0 };
+  const count = u => { if (u) { out.tokensIn += u.in || 0; out.tokensOut += u.out || 0; } };
+  count(res.usage);
+  for (let round = 1; res.failures.length && round <= MAX_FIX; round++) {
+    const paths = Array.from(new Set(res.failures.map(f => f.path)));
+    res = await deskTurn(ctx, { system: o.system, prompt: o.retry(editRetryPrompt(res.failures), paths), runId: o.runId, step: o.step,
+      label: 'Asking again for ' + plural(paths.length, 'file') + ' that did not apply · round ' + round + ' of ' + MAX_FIX });
+    count(res.usage);
+    res.changed.forEach(p => { if (!out.changed.includes(p)) out.changed.push(p); });
+    out.failures = res.failures;
+  }
+  return out;
+}
+
+// Planning answer: an intro, TEMPLATE: <id> and a checklist. Shown as a plan card to approve.
+async function runPlan(ctx) {
+  const chat = ctx.chat, m = ctx.msg, ws = chat.ws;
+  m.kind = 'run'; m.run = null; m.text = '';
+  const s1 = addStep(ctx, { label: 'Making a plan', detail: 'Waiting for ' + sourceName(ctx.model) });
+  m.streaming = true;
+  const res = await streamModel(ctx, {
+    system: planSystem(), prompt: m.request,
+    onOpen: () => { s1.detail = 'Thinking · ' + (ctx.modelLabel || ctx.model.name); renderMsg(chat, m); },
+    onInfo: (label, detail) => { s1.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, m); },
+    onDelta: t => { m.text = t; renderMsg(chat, m); }
+  });
+  m.streaming = false; m.text = res.text;
+  const b = parseBlocks(res.text);
+  if (!b.plan.length && b.files.some(f => f.closed && f.path)) {
+    // The model skipped the plan and wrote the code: keep what it wrote.
+    m.kind = 'edit';
+    b.files.forEach(f => { if (f.closed && f.path) { ws.files[f.path] = f.content; if (!ws.order.includes(f.path)) ws.order.push(f.path); } });
+    s1.detail = 'The model wrote the code straight away'; endStep(ctx, s1);
+    setTab(chat, findEntry(ws.files) ? 'preview' : 'editor');
+    scheduleSave();
+    return;
+  }
+  let steps = b.plan.slice(0, 12).map(p => ({ title: p.title.slice(0, 300), status: 'todo' }));
+  if (!steps.length) steps = [{ title: m.request.replace(/\s+/g, ' ').slice(0, 200), status: 'todo' }];
+  const template = TEMPLATE_IDS.includes(b.template) ? b.template : 'react-express-sqlite';
+  s1.detail = plural(steps.length, 'step') + ' · ' + TEMPLATE_NAMES[template]; endStep(ctx, s1);
+  const r = m.run = { id: uid(), goal: m.request, template: template, status: 'planning', steps: steps, current: 0, server: false };
+  renderMsg(chat, m); scheduleSave();
+  createServerRun(chat, r);   // in the background, so Approve shows at once
+}
+const runCreates = new Map();
+function createServerRun(chat, r) {
+  if (r.server) return Promise.resolve();
+  if (!runCreates.has(r.id)) runCreates.set(r.id, doCreateServerRun(chat, r).finally(() => runCreates.delete(r.id)));
+  return runCreates.get(r.id);
+}
+async function doCreateServerRun(chat, r) {
+  const projectId = await hooks.ensureChat(chat);
+  if (!projectId) return;   // offline: the run still works, only the server copy is missing
+  try {
+    await hooks.api.createRun({ id: r.id, chat_id: chat.id, project_id: projectId, goal: r.goal.slice(0, 20000), plan: r.steps.map(x => x.title) });
+    r.server = true;
+    scheduleSave();
+  } catch (e) { /* keep going without the server copy */ }
+}
+
+// Build an approved plan, or continue a paused one at its current step.
+async function runBuild(ctx) {
+  const chat = ctx.chat, ws = chat.ws, m = ctx.msg, r = m.run;
+  const resumedAt = r.status === 'planning' ? -1 : r.current;
+  r.status = 'running'; r.paused = null; r.editing = false; m.error = null; m.paused = null; m.summary = ''; m.note = null;
+  ws.changed = []; ctx.recent = [];
+  if (isCur(chat)) updateComposer();
+  if (resumedAt >= 0) endStep(ctx, addStep(ctx, { label: 'Continuing at step ' + (Math.min(resumedAt, r.steps.length - 1) + 1) + ' of ' + r.steps.length, detail: ctx.model.name }));
+  renderMsg(chat, m);
+  await createServerRun(chat, r);
+  try {
+    if (!r.applied) await applyTemplate(ctx, r);
+  } catch (e) { failStep(ctx, r, 0, e); throw e; }
+  for (let i = 0; i < r.steps.length; i++) {
+    if (r.steps[i].status === 'done' || r.steps[i].status === 'skipped') continue;
+    try { await runStepAt(ctx, r, i, i === resumedAt); } catch (e) { failStep(ctx, r, i, e); throw e; }
+  }
+  r.current = r.steps.length;
+  renderMsg(chat, m);
+  const make = (req, recent) => handoff({ goal: r.goal, files: ws.files, plan: planFor(r), request: req, recent: recent });
+  const fin = await finalChecks(ctx, { system: fixSystem(), make: make, runId: r.server ? r.id : undefined });
+  const tests = await deskTests(ctx, { system: fixSystem(), make: make, runId: r.server ? r.id : undefined });
+  if (tests) fin.note = tests.text + (fin.note ? ' ' + fin.note : '');
+  r.status = 'done';
+  serverRun(r, () => hooks.api.patchRun(r.id, { status: 'done', current_step: r.steps.length }));
+  m.summary = runSummary(r, fin);
+  scheduleSave();
+  checkpointLater(chat, r);
+}
+async function applyTemplate(ctx, r) {
+  const chat = ctx.chat, ws = chat.ws;
+  const st = addStep(ctx, { label: 'Starting from ' + (TEMPLATE_NAMES[r.template] || r.template), detail: r.template === 'static' ? 'FORGE.md and README.md' : 'Loading the template' });
+  const add = (p, c) => { if (ws.files[p] == null) { ws.files[p] = c; ws.order.push(p); } };
+  if (r.template === 'static') {
+    add('FORGE.md', staticForgeMd(r.goal));
+    add('README.md', staticReadme(chat.title));
+  } else {
+    const all = await loadTemplates();
+    ctx.check();
+    const t = all[r.template] || all['react-express-sqlite'];
+    Object.keys(t.files).forEach(p => add(p, t.files[p]));
+    st.detail = plural(Object.keys(t.files).length, 'file') + ' · needs ' + t.needs;
+    ws.active = ['client/src/App.jsx', 'static/index.html', 'app/main.py'].find(p => ws.files[p] != null) || ws.active;
+  }
+  ws.template = r.template; r.applied = true;
+  endStep(ctx, st);
+  if (isCur(chat)) setTab(chat, 'editor');
+  scheduleSave();
+  checkpointLater(chat, r);
+}
+async function runStepAt(ctx, r, i, resumed) {
+  const chat = ctx.chat, ws = chat.ws, m = ctx.msg, st = r.steps[i], n = r.steps.length;
+  if (DK.enabled) { await DK.beforeChange(chat, st.title); ctx.check(); }
+  ctx.snapshot = { files: Object.assign({}, ws.files), order: ws.order.slice() };
+  r.current = i; st.status = 'running'; st.error = null; st.note = null; ws.drafts = {};
+  renderMsg(chat, m); scheduleSave();
+  serverRun(r, () => hooks.api.patchRun(r.id, { status: 'running', current_step: i }).then(() => hooks.api.patchStep(r.id, i, { status: 'running' })));
+  const extra = resumed ? 'Resumed after a pause. Unfinished work on this step was thrown away, so do the whole step.' : '';
+  const res = await turnWithRetries(ctx, {
+    system: stepSystem({ preview: r.template !== 'static' }),
+    label: 'Step ' + (i + 1) + ' of ' + n + ': ' + st.title,
+    prompt: handoff({ goal: r.goal, files: ws.files, plan: planFor(r), stepIndex: i, stepTitle: st.title, recent: ctx.recent, extra: extra }),
+    retry: (req, paths) => handoff({ goal: r.goal, files: ws.files, plan: planFor(r), request: req, recent: paths }),
+    runId: r.server ? r.id : undefined, step: i
+  });
+  st.status = 'done'; st.summary = shortSummary(res.prose); st.files = res.changed;
+  if (res.failures.length) st.note = plural(res.failures.length, 'change') + ' could not be applied: ' + res.failures.map(f => f.path).join(', ');
+  ctx.recent = res.changed.concat(ctx.recent.filter(p => !res.changed.includes(p))).slice(0, 8);
+  ctx.snapshot = null;
+  renderMsg(chat, m); scheduleSave();
+  serverRun(r, () => hooks.api.patchStep(r.id, i, { status: 'done', provider: String(ctx.model.provider || ctx.model.mode).slice(0, 64), model: String(ctx.modelLabel || ctx.model.name).slice(0, 128),
+    files_changed: res.changed.slice(0, 500), tokens_in: res.tokensIn, tokens_out: res.tokensOut, error: st.note ? st.note.slice(0, 4000) : null }));
+  checkpointLater(chat, r);
+}
+// Pause (section 8.4): drop the step's unfinished work, put the step back to todo, keep the reason.
+function failStep(ctx, r, i, e) {
+  const chat = ctx.chat, ws = chat.ws, st = r.steps[i];
+  if (ctx.snapshot) { ws.files = ctx.snapshot.files; ws.order = ctx.snapshot.order.filter(p => ws.files[p] != null); ctx.snapshot = null; }
+  ws.drafts = {};
+  if (st) st.status = 'todo';
+  r.current = i;
+  const cancelled = e === CANCEL || ctx.cancelled;
+  const p = cancelled ? null : pauseFrom(e, { text: '' });
+  if (cancelled) { r.status = 'stopped'; r.paused = null; }
+  else if (p) { r.status = 'paused'; r.paused = { code: p.code, message: p.message, resets_at: p.resets_at }; }
+  else { r.status = 'failed'; r.paused = { code: 'error', message: (e && e.message) || String(e) }; if (typeof console !== 'undefined') console.error(e); }
+  const serverStatus = r.status === 'stopped' ? 'cancelled' : r.status;
+  serverRun(r, () => hooks.api.patchRun(r.id, { status: serverStatus, paused_reason: p ? String(p.code).slice(0, 64) : cancelled ? 'stopped' : 'error', resets_at: (p && p.resets_at) || null, current_step: Math.min(i, 30) })
+    .then(() => (st ? hooks.api.patchStep(r.id, i, { status: 'todo', error: r.paused ? String(r.paused.message).slice(0, 4000) : null }) : null)));
+  scheduleSave();
+  if (isCur(chat)) renderWorkspace();
+}
+// Checks before handover, then the browser preview. Each gets up to MAX_FIX fix rounds.
+async function finalChecks(ctx, o) {
+  const ws = ctx.chat.ws, out = { problems: [], previewErrors: null, note: '' };
+  try {
+    out.problems = await checkAndFix(ctx, o);
+    out.previewErrors = await previewAndFix(ctx, o);
+  } catch (e) {
+    ws.drafts = {};
+    if (e === CANCEL || ctx.cancelled) { out.note = 'You stopped the final checks.'; return out; }
+    const p = pauseFrom(e, { text: '' });
+    if (!p) throw e;
+    out.note = 'The final checks stopped early: ' + p.message;
+  }
+  return out;
+}
+// Desktop app (plan 9.4): run the project's tests with the user's OK, fix what fails and run
+// again, at most 3 rounds. Returns { ok, text } or null when there was nothing to run.
+async function deskTests(ctx, o) {
+  if (!DK.enabled || ctx.cancelled) return null;
+  try {
+    return await DK.agent.testLoop(ctx.chat, deskHelpers(ctx, {
+      text: ctx.dkText || '',
+      fix: (req, label) => turnWithRetries(ctx, { system: o.system, label: label, runId: o.runId, prompt: o.make(req, []), retry: o.make })
+    }));
+  } catch (e) {
+    ctx.chat.ws.drafts = {};
+    ctx.msg.steps.forEach(s => { if (s.status === 'running') s.status = 'stopped'; });
+    if (e === CANCEL || ctx.cancelled) return { ok: false, text: 'You stopped the tests.' };
+    const p = pauseFrom(e, { text: '' });
+    if (!p) throw e;
+    return { ok: false, text: 'The tests stopped early: ' + p.message };
+  }
+}
+async function checkAndFix(ctx, o) {
+  const ws = ctx.chat.ws;
+  const st = addStep(ctx, { label: 'Checking the project', detail: 'imports, packages, ports, .env.example and README' });
+  let problems = runChecks(ws.files);
+  for (let round = 1; problems.length && round <= MAX_FIX; round++) {
+    st.detail = plural(problems.length, 'problem') + ' found · fix round ' + round + ' of ' + MAX_FIX;
+    renderMsg(ctx.chat, ctx.msg);
+    await turnWithRetries(ctx, { system: o.system, label: 'Fixing what the checks found', runId: o.runId,
+      prompt: o.make(checksPrompt(problems), problems.map(p => p.file).filter(Boolean)), retry: o.make });
+    problems = runChecks(ws.files);
+  }
+  ws.checks = { at: Date.now(), problems: problems };
+  st.detail = problems.length ? plural(problems.length, 'problem') + ' left · see the Run tab' : 'All checks passed';
+  endStep(ctx, st, problems.length ? 'error' : 'done');
+  return problems;
+}
+async function previewAndFix(ctx, o) {
+  const chat = ctx.chat, ws = chat.ws;
+  if (!findEntry(ws.files)) return null;
+  for (let round = 0; ; round++) {
+    const st = addStep(ctx, { label: round ? 'Checking the preview again' : 'Opening the preview', detail: 'Looking for errors' });
+    const errors = await collectPreviewErrors(ctx);
+    if (errors == null) { st.detail = 'Skipped: the preview was not on screen'; endStep(ctx, st); return null; }
+    if (!errors.length) { st.detail = 'No errors'; endStep(ctx, st); return []; }
+    st.detail = plural(errors.length, 'error') + (round < MAX_FIX ? ' · fixing' : ' · stopped after ' + MAX_FIX + ' fix rounds');
+    endStep(ctx, st, 'error');
+    if (round >= MAX_FIX) return errors;
+    const text = errors.join('\n');
+    await turnWithRetries(ctx, { system: o.system, label: 'Fixing the preview errors · round ' + (round + 1) + ' of ' + MAX_FIX, runId: o.runId,
+      prompt: o.make(previewPrompt(errors), ws.order.filter(p => text.includes(p.split('/').pop())).slice(0, 6)), retry: o.make });
+  }
+}
+async function collectPreviewErrors(ctx) {
+  const chat = ctx.chat, ws = chat.ws;
+  if (!isCur(chat)) return null;
+  ws.previewKey++;
+  setTab(chat, 'preview');
+  const t0 = Date.now();
+  let readyAt = 0;
+  while (Date.now() - t0 < 9000) {
+    await ctx.wait(150);
+    if (!isCur(chat) || ws.tab !== 'preview') return null;
+    if (PV.ready && !readyAt) readyAt = Date.now();
+    if (readyAt && Date.now() - readyAt > 1500) break;
+  }
+  return previewErrorTexts(ws);
+}
+function previewErrorTexts(ws) {
+  return Array.from(new Set((ws.pvErrors || []).filter(e => e.kind === 'error').map(e => e.text))).slice(0, 8);
+}
+function runSummary(r, fin) {
+  const files = new Set();
+  r.steps.forEach(x => (x.files || []).forEach(p => files.add(p)));
+  const out = ['**Built** in ' + plural(r.steps.length, 'step') + ' · ' + plural(files.size, 'file') + ' changed · ' + TEMPLATE_NAMES[r.template] + '.'];
+  if (fin.problems && fin.problems.length) out.push('', plural(fin.problems.length, 'check') + ' still ' + (fin.problems.length === 1 ? 'fails' : 'fail') + ': ' + fin.problems.slice(0, 3).map(p => (p.file ? '`' + p.file + '` ' : '') + p.message).join(' · ') + ' See the **Run** tab.');
+  else out.push('', 'All checks passed: imports, packages, ports, `.env.example` and README commands.');
+  if (fin.previewErrors && fin.previewErrors.length) out.push('', 'The preview still shows ' + plural(fin.previewErrors.length, 'error') + '. Open the **Preview** tab to see ' + (fin.previewErrors.length === 1 ? 'it' : 'them') + '.');
+  if (fin.note) out.push('', fin.note);
+  out.push('', r.template === 'static' ? 'Try it in the **Preview** tab. **Download ZIP** gives you the files.'
+    : 'The **Preview** tab shows the frontend only. To run the whole app, open the **Run** tab: download the ZIP and run the commands shown there.');
+  return out.join('\n');
+}
+
+// A change to an existing project: one request, then the same checks.
+async function runEdit(ctx) {
+  const chat = ctx.chat, ws = chat.ws, m = ctx.msg;
+  m.kind = 'edit'; m.text = ''; m.checked = null; ws.drafts = {}; ws.changed = [];
+  if (DK.enabled) { await DK.beforeChange(chat, (m.fix ? 'Fix: ' : 'Change: ') + String(m.request || '').split(/\r?\n/)[0].slice(0, 80)); ctx.check(); }
+  const snapshot = { files: Object.assign({}, ws.files), order: ws.order.slice() };
+  const goal = (chat.messages.find(x => x.role === 'user') || {}).text || m.request;
+  const make = (req, recent) => handoff({ goal: goal, files: ws.files, request: req, recent: recent });
+  try {
+    const res = await turnWithRetries(ctx, { system: m.fix ? fixSystem() : editSystem(), label: m.fix ? 'Fixing it' : 'Making the change', prompt: make(m.request, ws.active ? [ws.active] : []), retry: make,
+      onText: t => { m.text = t; m.streaming = true; } });
+    m.streaming = false; m.text = res.text;
+    // Blocks in the answer that never reached the files, not even after asking again.
+    m.failedSegs = res.firstFailures.filter(f => !res.changed.includes(f.path)).map(f => f.seg);
+    if (!res.changed.length) { m.note = res.failures.length ? 'The change could not be applied to the files.' : 'No files were changed.'; renderMsg(chat, m); return; }
+    const fin = await finalChecks(ctx, { system: fixSystem(), make: make });
+    if (fin.problems.length) m.note = plural(fin.problems.length, 'check') + ' still ' + (fin.problems.length === 1 ? 'fails' : 'fail') + '. See the Run tab.';
+    if (fin.note) m.note = (m.note ? m.note + ' ' : '') + fin.note;
+    const tests = await deskTests(ctx, { system: fixSystem(), make: make });
+    if (tests && tests.ok) m.checked = tests.text;
+    else if (tests) m.note = (m.note ? m.note + ' ' : '') + tests.text.replace(/`/g, '');
+  } catch (e) {
+    m.streaming = false;
+    ws.files = snapshot.files; ws.order = snapshot.order; ws.drafts = {};
+    if (isCur(chat)) renderWorkspace();
+    throw e;
+  }
+  scheduleSave();
+  checkpointLater(chat, null);
+}
+
+// ---------------------------------------------------------------- plan card
+function runStateText(r, running) {
+  const n = r.steps.length, at = Math.min(r.current, n - 1) + 1;
+  if (r.status === 'planning') return ['Waiting for your approval', 'wait'];
+  if (running) return [r.current >= n ? 'Final checks' : 'Building · step ' + at + ' of ' + n, 'run'];
+  if (r.status === 'done') return ['Built', 'ok'];
+  if (r.status === 'replaced') return ['Replaced by a newer plan', 'muted'];
+  if (r.status === 'stopped') return ['Stopped at step ' + at + ' of ' + n, 'muted'];
+  if (r.status === 'failed') return ['Error at step ' + at + ' of ' + n, 'err'];
+  return ['Paused at step ' + at + ' of ' + n, 'warn'];
+}
+function runCardHTML(chat, m) {
+  const r = m.run, running = !!(chat.running && chat.running.msg === m);
+  const n = r.steps.length, doneN = r.steps.filter(x => x.status === 'done').length;
+  const st = runStateText(r, running);
+  let h = '<div class="run-card ' + st[1] + '"><div class="rc-head"><span class="rc-k">' + ic('list') + 'Plan</span>' +
+    '<span class="rc-tpl" title="Starting template">' + ic('layers') + esc(TEMPLATE_NAMES[r.template] || r.template) + '</span><span class="spacer"></span>' +
+    '<span class="rc-state">' + (running ? '<span class="spin"></span>' : '') + esc(st[0]) + '</span></div>';
+  if (r.status !== 'planning') h += '<div class="rc-bar"><i style="width:' + (n ? doneN / n * 100 : 0).toFixed(1) + '%"></i></div>';
+  if (r.editing) {
+    return h + '<div class="rc-edit"><label for="planEdit-' + m.id + '">Steps, one per line</label><textarea id="planEdit-' + m.id + '" rows="' + Math.min(12, n + 2) + '">' + esc(r.steps.map(x => x.title).join('\n')) + '</textarea>' +
+      '<label>Starting template</label><select data-change="run-template" data-id="' + m.id + '">' + TEMPLATE_INFO.map(t => '<option value="' + t[0] + '"' + (t[0] === r.template ? ' selected' : '') + '>' + esc(TEMPLATE_NAMES[t[0]]) + '</option>').join('') + '</select>' +
+      '<div class="rc-actions"><button class="mini primary" data-act="run-save-plan" data-id="' + m.id + '">' + ic('check') + ' Save plan</button><button class="mini" data-act="run-cancel-edit" data-id="' + m.id + '">Cancel</button></div></div></div>';
+  }
+  h += '<ol class="rc-steps">' + r.steps.map((x, i) => {
+    const live = running && x.status === 'running';
+    const icon = live ? '<span class="spin"></span>' : x.status === 'done' ? ic('check') : x.status === 'failed' ? ic('x') : '<span class="rc-num">' + (i + 1) + '</span>';
+    return '<li class="rc-step ' + (live ? 'running' : x.status) + '"><span class="rc-ic">' + icon + '</span><div class="rc-body"><div class="rc-t">' + esc(x.title) + '</div>' +
+      (x.summary ? '<div class="rc-d">' + esc(x.summary) + '</div>' : '') +
+      (x.files && x.files.length ? '<div class="rc-files">' + x.files.slice(0, 6).map(p => '<button class="fchip sm" data-act="open-file" data-f="' + esc(p) + '" title="' + esc(p) + '">' + esc(p.split('/').pop()) + '</button>').join('') + (x.files.length > 6 ? '<span class="rc-more">+' + (x.files.length - 6) + '</span>' : '') + '</div>' : '') +
+      (x.note ? '<div class="rc-d warn">' + esc(x.note) + '</div>' : '') + '</div></li>';
+  }).join('') + '</ol>';
+  if (r.status === 'planning' && !running) h += '<div class="rc-actions"><button class="mini primary" data-act="run-approve" data-id="' + m.id + '">' + ic('play') + ' Approve and build</button><button class="mini" data-act="run-edit" data-id="' + m.id + '">' + ic('pen') + ' Edit plan</button><span class="rc-hint">Or type what to change and send it.</span></div>';
+  else if (!running && ['paused', 'stopped', 'failed'].includes(r.status)) h += runPauseHTML(m);
+  else if (!running && r.status === 'done') h += '<div class="rc-actions"><button class="mini" data-act="open-tab" data-tab="preview">' + ic('eye') + ' Preview</button><button class="mini" data-act="open-tab" data-tab="run">' + ic('terminal') + ' Run on my computer</button><button class="mini" data-act="dl-zip">' + ic('download') + ' Download ZIP</button></div>';
+  return h + '</div>';
+}
+function runPauseHTML(m) {
+  const r = m.run, p = r.paused || {}, n = r.steps.length, at = Math.min(r.current, n - 1) + 1;
+  const head = r.status === 'stopped' ? 'You stopped the build' : r.status === 'failed' ? 'Something went wrong' : p.code === 'interrupted' ? 'Interrupted' : 'Paused · ' + (PAUSE_TITLES[p.code] || 'stopped');
+  const when = p.resets_at ? resetText(p.resets_at) : '';
+  const saved = at === 2 ? 'Step 1 is saved. ' : at > 2 ? 'Steps 1–' + (at - 1) + ' are saved. ' : '';
+  const next = r.current >= n ? 'The final checks run again' : 'Step ' + at + ' of ' + n + ' starts again from the beginning';
+  return '<div class="paused rc-paused"><div class="p-head">' + ic('alert') + '<b>' + esc(head) + '</b></div>' +
+    (p.message ? '<div class="p-msg">' + esc(p.message) + '</div>' : '') +
+    '<div class="p-tip">' + esc(saved + next + ' with the model you choose.') + '</div>' +
+    '<div class="p-actions"><button class="mini primary" data-act="resume" data-id="' + m.id + '">' + ic('play') + ' Continue with ' + esc(getModel().name) + '</button>' +
+    '<button class="mini" data-act="switch-model">Another model</button>' +
+    '<button class="mini" data-act="open-settings" data-tab="keys">' + ic('key') + ' Use my key</button>' +
+    '<button class="mini" data-act="open-settings" data-tab="local">' + ic('monitor') + ' Local</button></div>' +
+    (when ? '<div class="p-wait">Or wait: ' + esc(when) + '</div>' : '') + '</div>';
+}
+// A code answer with its blocks shown as compact file chips.
+function answerHTML(text, failedSegs) {
+  let h = '';
+  const failed = new Set(failedSegs || []);
+  parseBlocks(text).segments.forEach((seg, i) => {
+    if (seg.type === 'text') { const t = seg.text.trim(); if (t) h += md(t); return; }
+    if (seg.type === 'run') { h += '<div class="fchip">' + ic('terminal') + '<span class="fc-p">' + esc(seg.cmd) + '</span><span class="fc-d">runs in the desktop app</span></div>'; return; }
+    const p = seg.path || seg.rawPath || '?';
+    const bad = failed.has(i);
+    const what = bad ? 'Not applied' : seg.type === 'file' ? (seg.closed ? 'Wrote' : 'Writing') : (seg.closed ? 'Edited' : 'Editing');
+    const det = seg.type === 'file' ? plural(lineCount(seg.content), 'line') : plural(seg.pairs.length, 'change');
+    h += '<button class="fchip' + (bad ? ' fail' : '') + '" data-act="open-file" data-f="' + esc(p) + '">' + ic(bad ? 'alert' : seg.type === 'file' ? 'file' : 'pen') + '<span class="fc-w">' + what + '</span><span class="fc-p">' + esc(p) + '</span><span class="fc-d">' + det + '</span>' + (seg.closed ? '' : '<span class="spin"></span>') + '</button>';
+  });
+  return h;
+}
+function approveRun(chat, id) {
+  if (chat.running) return;
+  const m = chat.messages.find(x => x.id === id);
+  if (!m || !m.run || m.run.status !== 'planning') return;
+  const model = getModel();
+  m.model = model.id; m.modelLabel = modelLabel(model); m.live = true;
+  launch(chat, m, new Ctx(chat, m, model, false), runBuild);
+}
+function savePlanEdit(chat, id) {
+  const m = chat.messages.find(x => x.id === id), ta = document.getElementById('planEdit-' + id);
+  if (!m || !m.run || !ta) return;
+  const titles = ta.value.split('\n').map(t => t.replace(/^\s*(?:[-*]\s*(?:\[[ xX]\]\s*)?)?(?:\d+[.)]\s*)?/, '').trim()).filter(Boolean).slice(0, 12);
+  if (!titles.length) { toast('Add at least one step'); return; }
+  const r = m.run;
+  r.steps = titles.map(t => ({ title: t.slice(0, 300), status: 'todo' }));
+  r.editing = false;
+  serverRun(r, () => hooks.api.patchRun(r.id, { plan: titles.map(t => t.slice(0, 300)) }));
+  renderMsg(chat, m); scheduleSave(); toast('Plan saved');
+}
+
+// ---------------------------------------------------------------- sending
+function send(text, opts) {
+  const chat = cur(), o = opts || {};
+  text = (text || '').trim();
+  if (chat.running) return;
+  if (!text) { showCompErr('Type a message first.'); $('#input').focus(); return; }
+  showCompErr('');
+  const model = getModel();
+  const planning = chat.mode === 'code' ? chat.messages.find(m => m.kind === 'run' && m.run && m.run.status === 'planning') : null;
+  chat.messages.push({ id: uid(), role: 'user', text: text });
+  if (chat.title === 'New chat') chat.title = text.length > 48 ? text.slice(0, 46) + '…' : text;
+  const am = { id: uid(), role: 'ai', model: model.id, modelLabel: modelLabel(model), live: true, steps: [], text: '', time: '' };
+  let run = runLive;
+  if (chat.mode === 'code') {
+    if (o.request || chat.ws.order.length) { am.kind = 'edit'; am.request = o.request || text; am.fix = !!o.request; run = runEdit; }
+    else {
+      am.kind = 'run'; run = runPlan;
+      am.request = planning ? planning.run.goal + '\n\nChanges to the plan: ' + text : text;
+      if (planning) { planning.run.status = 'replaced'; serverRun(planning.run, () => hooks.api.patchRun(planning.run.id, { status: 'cancelled' })); renderMsg(chat, planning); }
+    }
+  }
+  chat.messages.push(am);
+  if (!o.request) { const input = $('#input'); input.value = ''; autosize(); }
+  launch(chat, am, new Ctx(chat, am, model, false), run);
+}
+function modelLabel(m) { return m.mode === 'byok' ? m.providerName + ' · ' + m.name : m.mode === 'local' ? sourceName(m) + ' · ' + m.model : m.name; }
+function launch(chat, am, ctx, run) {
+  chat.running = ctx;
+  renderHistory(); renderMessages(); renderTabs(); updateComposer();
+  const t0 = Date.now();
+  run(ctx).catch(e => {
+    am.streaming = false;
+    // A build that stopped shows its own pause box in the plan card.
+    const runHandled = am.kind === 'run' && am.run && ['paused', 'stopped', 'failed'].includes(am.run.status);
+    if (e === CANCEL || ctx.cancelled) {
+      am.steps.forEach(s => { if (s.status === 'running') s.status = 'stopped'; });
+      if (!runHandled) am.note = 'Stopped. You can send a new message any time.';
+      return;
+    }
+    am.steps.forEach(s => { if (s.status === 'running') s.status = 'error'; });
+    if (runHandled) return;
+    const p = pauseFrom(e, am);
+    if (p) am.paused = p;
+    else { am.error = (e && e.message) || String(e); if (typeof console !== 'undefined') console.error(e); }
+  }).finally(() => {
+    am.time = fmtDur(Date.now() - t0);
+    chat.running = null; chat.ws.docWriting = false;
+    renderMsg(chat, am); renderHistory();
+    if (isCur(chat)) { updateComposer(); renderTabs(); if (['editor', 'run', 'document'].includes(chat.ws.tab)) renderWorkspace(); }
+    scheduleSave();
+  });
+}
+// Continue a paused answer or build with whichever model is selected now.
+function resume(id) {
+  const chat = cur();
+  if (chat.running) return;
+  const am = chat.messages.find(m => m.id === id);
+  if (!am) return;
+  const model = getModel();
+  const ctx = new Ctx(chat, am, model, false);
+  if (am.kind === 'run' && am.run) {
+    if (!['paused', 'stopped', 'failed'].includes(am.run.status)) return;
+    am.model = model.id; am.modelLabel = modelLabel(model); am.live = true;
+    launch(chat, am, ctx, runBuild);
+    return;
+  }
+  if (!am.paused && !am.error) return;
+  if (am.kind === 'forgemd' && !DK.enabled) return;
+  am.paused = null; am.error = null; am.note = null;
+  am.model = model.id; am.modelLabel = modelLabel(model); am.live = true;
+  if (am.kind === 'forgemd') { am.steps = []; am.text = ''; am.forge = null; launch(chat, am, ctx, runForgeMd); return; }
+  if (am.kind === 'run') { am.steps = []; am.text = ''; launch(chat, am, ctx, runPlan); return; }
+  if (am.kind === 'edit' || chat.mode === 'code') {
+    if (!am.request) { const u = chat.messages.slice(0, chat.messages.indexOf(am)).reverse().find(x => x.role === 'user'); am.request = u ? u.text : ''; }
+    am.kind = 'edit'; am.steps = []; am.text = '';
+    launch(chat, am, ctx, runEdit);
+    return;
+  }
+  const partial = !!(am.text || '').trim();
+  if (!partial) { am.steps = []; am.text = ''; }
+  ctx.resume = partial;
+  launch(chat, am, ctx, runLive);
+}
+function fmtDur(ms) { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's'; }
+
+// ---------------------------------------------------------------- rendering: chat
+function renderAll() { renderHistory(); renderTop(); renderMessages(); renderWorkspace(); }
+function renderHistory() {
+  $('#history').innerHTML = S.chats.map(c =>
+    '<div class="hitem ' + (c.id === S.cur ? 'on' : '') + '" data-act="chat" data-id="' + c.id + '" title="' + esc(c.title) + '">' +
+    (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : 'sparkles')) +
+    '<span class="t">' + esc(c.title) + '</span>' +
+    '<button class="del" data-act="del-chat" data-id="' + c.id + '" title="Delete chat" aria-label="Delete chat">' + ic('trash') + '</button></div>').join('');
+}
+function renderTop() {
+  const chat = cur(), m = getModel();
+  $('#modeAgent').classList.toggle('on', chat.mode === 'agent');
+  $('#modeCode').classList.toggle('on', chat.mode === 'code');
+  $('#pickerBtn').innerHTML = '<span class="dot" style="background:' + m.color + '"></span><span class="pl">' + esc(m.name) + '</span>' + ic('chevD');
+  renderMenuList();
+  const pill = $('#statusPill');
+  pill.className = 'pill live';
+  const left = m.mode === 'platform' ? quotaShort() : '';
+  pill.innerHTML = ic(m.mode === 'local' ? 'monitor' : m.mode === 'byok' ? 'key' : 'globe') + sourceName(m) + (left ? ' · ' + left : '');
+  pill.title = 'Models and keys';
+  updateComposer();
+}
+function ensureMenu() {
+  const menu = $('#menu');
+  if (menu.dataset.ready) return;
+  menu.dataset.ready = '1';
+  menu.innerHTML = '<div class="menu-search">' + ic('search') + '<input type="text" id="menuQ" placeholder="Search models" autocomplete="off" spellcheck="false" aria-label="Search models"></div>' +
+    '<div class="menu-list" id="menuList"></div>';
+  const q = $('#menuQ');
+  q.addEventListener('input', renderMenuList);
+  q.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); const first = $('#menuList [data-act="pick-model"]'); if (first) first.click(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); const first = $('#menuList .menu-item'); if (first) first.focus(); }
+  });
+  $('#menuList').addEventListener('keydown', e => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const items = $$('#menuList .menu-item'), i = items.indexOf(document.activeElement);
+    const next = items[i + (e.key === 'ArrowDown' ? 1 : -1)];
+    if (next) next.focus(); else if (e.key === 'ArrowUp') q.focus();
+  });
+}
+function openModelMenu(open) {
+  ensureMenu();
+  const menu = $('#menu'), show = open == null ? !menu.classList.contains('open') : open;
+  menu.classList.toggle('open', show);
+  $('#pickerBtn').setAttribute('aria-expanded', String(show));
+  if (!show) return;
+  $('#menuQ').value = '';
+  renderMenuList();
+  const on = $('#menuList .menu-item.on');
+  if (on) on.scrollIntoView({ block: 'nearest' });
+  if (window.matchMedia('(pointer: fine)').matches) $('#menuQ').focus();
+}
+function renderMenuList() {
+  ensureMenu();
+  const m = getModel(), q = ($('#menuQ').value || '').trim().toLowerCase();
+  const list = modelList().filter(x => !q || [x.menuName, x.name, x.tag, x.desc, x.group].some(v => v && String(v).toLowerCase().includes(q)));
+  const groups = GROUPS.filter(g => (g !== 'My key' || allowKeys() || list.some(x => x.group === g)) && (g !== 'Local' || allowLocal()));
+  const html = groups.map(g => {
+    const items = list.filter(x => x.group === g);
+    let rows = items.map(x =>
+      '<button class="menu-item ' + (x.id === m.id ? 'on' : '') + '" data-act="pick-model" data-id="' + esc(x.id) + '"><span class="dot" style="background:' + x.color + '"></span>' +
+      '<span class="mi-main"><span class="n">' + esc(x.menuName || x.name) + '</span>' + (x.desc ? '<span class="d">' + esc(x.desc) + '</span>' : '') + '</span>' +
+      (x.tag ? '<span class="mi-tag">' + esc(x.tag) + '</span>' : '') + (x.id === m.id ? ic('check', 'mi-check') : '') + '</button>').join('');
+    if (g === 'My key' && allowKeys() && !q) {
+      const unset = catalog.providers.filter(p => p.saved && !byokModelFor(p));
+      rows += unset.map(p => '<button class="menu-item" data-act="open-settings" data-provider="' + esc(p.id) + '"><span class="dot" style="background:' + SOURCE_COLORS.key + '"></span>' +
+        '<span class="mi-main"><span class="n">' + esc(p.name) + '</span><span class="d">Key saved · choose a model to use it</span></span></button>').join('');
+      rows += '<button class="menu-item add" data-act="open-settings" data-tab="keys">' + ic('key') + '<span>' + (items.length || unset.length ? 'Manage keys…' : 'Add your own key…') + '</span></button>';
+    }
+    return rows ? '<div class="menu-group">' + g + '</div>' + rows : '';
+  }).join('');
+  $('#menuList').innerHTML = html || '<div class="menu-empty">No model matches “' + esc(q) + '”.</div>';
+}
+function renderMaintenance() {
+  const bar = $('#maintBar');
+  if (!bar) return;
+  const on = !!catalog.maintenance;
+  bar.hidden = !on;
+  if (!on) return;
+  const admin = hooks.user && hooks.user.role === 'admin';
+  bar.innerHTML = ic('alert') + '<span><b>' + (admin ? 'Maintenance mode is on.' : 'Forge is in maintenance.') + '</b> ' +
+    esc(admin ? 'Other people can\'t start new answers; you still can, to test.' : catalog.maintenance_message || 'You can read your chats and files, but new answers are paused for now.') + '</span>' +
+    (admin && !DK.enabled ? '<a href="/admin/#system">Open the admin console</a>' : '');
+}
+function updateComposer() {
+  const chat = cur(), m = getModel(), btn = $('#sendBtn');
+  const running = !!chat.running;
+  btn.classList.toggle('stop', running);
+  btn.innerHTML = running ? ic('stop') : ic('up');
+  btn.setAttribute('aria-label', running ? 'Stop' : 'Send');
+  btn.title = running ? 'Stop the agent' : 'Send (Enter)';
+  const planning = chat.mode === 'code' && chat.messages.some(x => x.kind === 'run' && x.run && x.run.status === 'planning');
+  $('#input').placeholder = chat.mode !== 'code' ? 'Ask for slides, a report, a spreadsheet…'
+    : planning ? 'Approve the plan above, or say what to change in it…' : chat.ws.order.length ? 'Describe a change to make…' : 'Describe an app to build…';
+  let hint;
+  if (m.mode === 'platform') hint = ic('globe') + '<span>Forge Cloud · ' + esc(catalog.loaded && !catalog.platform.available ? 'not set up on this server' : quotaText()) + '</span>';
+  else if (m.mode === 'mock') hint = ic('globe') + '<span>Forge test model · test answers, no quota</span>';
+  else if (m.mode === 'byok') hint = ic('key') + '<span>' + (m.onPc ? 'My key on this PC · ' : 'My key · ') + esc(m.providerName) + ' · ' + esc(m.model) + '</span>';
+  else hint = ic('monitor') + '<span>Local · ' + esc(sourceName(m)) + ' · ' + esc(m.model) + '</span>';
+  $('#compHint').innerHTML = hint;
+}
+function showCompErr(t) { $('#compErr').textContent = t; }
+
+function emptyHTML(mode) {
+  return '<div class="empty"><div class="big">' + markSVG() + '</div>' +
+    '<h1>' + (mode === 'code' ? 'What should we <em>build</em>?' : 'What can I <em>make</em> for you?') + '</h1>' +
+    '<p>' + (mode === 'code' ? 'Forge writes the code, runs it in a sandbox and shows you a live preview.' : 'Forge researches a topic, then makes slides, documents and spreadsheets.') + '</p>' +
+    '<div class="sugs">' + SUGS[mode].map(s => '<div class="sug" data-act="sug" data-text="' + esc(s.t) + '" role="button" tabindex="0"><span class="s-i">' + ic(s.i) + '</span><span class="s-t">' + esc(s.t) + '</span></div>').join('') + '</div>' +
+    '<div class="sample-link">Or <a data-act="open-sample" data-mode="' + mode + '" data-text="' + esc(mode === 'code' ? 'Build a to-do app with filters' : 'Make a pitch deck on the EV market in India') + '" role="button" tabindex="0">try a finished sample</a> first. Samples are played back without AI.</div>' +
+    '<div class="switch-hint">Switch between <b>Agent</b> and <b>Code</b> at the top. Pick a model there too: Forge Cloud is free each day, or use your own key or a local model.</div></div>';
+}
+function stepHTML(s) {
+  const icon = s.status === 'running' ? '<span class="spin"></span>'
+    : s.status === 'error' ? '<span style="color:var(--err);display:grid">' + ic('x') + '</span>'
+    : s.status === 'stopped' ? '<span style="color:var(--text-3);display:grid">' + ic('stop') + '</span>'
+    : '<span style="color:var(--ok);display:grid">' + ic('check') + '</span>';
+  return '<div class="step ' + s.status + '"><span class="ic">' + icon + '</span><div><div class="lbl">' + esc(s.label) + '</div>' + (s.detail ? '<div class="det">' + esc(s.detail) + '</div>' : '') + '</div></div>';
+}
+function msgHTML(chat, m) {
+  if (m.role === 'user') return '<div class="msg user" id="m-' + m.id + '"><div class="bubble">' + esc(m.text) + '</div></div>';
+  const running = !!(chat.running && chat.running.msg === m);
+  let h = '<div class="msg ai" id="m-' + m.id + '"><div class="meta"><span class="avatar">' + markSVG() + '</span><b>Forge</b><span>· ' + esc(m.live ? (m.modelLabel || getModel(m.model).name) : 'Sample') + '</span><span class="pill ' + (m.live ? 'live' : 'sim') + '">' + (m.live ? 'Live' : 'Sample') + '</span>' + (m.time ? '<span>· ' + m.time + '</span>' : '') + '</div>';
+  if (m.steps.length || running) {
+    const curStep = m.steps.filter(s => s.status === 'running').pop();
+    const paused = !running && !!m.paused;
+    // "Stopped with an error" only when the work really stopped; a finished run where a step hit a
+    // problem (an edit that did not apply, a preview error that was then fixed) says so instead.
+    const failed = !running && !paused && !!m.error;
+    const stopped = !running && !failed && m.steps.some(s => s.status === 'stopped');
+    const problems = !running && !paused && !failed && !stopped ? m.steps.filter(s => s.status === 'error').length : 0;
+    const headLabel = running ? (curStep ? curStep.label + '…' : (m.streaming ? 'Writing the answer…' : 'Working…'))
+      : paused ? 'Paused' : failed ? 'Stopped with an error' : stopped ? 'Stopped'
+      : 'Completed ' + plural(m.steps.length, 'step') + (problems ? ' · ' + plural(problems, 'problem') : '');
+    const headIcon = running ? '<span class="spin"></span>'
+      : paused || problems ? '<span style="color:var(--warn);display:grid">' + ic('alert') + '</span>'
+      : failed ? '<span style="color:var(--err);display:grid">' + ic('x') + '</span>'
+      : stopped ? '<span style="color:var(--text-3);display:grid">' + ic('stop') + '</span>'
+      : '<span class="ok">' + ic('check') + '</span>';
+    h += '<div class="steps ' + (m.collapsed ? 'collapsed' : '') + '"><div class="steps-head" data-act="toggle-steps" data-id="' + m.id + '">' + headIcon + '<span>' + esc(headLabel) + '</span><span class="spacer"></span>' + ic('chevD', 'chev') + '</div>' +
+      (m.steps.length ? '<div class="steps-body">' + m.steps.map(stepHTML).join('') + '</div>' : '') + '</div>';
+  }
+  if (m.note) h += '<div class="note">' + esc(m.note) + '</div>';
+  if (m.kind === 'run' && m.run) {
+    const intro = planIntro(m.text);
+    if (intro) h += '<div class="md">' + md(intro) + '</div>';
+    h += runCardHTML(chat, m);
+    if (m.summary) h += '<div class="md">' + md(m.summary) + '</div>';
+  } else if (m.kind === 'edit') {
+    if (m.text) h += '<div class="md">' + answerHTML(m.text, m.failedSegs) + '</div>';
+    if (m.checked) h += '<div class="dk-checks">' + ic('check') + '<span>' + inlineMd(m.checked) + '</span></div>';
+  } else if (m.kind === 'forgemd') {
+    h += DK.enabled ? DK.forgeHTML(chat, m) : (m.text ? '<div class="md">' + answerHTML(m.text) + '</div>' : '');
+  } else if (m.text) h += '<div class="md">' + withCursor(md(m.text + (m.streaming ? CUR : ''), { codeCard: chat.mode === 'code' })) + '</div>';
+  if (DK.enabled) h += DK.chatApprovalHTML(chat, m);
+  if (m.error) h += '<div class="errbox">' + ic('alert') + '<span>' + esc(m.error) + '</span></div>';
+  if (m.paused && !running && !(m.kind === 'run' && m.run)) h += pausedHTML(m);
+  if (!running && m.text) h += '<div class="msg-actions"><button class="mini ghost" data-act="copy-msg" data-id="' + m.id + '">' + ic('copy') + ' Copy</button>' +
+    '<button class="mini ghost only-narrow" data-act="open-ws">' + ic(chat.mode === 'code' ? 'eye' : 'panelR') + (chat.mode === 'code' ? ' Open preview' : ' Open workspace') + '</button></div>';
+  return h + '</div>';
+}
+function pausedHTML(m) {
+  const p = m.paused, title = PAUSE_TITLES[p.code] || 'stopped';
+  const when = p.resets_at ? resetText(p.resets_at) : '';
+  const tip = p.code === 'quota_exceeded' || p.code === 'rate_limited'
+    ? 'Switch to another model at the top, then press Continue. '
+    : p.code === 'auth_failed' ? 'Check the key in Models and keys, or switch model, then press Continue. ' : '';
+  return '<div class="paused"><div class="p-head">' + ic('alert') + '<b>Paused · ' + esc(title) + '</b></div>' +
+    '<div class="p-msg">' + esc(p.message) + (when ? ' ' + esc(when) : '') + '</div>' +
+    '<div class="p-tip">' + esc(tip) + (p.partial ? 'The answer so far is kept and will be continued.' : 'Nothing was lost.') + '</div>' +
+    '<div class="p-actions"><button class="mini primary" data-act="resume" data-id="' + m.id + '">' + ic('play') + ' Continue</button>' +
+    '<button class="mini" data-act="switch-model">Switch model</button>' +
+    (p.code === 'auth_failed' || p.code === 'model_not_found' ? '<button class="mini" data-act="open-settings">' + ic('key') + ' Models and keys</button>' : '') +
+    '</div></div>';
+}
+function renderMessages() {
+  const chat = cur(), box = $('#messages');
+  box.innerHTML = chat.messages.length ? chat.messages.map(m => msgHTML(chat, m)).join('') : emptyHTML(chat.mode);
+  box.scrollTop = box.scrollHeight;
+}
+const pendingMsgs = new Map();
+let msgRaf = false;
+function renderMsg(chat, m) {
+  if (!isCur(chat)) return;
+  pendingMsgs.set(m.id, [chat, m]);
+  if (msgRaf) return;
+  msgRaf = true;
+  requestAnimationFrame(() => {
+    msgRaf = false;
+    const box = $('#messages');
+    const near = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+    pendingMsgs.forEach(([c, mm]) => {
+      if (!isCur(c)) return;
+      const el = document.getElementById('m-' + mm.id);
+      if (el) el.outerHTML = msgHTML(c, mm);
+      else { if ($('.empty', box)) box.innerHTML = ''; box.insertAdjacentHTML('beforeend', msgHTML(c, mm)); }
+    });
+    pendingMsgs.clear();
+    if (near) box.scrollTop = box.scrollHeight;
+  });
+}
+
+// ---------------------------------------------------------------- rendering: workspace
+const TABS = {
+  code: [['editor', 'Code', 'code'], ['preview', 'Preview', 'eye'], ['run', 'Run', 'terminal']],
+  agent: [['slides', 'Slides', 'slides'], ['document', 'Document', 'doc'], ['sheet', 'Sheet', 'table'], ['sources', 'Sources', 'globe']]
+};
+// The Sources tab shows only when web search is set up (plan section 11) or a chat has sources.
+const tabsFor = chat => TABS[chat.mode].filter(t => t[0] !== 'sources' || catalog.search || chat.ws.sources.length);
+function openPane() { if (window.innerWidth <= 1000) $('#content').classList.add('wsfocus'); else $('#content').classList.remove('nows'); }
+function setTab(chat, tab) { chat.ws.tab = tab; if (isCur(chat)) renderWorkspace(); }
+function refresh(chat, tab) { if (!isCur(chat)) return; if (chat.ws.tab === tab) renderWorkspace(); else renderTabs(); }
+function renderTabs() {
+  const chat = cur(), ws = chat.ws;
+  const counts = { editor: allPaths(ws).length, slides: ws.slides.length, sources: ws.sources.length };
+  $('#wsTabs').innerHTML = tabsFor(chat).map(([id, label, icon]) =>
+    '<button class="ws-tab ' + (ws.tab === id ? 'on' : '') + '" data-act="tab" data-tab="' + id + '">' + ic(icon) + label + (counts[id] ? '<span class="cnt">' + counts[id] + '</span>' : '') + '</button>').join('') +
+    '<span class="spacer"></span>' + (chat.running ? '<span class="working"><span class="spin"></span>Agent working…</span>' : '<span class="ws-title">' + (chat.mode === 'code' ? 'Project' : 'Outputs') + '</span>');
+}
+const emptyPane = (icon, title, text) => '<div class="ws-empty">' + ic(icon) + '<div class="h">' + title + '</div><div>' + text + '</div></div>';
+function renderWorkspace() {
+  const chat = cur(), ws = chat.ws;
+  if (!tabsFor(chat).some(t => t[0] === ws.tab)) ws.tab = TABS[chat.mode][0][0];
+  renderTabs();
+  destroyEditor();
+  const body = $('#wsBody');
+  body.dataset.files = ''; body.dataset.file = '';
+  ({ editor: renderEditor, run: renderRun, preview: renderPreview, slides: renderSlides, document: renderDoc, sheet: renderSheet, sources: renderSources })[ws.tab](body, chat);
+}
+
+// The code editor (CodeMirror, loaded on first use) with a file tree. Drafts show as they stream.
+let edMod = null, edLoad = null, ED = null;
+function loadEditorMod() { return edMod ? Promise.resolve(edMod) : (edLoad || (edLoad = import('./engine/editor.js').then(mod => (edMod = mod)))); }
+function destroyEditor() { if (ED) { try { ED.api.destroy(); } catch (e) { /* already gone */ } ED = null; } }
+function treeKey(p) { const parts = p.toLowerCase().split('/'); return parts.map((x, i) => (i < parts.length - 1 ? '0' : '1') + x).join('/'); }
+function treeHTML(ws, paths) {
+  const sorted = paths.slice().sort((a, b) => (treeKey(a) < treeKey(b) ? -1 : 1));
+  let h = '', open = [];
+  sorted.forEach(p => {
+    const parts = p.split('/'), dirs = parts.slice(0, -1);
+    let k = 0;
+    while (k < open.length && k < dirs.length && open[k] === dirs.slice(0, k + 1).join('/')) k++;
+    open = open.slice(0, k);
+    for (; k < dirs.length; k++) { open.push(dirs.slice(0, k + 1).join('/')); h += '<div class="ft-dir" style="--d:' + k + '">' + ic('folder') + '<span>' + esc(dirs[k]) + '</span></div>'; }
+    const badge = ws.drafts[p] != null ? '<span class="ft-badge live">writing</span>' : (ws.changed || []).includes(p) ? '<span class="ft-dot" title="Changed by the agent"></span>' : '';
+    h += '<button class="ft-file ' + (p === ws.active ? 'on' : '') + '" style="--d:' + dirs.length + '" data-act="file" data-f="' + esc(p) + '" title="' + esc(p) + '">' + ic('file') + '<span class="ft-n">' + esc(parts[parts.length - 1]) + '</span>' + badge + '</button>';
+  });
+  return h;
+}
+const edPathHTML = ws => esc(ws.active || '') + (ws.drafts[ws.active] != null ? ' <em>· writing…</em>' : '');
+function renderEditor(body, chat) {
+  destroyEditor();
+  const ws = chat.ws, paths = allPaths(ws);
+  if (!paths.length) { body.innerHTML = emptyPane('code', 'No files yet', 'When the agent writes code, the files show up here as they are written. You can edit them too.'); return; }
+  if (!paths.includes(ws.active)) ws.active = paths.find(p => /(^|\/)(App\.jsx|index\.html|main\.py)$/.test(p)) || paths[0];
+  const path = ws.active, draft = ws.drafts[path] != null;
+  body.dataset.files = paths.join('|'); body.dataset.file = path;
+  body.innerHTML = '<div class="toolbar"><span class="ed-path" title="' + esc(path) + '">' + edPathHTML(ws) + '</span>' +
+    '<select class="ft-select" data-change="file" aria-label="File">' + paths.map(p => '<option' + (p === path ? ' selected' : '') + '>' + esc(p) + '</option>').join('') + '</select>' +
+    '<span class="spacer"></span><button class="mini" data-act="copy-file" title="Copy this file" aria-label="Copy this file">' + ic('copy') + '</button>' +
+    '<button class="mini" data-act="dl-zip" title="Download the project as a ZIP">' + ic('download') + ' ZIP</button>' +
+    '<button class="mini primary" data-act="run" title="Show it in the preview (Ctrl+Enter)">' + ic('play') + ' Run</button></div>' +
+    '<div class="code-split"><nav class="ftree" id="ftree" aria-label="Files">' + treeHTML(ws, paths) + '</nav><div class="cm-host" id="cmHost"><div class="cm-loading">Loading the editor…</div></div></div>';
+  const host = $('#cmHost');
+  loadEditorMod().then(mod => {
+    if (!host.isConnected || ED) return;
+    host.innerHTML = '';
+    const api = mod.createEditor(host, {
+      doc: fileText(ws, path), path: path, readOnly: !!chat.running || ws.drafts[path] != null,
+      onChange: t => { if (ws.drafts[path] != null || chat.running) return; ws.files[path] = t; scheduleSave(); },
+      onRun: () => runPreview(chat),
+      onSave: () => { saveState(); toast('Saved'); }
+    });
+    ED = { api: api, chatId: chat.id, path: path, host: host };
+    if (ws.drafts[path] != null) api.setDoc(fileText(ws, path), true);
+  }).catch(e => { host.innerHTML = '<div class="cm-loading">The editor could not load: ' + esc((e && e.message) || e) + '</div>'; });
+}
+let edPending = false;
+function liveEditor(chat) {
+  if (!isCur(chat) || edPending) return;
+  edPending = true;
+  requestAnimationFrame(() => {
+    edPending = false;
+    if (!isCur(chat)) return;
+    const ws = chat.ws, body = $('#wsBody');
+    if (ws.tab !== 'editor') { renderTabs(); return; }
+    const paths = allPaths(ws);
+    if (body.dataset.files !== paths.join('|') || body.dataset.file !== ws.active || !$('#cmHost')) { renderWorkspace(); return; }
+    const tree = $('#ftree'); if (tree) tree.innerHTML = treeHTML(ws, paths);
+    const ep = $('.ed-path'); if (ep) ep.innerHTML = edPathHTML(ws);
+    if (ED && ED.host.isConnected) {
+      const draft = ws.drafts[ws.active] != null;
+      ED.api.setDoc(fileText(ws, ws.active), draft);
+      ED.api.setReadOnly(!!chat.running || draft);
+    }
+  });
+}
+function runPreview(chat) {
+  if (!findEntry(chat.ws.files)) { toast('There is no index.html to show yet'); return; }
+  chat.ws.previewKey++;
+  setTab(chat, 'preview'); scheduleSave();
+}
+
+// The browser preview (plan section 9.3): sandboxed, without allow-same-origin. Errors come back by postMessage.
+let pvSeq = 0;
+function renderPreview(body, chat) {
+  const ws = chat.ws, entry = findEntry(ws.files);
+  ws.pvErrors = []; PV.ready = false;
+  if (!entry) {
+    body.innerHTML = emptyPane('eye', 'Nothing to preview yet', ws.order.length ? 'This project has no index.html, so there is no page to show here. The Run tab shows how to run it on your computer.' : 'Ask the agent to build an app and its frontend runs here.');
+    return;
+  }
+  body.innerHTML = '<div class="browser"><div class="addr">' +
+    '<button class="icon-btn sm" data-act="pv-refresh" title="Reload" aria-label="Reload">' + ic('refresh') + '</button>' +
+    '<div class="url">' + ic('lock') + '<span>' + esc(entry) + '</span><span class="pv-kind" id="pvKind"></span></div>' +
+    '<button class="icon-btn sm ' + (ws.device !== 'mobile' ? 'on' : '') + '" data-act="pv-device" data-d="desktop" title="Desktop view" aria-label="Desktop view">' + ic('monitor') + '</button>' +
+    '<button class="icon-btn sm ' + (ws.device === 'mobile' ? 'on' : '') + '" data-act="pv-device" data-d="mobile" title="Phone view" aria-label="Phone view">' + ic('phone') + '</button>' +
+    '<button class="icon-btn sm" data-act="pv-open" title="Open in a new tab" aria-label="Open in a new tab">' + ic('external') + '</button>' +
+    '<button class="icon-btn sm" data-act="dl-zip" title="Download the project as a ZIP" aria-label="Download ZIP">' + ic('download') + '</button></div>' +
+    '<div class="frame-wrap ' + (ws.device === 'mobile' ? 'mobile' : '') + '" id="frameWrap"><iframe id="pv" title="App preview" sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe></div>' +
+    '<div class="pv-bar" id="pvBar" hidden></div></div>';
+  const seq = ++pvSeq;
+  bundlePreview(ws.files).then(r => {
+    const f = $('#pv');
+    if (seq !== pvSeq || !f) return;
+    const k = $('#pvKind');
+    if (k) k.textContent = r.kind === 'bundled' ? '· compiled in your browser' : r.backend ? '· frontend only' : '';
+    f.srcdoc = r.html;
+  });
+}
+function onPreviewMessage(e) {
+  const d = e.data, f = $('#pv');
+  if (!d || d.forgePreview !== 1 || !f || e.source !== f.contentWindow) return;
+  const chat = cur(), ws = chat.ws;
+  if (d.type === 'ready') { PV.ready = true; return; }
+  let item = null;
+  if (d.type === 'error') item = { kind: 'error', text: String(d.message || 'Error').slice(0, 600) + (d.line ? ' (line ' + d.line + ')' : '') };
+  else if (d.type === 'console') item = { kind: 'error', text: 'console.error: ' + String(d.message || '').slice(0, 600) };
+  else if (d.type === 'request') {
+    const url = String(d.url || '');
+    if (isBackendRequest(url)) item = { kind: 'backend', text: url };
+    else if (!/^https?:\/\/esm\.sh\//.test(url)) item = { kind: 'error', text: 'Could not load ' + url.slice(0, 300) + (d.status ? ' (HTTP ' + d.status + ')' : '') };
+  }
+  if (!item) return;
+  ws.pvErrors.push(item);
+  if (ws.pvErrors.length > 60) ws.pvErrors.shift();
+  updatePvBar(chat);
+}
+function updatePvBar(chat) {
+  const bar = $('#pvBar');
+  if (!bar || !isCur(chat)) return;
+  const ws = chat.ws, errs = previewErrorTexts(ws), backend = ws.pvErrors.filter(x => x.kind === 'backend');
+  if (!errs.length && !backend.length) { bar.hidden = true; return; }
+  bar.hidden = false;
+  bar.innerHTML = (errs.length ? '<div class="pv-row err">' + ic('alert') + '<b>' + plural(errs.length, 'error') + '</b><span class="pv-first" title="' + esc(errs[0]) + '">' + esc(errs[0].split('\n')[0]) + '</span><span class="spacer"></span>' +
+      (chat.running ? '' : '<button class="mini primary" data-act="pv-fix">' + ic('wrench') + ' Fix with AI</button>') + '</div>' : '') +
+    (backend.length ? '<div class="pv-row info">' + ic('globe') + '<span>The backend does not run in the browser preview, so ' + plural(backend.length, 'call') + ' to it failed here. That is expected: run the app on your computer to try ' + (backend.length === 1 ? 'it' : 'them') + '.</span><button class="mini ghost" data-act="open-tab" data-tab="run">How to run</button></div>' : '');
+}
+// Open in a new tab: a wrapper page on this site holds the app in a sandboxed iframe (never a blob URL).
+function openPreviewTab(chat) {
+  if (!findEntry(chat.ws.files)) { toast('There is no index.html to show yet'); return; }
+  const w = window.open('/preview.html', '_blank');
+  if (!w) { toast('Your browser blocked the new tab'); return; }
+  let ready = false, html = null;
+  const finish = () => { window.removeEventListener('message', onMsg); clearTimeout(timer); };
+  const deliver = () => { if (ready && html != null) { w.postMessage({ forgePreviewHtml: html, title: chat.title }, location.origin); finish(); } };
+  const onMsg = e => { if (e.source === w && e.origin === location.origin && e.data && e.data.forgeWrapperReady) { ready = true; deliver(); } };
+  const timer = setTimeout(finish, 20000);
+  window.addEventListener('message', onMsg);
+  bundlePreview(chat.ws.files).then(r => { html = r.html; deliver(); });
+}
+
+// The Run tab: how to run the project on a computer, the checks, and a box to paste an error.
+let runGuide = [];
+function readmeCommands(readme) {
+  const out = [], re = /^#{2,4}[ \t]+(.+)\n+(?:[^\n#`][^\n]*\n+)*?```[^\n]*\n([\s\S]*?)```/gm;
+  let m;
+  while ((m = re.exec(readme)) && out.length < 4) out.push({ title: m[1].trim(), code: m[2].replace(/\n+$/, '') });
+  return out;
+}
+function renderRun(body, chat) {
+  const ws = chat.ws;
+  if (!ws.order.length) { body.innerHTML = emptyPane('terminal', 'Nothing to run yet', 'When the agent has built a project, this tab shows how to run it on your computer.'); return; }
+  runGuide = readmeCommands(ws.files['README.md'] || '');
+  const tpl = ws.template && TEMPLATE_NAMES[ws.template], backend = hasBackend(ws.files), checks = ws.checks;
+  const tag = tpl ? '<span class="rp-tag">' + ic('layers') + esc(tpl) + '</span>' : '';
+  // In the desktop app the first card runs the commands in the project folder (desktop-ui.js).
+  let h = '<div class="runpane">' + (DK.enabled ? DK.runCardHTML(chat, runGuide, tag) : '<section class="rp-card"><div class="rp-h"><h4>Run it on your computer</h4>' + tag + '</div>' +
+    '<p>' + (backend ? 'The Preview tab shows the frontend only. To run the whole app with its backend and database, download the project and run these commands in a terminal, in the project folder.' : 'Download the project, then follow these steps.') + '</p>' +
+    '<div class="rp-actions"><button class="mini primary" data-act="dl-zip">' + ic('download') + ' Download ZIP</button></div>' +
+    (runGuide.length ? runGuide.map((g, i) => '<div class="rp-os"><div class="rp-os-h"><span>' + esc(g.title) + '</span><button class="mini ghost" data-act="copy-cmd" data-i="' + i + '">' + ic('copy') + ' Copy</button></div><pre class="rp-cmd">' + esc(g.code) + '</pre></div>').join('')
+      : '<p class="rp-muted">' + (findEntry(ws.files) && !backend ? 'Open index.html in your browser. Nothing to install.' : 'See README.md for how to run it.') + '</p>') +
+    '<p class="rp-muted">' + ic('monitor') + 'In the Forge desktop app, Forge runs these commands for you.</p></section>');
+  h += '<section class="rp-card"><div class="rp-h"><h4>Checks</h4><button class="mini ghost" data-act="run-checks">' + ic('refresh') + ' Check again</button></div>' +
+    (!checks ? '<p class="rp-muted">Not checked yet.</p>'
+      : checks.problems.length ? '<ul class="rp-problems">' + checks.problems.map(p => '<li>' + ic('alert') + '<span>' + (p.file ? '<code>' + esc(p.file) + '</code> ' : '') + esc(p.message) + '</span></li>').join('') + '</ul>' +
+        (chat.running ? '' : '<div class="rp-actions"><button class="mini primary" data-act="fix-checks">' + ic('wrench') + ' Fix with AI</button></div>')
+      : '<p class="rp-ok">' + ic('check') + 'All checks passed: imports, packages, ports, .env.example and README commands.</p>') + '</section>';
+  h += '<section class="rp-card"><div class="rp-h"><h4>Got an error?</h4></div><p>Paste the error from your terminal or browser console. Forge finds the cause and fixes the files.</p>' +
+    '<textarea id="pasteErr" class="rp-paste" rows="5" spellcheck="false" placeholder="Paste the error here" aria-label="Error to fix"></textarea>' +
+    '<div class="rp-actions"><button class="mini primary" data-act="fix-pasted"' + (chat.running ? ' disabled' : '') + '>' + ic('wrench') + ' Fix it</button></div></section></div>';
+  body.innerHTML = h;
+}
+
+function renderSlides(body, chat) {
+  const ws = chat.ws;
+  if (!ws.slides.length) { body.innerHTML = emptyPane('slides', 'No slides yet', 'Ask for a deck, for example "Make a pitch deck on the EV market in India".'); return; }
+  const n = ws.slides.length, i = Math.min(Math.max(ws.slideIdx, 0), n - 1);
+  ws.slideIdx = i;
+  body.innerHTML = '<div class="toolbar"><span class="tb-title">' + esc(ws.slidesTitle || 'Slides') + '</span><span class="spacer"></span>' +
+    '<button class="mini" data-act="present">' + ic('max') + ' Present</button><button class="mini" data-act="dl-pptx">' + ic('download') + ' PowerPoint</button><button class="mini ghost" data-act="dl-slides" title="Download as a web page">HTML</button></div>' +
+    '<div class="slides-view"><div class="stage">' + slideHTML(ws.slides[i], i, n) + '</div>' +
+    '<div class="slide-nav"><button class="icon-btn" data-act="slide-prev" aria-label="Previous slide">' + ic('chevL') + '</button><span>' + (i + 1) + ' / ' + n + '</span><button class="icon-btn" data-act="slide-next" aria-label="Next slide">' + ic('chevR') + '</button></div>' +
+    '<div class="thumbs">' + ws.slides.map((s, k) => '<div class="thumb ' + (k === i ? 'on' : '') + '" data-act="slide" data-i="' + k + '" title="Slide ' + (k + 1) + '">' + slideHTML(s, k, n) + '</div>').join('') + '</div></div>';
+  const on = $('.thumb.on', body); if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function docTitle(doc) { const m = /^#\s+(.+)$/m.exec(doc || ''); return m ? m[1].replace(/\*\*/g, '') : 'Document'; }
+function renderDoc(body, chat) {
+  const ws = chat.ws;
+  if (!ws.doc) { body.innerHTML = emptyPane('doc', 'No document yet', 'Ask for a report, a brief or any write-up and it appears here.'); return; }
+  body.innerHTML = '<div class="toolbar"><span class="tb-title">' + esc(docTitle(ws.doc)) + '</span><span class="spacer"></span>' +
+    '<button class="mini" data-act="copy-doc">' + ic('copy') + ' Copy</button><button class="mini" data-act="dl-md">' + ic('download') + ' Markdown</button><button class="mini" data-act="dl-doc">' + ic('download') + ' Word</button></div>' +
+    '<div class="doc-view" id="docView"><div class="paper md">' + withCursor(md(ws.doc + (ws.docWriting ? CUR : ''))) + '</div></div>';
+  if (ws.docWriting) { const v = $('#docView'); v.scrollTop = v.scrollHeight; }
+}
+
+const FORMULAS = {
+  left: r => numOr0(r[1]) - numOr0(r[2]),
+  status: r => numOr0(r[2]) > numOr0(r[1]) ? 'Over budget' : 'On track'
+};
+const calcVal = (sh, r, c) => { const f = FORMULAS[sh.cols[c].f]; return f ? f(sh.rows[r]) : ''; };
+function fmtCell(v, col) {
+  if (typeof v !== 'number') return String(v);
+  const s = Math.abs(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return col && col.fmt === 'money' ? (v < 0 ? '-$' : '$') + s : (v < 0 ? '-' : '') + s;
+}
+function renderSheet(body, chat) {
+  const sh = chat.ws.sheet;
+  if (!sh) { body.innerHTML = emptyPane('table', 'No spreadsheet yet', 'Ask for a budget, a tracker or any table and you can edit it here.'); return; }
+  const letters = i => String.fromCharCode(65 + i);
+  let h = '<div class="toolbar"><span class="tb-title">' + esc(sh.title) + '</span><span class="spacer"></span>' +
+    '<button class="mini" data-act="add-row">' + ic('plus') + ' Add row</button><button class="mini" data-act="dl-xlsx">' + ic('download') + ' Excel</button><button class="mini ghost" data-act="dl-csv">CSV</button></div>' +
+    '<div class="sheet-view"><div class="sheet-wrap"><table class="sheet"><thead><tr><th class="rowh"></th>' +
+    sh.cols.map((c, ci) => '<th>' + letters(ci) + ' · ' + esc(c.name) + '</th>').join('') + '</tr></thead><tbody>';
+  sh.rows.forEach((row, r) => {
+    h += '<tr><td class="rowh">' + (r + 2) + '</td>' + sh.cols.map((c, ci) => c.type === 'calc'
+      ? '<td class="calc" data-calc="' + r + ',' + ci + '"></td>'
+      : '<td class="' + (c.type === 'num' ? 'num' : '') + '"><input data-cell="' + r + ',' + ci + '" value="' + esc(row[ci] == null ? '' : row[ci]) + '" aria-label="' + esc(c.name) + ' row ' + (r + 2) + '"></td>').join('') + '</tr>';
+  });
+  h += '<tr class="total"><td class="rowh">Σ</td>' + sh.cols.map((c, ci) => ci === 0 ? '<td>Total</td>' : (c.type === 'num' || c.fmt === 'money') ? '<td class="calc" data-total="' + ci + '"></td>' : '<td></td>').join('') + '</tr>';
+  h += '</tbody></table></div>' + (sh.chart ? '<div class="chart-card" id="sheetChart"></div>' : '') + '</div>';
+  body.innerHTML = h;
+  updateSheet(chat);
+}
+function updateSheet(chat) {
+  const sh = chat.ws.sheet; if (!sh) return;
+  $$('#wsBody [data-calc]').forEach(td => {
+    const rc = td.dataset.calc.split(',').map(Number), col = sh.cols[rc[1]], v = calcVal(sh, rc[0], rc[1]);
+    td.textContent = fmtCell(v, col);
+    td.classList.toggle('neg', (col.f === 'left' && v < 0) || v === 'Over budget');
+    td.classList.toggle('pos', (col.f === 'left' && v >= 0) || v === 'On track');
+  });
+  $$('#wsBody [data-total]').forEach(td => {
+    const c = +td.dataset.total, col = sh.cols[c];
+    let sum = 0;
+    sh.rows.forEach((row, r) => { const v = col.type === 'calc' ? calcVal(sh, r, c) : numOr0(row[c]); if (typeof v === 'number') sum += v; });
+    td.textContent = fmtCell(sum, col);
+    td.classList.toggle('neg', col.f === 'left' && sum < 0);
+  });
+  const ch = $('#sheetChart'); if (ch) ch.innerHTML = sheetChart(sh);
+}
+function sheetChart(sh) {
+  const ch = sh.chart; if (!ch || ch.value == null || !sh.cols[ch.value]) return '';
+  const hasRef = ch.ref != null && sh.cols[ch.ref];
+  const rows = sh.rows.map(r => ({ label: String(r[ch.label] == null ? '' : r[ch.label]), v: numOr0(r[ch.value]), ref: hasRef ? numOr0(r[ch.ref]) : null }));
+  const max = Math.max.apply(null, [1].concat(rows.map(r => Math.max(r.v, r.ref || 0))));
+  const vcol = sh.cols[ch.value];
+  return '<div class="chart-title">' + esc(vcol.name) + (hasRef ? ' compared with ' + esc(sh.cols[ch.ref].name) : '') + '</div>' +
+    rows.map(r => '<div class="hbar"><span class="hl" title="' + esc(r.label) + '">' + esc(r.label || '—') + '</span><div class="track"><div class="fill ' + (hasRef && r.v > r.ref ? 'over' : '') + '" style="width:' + (Math.max(0, r.v) / max * 100).toFixed(1) + '%"></div>' +
+      (hasRef ? '<div class="budgetline" style="left:calc(' + (r.ref / max * 100).toFixed(1) + '% - 1px)"></div>' : '') + '</div><span class="hv">' + fmtCell(r.v, vcol) + '</span></div>').join('') +
+    (hasRef ? '<div class="legend"><span><i class="lg-fill"></i>' + esc(vcol.name) + '</span><span><i class="lg-line"></i>' + esc(sh.cols[ch.ref].name) + '</span><span><i class="lg-over"></i>Over budget</span></div>' : '');
+}
+// For the .xlsx download: calculated columns become real Excel formulas.
+function sheetForExport(sh) {
+  const formula = (c, r) => (c.f === 'left' ? 'B' + r + '-C' + r : c.f === 'status' ? 'IF(C' + r + '>B' + r + ',"Over budget","On track")' : null);
+  return { title: sh.title, cols: sh.cols, chart: sh.chart,
+    rows: sh.rows.map((row, r) => sh.cols.map((c, ci) => (c.type === 'calc' ? { v: calcVal(sh, r, ci), f: formula(c, r + 2) } : row[ci]))) };
+}
+function sheetCSV(sh) {
+  const q = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const lines = [sh.cols.map(c => q(c.name)).join(',')];
+  sh.rows.forEach((row, r) => lines.push(sh.cols.map((c, ci) => q(c.type === 'calc' ? calcVal(sh, r, ci) : row[ci])).join(',')));
+  return lines.join('\n');
+}
+function renderSources(body, chat) {
+  const ws = chat.ws;
+  if (!ws.sources.length) { body.innerHTML = emptyPane('globe', 'No sources yet', catalog.search ? 'When the agent searches the web, the pages it used are listed here.' : 'Web search is not set up on this server.'); return; }
+  const sample = !ws.sources.some(x => x.u);
+  body.innerHTML = '<div class="toolbar"><span class="tb-title">' + plural(ws.sources.length, 'source') + '</span><span class="spacer"></span><span class="ws-title">' + (sample ? 'Sample sources' : 'From the web search for the last answer') + '</span></div>' +
+    '<div class="src-list">' + ws.sources.map((x, i) => '<div class="src"><div class="fav">' + (i + 1) + '</div><div><div class="st">' + (x.u ? '<a href="' + esc(x.u) + '" target="_blank" rel="noopener noreferrer">' + esc(x.t) + '</a>' : esc(x.t)) + '</div><div class="sd">' + esc(x.d) + '</div><div class="ss">' + esc(x.s) + '</div></div></div>').join('') + '</div>';
+}
+
+// ---------------------------------------------------------------- actions
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 1800); }
+function download(name, content, type) {
+  const blob = new Blob([content], { type: type || 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  toast('Downloaded ' + name);
+}
+function exportFile(fn, name) {
+  toast('Preparing ' + name + '…');
+  fn().then(() => toast('Downloaded ' + name)).catch(e => { if (typeof console !== 'undefined') console.error(e); toast('Could not make ' + name + ': ' + ((e && e.message) || e)); });
+}
+function downloadProject(chat) {
+  const ws = chat.ws;
+  if (!ws.order.length) { toast('No files yet'); return; }
+  const name = safeName(chat.title.replace(/^Sample · /, ''), 'forge-project');
+  exportFile(() => downloadZip(ws.files, name), name + '.zip');
+}
+function copyText(t) {
+  const done = () => toast('Copied');
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, () => fallbackCopy(t, done));
+  else fallbackCopy(t, done);
+}
+function fallbackCopy(t, done) {
+  const ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); done(); } catch (e) { toast('Copy failed'); }
+  ta.remove();
+}
+function switchChat(id) { if (S.cur === id) return; S.cur = id; renderAll(); scheduleSave(); }
+function newChat(mode) {
+  const c = cur();
+  if (c && !c.messages.length && !c.running) { if (mode && c.mode !== mode) { c.mode = mode; c.ws = newWS(mode); } renderAll(); $('#input').focus(); return; }
+  const n = createChat(mode || (c ? c.mode : 'agent'));
+  S.cur = n.id; renderAll(); scheduleSave(); $('#input').focus();
+}
+function deleteChat(id) {
+  const i = S.chats.findIndex(c => c.id === id); if (i < 0) return;
+  const c = S.chats[i];
+  if (c.running) c.running.cancel();
+  S.chats.splice(i, 1);
+  if (!S.chats.length) createChat('code');
+  if (S.cur === id) S.cur = S.chats[0].id;
+  renderAll(); scheduleSave(); toast('Chat deleted');
+}
+function setMode(mode) {
+  const c = cur();
+  if (c.mode === mode) return;
+  if (!c.messages.length && !c.running) { c.mode = mode; c.ws = newWS(mode); renderAll(); scheduleSave(); return; }
+  newChat(mode);
+  toast('Started a new chat in ' + (mode === 'code' ? 'Code' : 'Agent') + ' mode');
+}
+function applyTheme(t) {
+  S.theme = t;
+  document.documentElement.setAttribute('data-theme', t);
+  $('#themeBtn').innerHTML = ic(t === 'dark' ? 'sun' : 'moon');
+  $('#sideTheme').innerHTML = ic(t === 'dark' ? 'sun' : 'moon') + (t === 'dark' ? 'Light mode' : 'Dark mode');
+  writeJSON('forge.theme', t);
+}
+function toggleWorkspace() {
+  const c = $('#content');
+  if (window.innerWidth <= 1000) c.classList.toggle('wsfocus'); else c.classList.toggle('nows');
+}
+// ---------------------------------------------------------------- Models and keys dialog
+const keyForm = { provider: 'openai', busy: false, tab: 'cloud' };
+let savedValues = {};   // provider id -> non-secret saved fields (never keys)
+async function loadSavedValues() {
+  try {
+    const rows = await hooks.api.listKeys();
+    savedValues = {};
+    rows.forEach(r => { savedValues[r.provider] = r.values || {}; });
+    if ($('#settingsModal').classList.contains('open')) fillSavedValues();
+  } catch (e) { /* offline */ }
+}
+function fillSavedValues() {
+  const vals = savedValues[keyForm.provider] || {};
+  $$('#keysBody [data-field]').forEach(inp => { if (inp.type !== 'password' && !inp.value && vals[inp.dataset.field]) inp.value = vals[inp.dataset.field]; });
+}
+function keysTabFor() { const m = S.modelId || ''; return m.indexOf('key:') === 0 || m.indexOf('pc:') === 0 ? 'keys' : m === 'local' || m === 'local:server' ? 'local' : 'cloud'; }
+function openSettings(tab) {
+  keyForm.tab = tab || keysTabFor();
+  $('#settingsModal').classList.add('open');
+  renderKeys();
+  loadCatalog().then(loadSavedValues);
+}
+function closeSettings() { $('#settingsModal').classList.remove('open'); }
+function fieldHTML(f) {
+  const id = 'kf-' + f.name;
+  return '<div class="field"><label for="' + id + '">' + esc(f.label) + (f.required ? '' : ' <span class="opt">optional</span>') + '</label>' +
+    '<div class="row"><input type="' + (f.secret ? 'password' : 'text') + '" id="' + id + '" data-field="' + esc(f.name) + '" placeholder="' + esc(f.placeholder || '') + '" autocomplete="off" spellcheck="false">' +
+    (f.secret ? '<button class="btn" data-act="show-key" data-for="' + id + '">Show</button>' : '') + '</div></div>';
+}
+function renderKeys() {
+  const pl = catalog.platform, saved = catalog.providers.filter(p => p.saved), q = pl.quota;
+  const provs = keyProviders(), nSaved = saved.length + (DK.enabled ? DK.pcCount() : 0);
+  if (!providerInfo(keyForm.provider) && provs.length) keyForm.provider = provs[0].id;
+  const tab = keyForm.tab || 'cloud';
+  const tabs = [
+    ['cloud', 'cloud', 'Forge Cloud', catalog.loaded && !pl.available ? 'Not set up yet' : (q ? (q.left == null ? 'No daily limit' : q.left + ' of ' + q.limit + ' left today') : 'Free every day')],
+    ['keys', 'key', 'My keys', !allowKeys() && !DK.enabled ? 'Turned off here' : nSaved ? nSaved + ' saved' : 'Your own account'],
+    ['local', 'monitor', 'Local', !allowLocal() ? 'Turned off here' : 'Ollama · ' + settings.ollamaModel]
+  ];
+  if (hooks.changePassword && !catalog.noAccount) tabs.push(['account', 'lock', 'Account', hooks.user.email]);
+  const nav = '<nav class="kd-nav" role="tablist" aria-label="Where the AI runs">' + tabs.map(([id, icon, name, sub]) =>
+    '<button class="kd-tab' + (tab === id ? ' on' : '') + '" role="tab" aria-selected="' + (tab === id) + '" data-act="keys-tab" data-tab="' + id + '">' +
+    '<span class="kd-ic">' + ic(icon) + '</span><span><b>' + name + '</b><small>' + esc(sub) + '</small></span></button>').join('') +
+    '<div class="kd-note">' + ic('shield') + '<span>' + (DK.enabled ? 'Keys stay on this PC in Windows Credential Manager' + (provs.length && provs[0].pcOnly ? '' : ', or encrypted on the Forge server') + '. Forge never shows them again.'
+      : 'Keys are encrypted on the Forge server and never sent back to your browser.') + '</span></div></nav>';
+  const off = name => '<div><h4>' + name + '</h4></div><div class="kd-warn">The admin of this Forge server turned this off. Use Forge Cloud instead.</div>';
+  const pane = tab === 'keys' ? (!allowKeys() && !DK.enabled ? off('My keys') : keysPaneHTML(saved)) : tab === 'local' ? (allowLocal() ? localPaneHTML() : off('Local')) : tab === 'account' ? accountPaneHTML() : cloudPaneHTML(pl);
+  $('#keysBody').innerHTML = nav + '<div class="kd-pane" role="tabpanel">' + pane + '</div>';
+  const more = $('#kMore');
+  if (more) more.addEventListener('change', () => { if (more.value) { keyForm.provider = more.value; renderKeys(); } });
+  fillSavedValues();
+  const pw = $('#pwForm');
+  if (pw) pw.addEventListener('submit', changePassword);
+  $$('[data-byok-model]').forEach(inp => inp.addEventListener('change', () => {
+    settings.byokModels[inp.dataset.byokModel] = inp.value.trim(); saveSettings(); renderTop();
+  }));
+}
+function cloudPaneHTML(pl) {
+  const q = pl.quota, on = getModel().mode === 'platform';
+  let h = '<div><h4>Forge Cloud</h4><p>Models run by this Forge server, free for you, with a limit for each person. If a model is busy or out of quota, Forge moves to the next one on its own.</p></div>';
+  if (catalog.loaded && !pl.available) return h + '<div class="kd-warn">Forge Cloud is not set up on this server yet. Use My keys or Local for now.</div>';
+  if (q) {
+    const bar = (left, limit) => '<div class="kd-bar"><i style="width:' + (limit ? Math.max(0, Math.min(100, Math.round(left / limit * 100))) : 0) + '%"></i></div>';
+    h += q.left == null ? '<div class="kd-card"><div class="kd-quota"><b>No daily prompt limit</b><small>' + q.used + ' used today</small></div></div>'
+      : '<div class="kd-card"><div class="kd-quota"><b>' + q.left + ' <span>of ' + q.limit + ' prompts left today</span></b>' +
+        '<small>' + esc(q.resets_at ? resetText(q.resets_at) : 'Resets at midnight UTC.') + '</small></div>' + bar(q.left, q.limit) + '</div>';
+    [[q.tokens_day, 'tokens left today'], [q.tokens_month, 'tokens left this month']].forEach(([t, label]) => {
+      if (t && t.left != null) h += '<div class="kd-card"><div class="kd-quota"><b>' + fmtTok(t.left) + ' <span>of ' + fmtTok(t.limit) + ' ' + label + '</span></b></div>' + bar(t.left, t.limit) + '</div>';
+    });
+  }
+  if (pl.notice) h += '<div class="kd-warn">' + esc(pl.notice) + '</div>';
+  if (pl.models && pl.models.length) {
+    h += '<div class="kd-sec">Models, tried in this order</div><div class="kd-card kd-list">' + pl.models.map((m, i) =>
+      '<div class="kd-row"><span class="dot" style="background:' + SOURCE_COLORS.forge + '"></span><span class="kd-n">' + esc(m.name) + '</span>' +
+      '<span class="spacer"></span><code>' + esc(m.provider || (i === 0 ? 'first' : 'then #' + (i + 1))) + '</code></div>').join('') + '</div>';
+  }
+  h += '<div class="row-end"><button class="btn' + (on ? '' : ' primary') + '" data-act="use-model" data-id="forge:auto"' + (on ? ' disabled' : '') + '>' +
+    (on ? ic('check') + 'In use' : 'Use Forge Cloud') + '</button></div>';
+  return h;
+}
+function accountPaneHTML() {
+  return '<div><h4>Account</h4><p>Signed in as <b>' + esc(hooks.user.email) + '</b>. Changing your password signs you out on your other devices.</p></div>' +
+    '<form class="kd-card kd-form" id="pwForm" novalidate>' +
+    '<input type="email" autocomplete="username" value="' + esc(hooks.user.email) + '" hidden>' +
+    '<div class="field"><label for="pwCur">Current password</label><div class="row"><input type="password" id="pwCur" autocomplete="current-password"></div></div>' +
+    '<div class="field"><label for="pwNew">New password</label><div class="row"><input type="password" id="pwNew" autocomplete="new-password" placeholder="At least 8 characters"></div></div>' +
+    '<div class="field"><label for="pwNew2">New password again</label><div class="row"><input type="password" id="pwNew2" autocomplete="new-password"></div></div>' +
+    '<div class="kd-err" id="pwErr" role="alert"></div>' +
+    '<div class="row-end"><button class="btn primary" type="submit" id="pwSave">Change password</button></div></form>';
+}
+async function changePassword(e) {
+  e.preventDefault();
+  const cur = $('#pwCur').value, a = $('#pwNew').value, b = $('#pwNew2').value, err = $('#pwErr'), btn = $('#pwSave');
+  err.textContent = '';
+  if (!cur) { err.textContent = 'Enter your current password.'; $('#pwCur').focus(); return; }
+  if (a.length < 8) { err.textContent = 'Use a new password with at least 8 characters.'; $('#pwNew').focus(); return; }
+  if (a !== b) { err.textContent = 'The two new passwords don\'t match.'; $('#pwNew2').focus(); return; }
+  btn.disabled = true;
+  try {
+    await hooks.changePassword(cur, a);
+    $('#pwForm').reset();
+    toast('Password changed');
+  } catch (x) { err.textContent = (x && x.message) || 'Couldn\'t change the password.'; }
+  btn.disabled = false;
+}
+function keysPaneHTML(saved) {
+  const prov = providerInfo(keyForm.provider);
+  const provs = keyProviders(), pcRows = DK.enabled ? DK.pcSavedHTML(S.modelId) : '';
+  const pcOnly = provs.length && provs[0].pcOnly;
+  let h = '<div><h4>My keys</h4><p>' + (pcOnly ? 'Use your own account with OpenAI, Anthropic, Gemini and more. The key stays on this PC. No Forge limit: you pay your provider directly.'
+    : 'Use your own account with OpenAI, Anthropic, Gemini and 40 more, or your own server. No Forge limit: you pay your provider directly.') + '</p></div>';
+  if (saved.length || pcRows) {
+    h += '<div class="kd-sec">Saved keys</div><div class="kd-saved">' + pcRows + saved.map(p => {
+      const on = (S.modelId || '').indexOf('key:' + p.id + ':') === 0;
+      return '<div class="kd-key' + (on ? ' on' : '') + '"><div class="kk-name"><b>' + esc(p.name) + '</b><code>' + (p.last4 ? 'key ••••' + esc(p.last4) : 'saved') + '</code></div>' +
+        '<input type="text" list="dl-' + esc(p.id) + '" data-byok-model="' + esc(p.id) + '" value="' + esc(byokModelFor(p)) + '" placeholder="' + esc(p.model_placeholder) + '" spellcheck="false" aria-label="' + esc(p.name) + ' model">' +
+        '<datalist id="dl-' + esc(p.id) + '">' + p.models.map(m => '<option value="' + esc(m.id) + '">' + esc(m.name + (m.code ? ' · Recommended for code' : '')) + '</option>').join('') + '</datalist>' +
+        '<button class="btn' + (on ? '' : ' primary') + '" data-act="use-key" data-id="' + esc(p.id) + '">' + (on ? 'In use' : 'Use') + '</button>' +
+        '<button class="btn ghost danger" data-act="del-key" data-id="' + esc(p.id) + '" title="Remove this key" aria-label="Remove the ' + esc(p.name) + ' key">' + ic('trash') + '</button></div>';
+    }).join('') + '</div>';
+  }
+  if (!provs.length) {
+    return h + '<div class="kd-card muted">' + (catalog.noAccount ? 'Keys saved on the Forge server need an account: sign in from the sidebar. Without one, add your own AI server and its key under Local.'
+      : catalog.loaded ? 'No providers.' : 'Loading providers… This needs a connection to the Forge server.') + '</div>';
+  }
+  const isSaved = p => p.saved || (DK.enabled && DK.pcSaved(p.id));
+  const chip = p => '<button class="kd-chip' + (p.id === keyForm.provider ? ' on' : '') + '" data-act="pick-provider" data-id="' + esc(p.id) + '"' + (isSaved(p) ? ' title="Key saved"' : '') + '>' +
+    (isSaved(p) ? '<span class="dot"></span>' : '') + esc(p.name) + '</button>';
+  const more = provs.filter(p => p.section === 'more');
+  const inMore = more.some(p => p.id === keyForm.provider);
+  h += '<div class="kd-sec">' + (saved.length || pcRows ? 'Add or update a key' : 'Add a key') + '</div>' +
+    '<div class="kd-chips">' + provs.filter(p => p.section !== 'more').map(chip).join('') +
+    (more.length ? '<span class="kd-more"><select id="kMore" aria-label="More providers"' + (inMore ? ' class="on"' : '') + '><option value="">More providers (' + more.length + ')</option>' +
+      more.map(p => '<option value="' + esc(p.id) + '"' + (p.id === keyForm.provider ? ' selected' : '') + '>' + esc(p.name) + (p.saved ? ' · saved' : '') + '</option>').join('') + '</select></span>' : '') +
+    '</div>';
+  if (prov) {
+    // Desktop app: the key can stay on this PC (only the key field then; the model is called from here).
+    const onPc = DK.enabled && DK.keyWhere(prov) === 'pc';
+    const here = onPc ? DK.pcSaved(prov.id) : prov.saved;
+    h += '<div class="kd-form"><div class="kd-form-head"><b>' + esc(prov.name) + '</b>' + (isSaved(prov) ? '<span class="pill live">Key saved</span>' : '') + '</div>' +
+      (onPc ? prov.fields.filter(f => f.name === 'api_key') : prov.fields).map(fieldHTML).join('') +
+      '<div class="field"><label for="kModel">Model</label><input type="text" id="kModel" list="dl-new" value="' + esc(byokModelFor(prov)) + '" placeholder="' + esc(prov.model_placeholder) + '" spellcheck="false">' +
+      '<datalist id="dl-new">' + prov.models.map(m => '<option value="' + esc(m.id) + '">' + esc(m.name + (m.code ? ' · Recommended for code' : '')) + '</option>').join('') + '</datalist>' +
+      '<small>' + esc(prov.models.length ? 'Pick a suggestion or type any model id ' + prov.name + ' offers.' : 'Type the model id.') + '</small></div>' +
+      (prov.note ? '<div class="note">' + esc(prov.note) + '</div>' : '') +
+      (DK.enabled ? DK.keyWhereHTML(prov) : '') +
+      (here ? '<small class="muted">Leave the key empty to keep the one you saved.</small>' : '') +
+      '<div class="row-end"><button class="btn primary" data-act="save-key"' + (keyForm.busy ? ' disabled' : '') + '>' + (keyForm.busy ? 'Saving…' : (here ? 'Update key' : 'Save key')) + '</button></div></div>';
+  }
+  return h;
+}
+function localPaneHTML() {
+  const on = S.modelId === 'local';
+  return '<div><h4>Local model</h4><p>Runs on this computer with Ollama. Your prompts go straight from ' + (DK.enabled ? 'Forge' : 'this page') + ' to Ollama and never reach the Forge server.</p></div>' +
+    '<div class="kd-card"><ol class="kd-steps">' +
+      '<li><div>Install Ollama from ollama.com and open it.</div></li>' +
+      '<li><div>Download a model<br><code>ollama pull ' + esc(settings.ollamaModel) + '</code></div></li>' +
+      (DK.enabled ? '' : '<li><div>Let this page talk to it: start Ollama with OLLAMA_ORIGINS set to this site<br><code>OLLAMA_ORIGINS=' + esc(location.origin) + '</code></div></li>') +
+    '</ol></div>' +
+    '<div class="grid2"><div class="field"><label for="uOllama">Ollama URL</label><input type="text" id="uOllama" value="' + esc(settings.ollamaUrl) + '" spellcheck="false"></div>' +
+    '<div class="field"><label for="mOllama">Model</label><input type="text" id="mOllama" value="' + esc(settings.ollamaModel) + '" spellcheck="false"></div></div>' +
+    '<div class="kd-status" id="kdOllama" role="status"></div>' +
+    '<div class="row-end"><button class="btn" data-act="test-ollama">Test connection</button><button class="btn" data-act="save-local">Save</button>' +
+    '<button class="btn' + (on ? '' : ' primary') + '" data-act="use-model" data-id="local">' + (on ? ic('check') + 'In use' : 'Use local model') + '</button></div>' +
+    (DK.enabled ? DK.serverPaneHTML(S.modelId === 'local:server') : '');
+}
+async function saveKey() {
+  const prov = providerInfo(keyForm.provider);
+  if (!prov || keyForm.busy) return;
+  const values = {};
+  $$('#keysBody [data-field]').forEach(inp => { const v = inp.value.trim(); if (v) values[inp.dataset.field] = v; });
+  const model = ($('#kModel').value || '').trim();
+  if (!model) { toast('Enter a model id'); $('#kModel').focus(); return; }
+  if (DK.enabled && DK.keyWhere(prov) === 'pc') {
+    // Kept on this PC: Windows Credential Manager, then a quick check with the provider.
+    if (!values.api_key && !DK.pcSaved(prov.id)) { toast('Enter the API key'); const k = $('#keysBody [data-field="api_key"]'); if (k) k.focus(); return; }
+    keyForm.busy = true; renderKeysKeepingInput(values, model);
+    let saved = false;
+    try {
+      S.modelId = await DK.savePcKey(prov.id, values.api_key, model); saved = true;
+      fixModelChoice(); renderTop(); scheduleSave();
+      toast(prov.name + ' key saved on this PC. ' + model + ' is selected');
+    } catch (e) {
+      toast(e && e.message ? e.message : 'Couldn\'t save the key');
+    } finally {
+      keyForm.busy = false;
+      renderKeysKeepingInput(values, model);
+    }
+    if (saved) DK.testPcKey(prov.id);
+    return;
+  }
+  keyForm.busy = true; renderKeysKeepingInput(values, model);
+  try {
+    await hooks.api.saveKey(prov.id, values);
+    settings.byokModels[prov.id] = model; saveSettings();
+    await loadCatalog();
+    await loadSavedValues();
+    S.modelId = 'key:' + prov.id + ':' + model; fixModelChoice(); renderTop(); scheduleSave();
+    toast(prov.name + ' key saved. ' + model + ' is selected');
+  } catch (e) {
+    toast(e && e.message ? e.message : 'Couldn\'t save the key');
+  } finally {
+    keyForm.busy = false;
+    renderKeysKeepingInput(values, model);
+  }
+}
+function renderKeysKeepingInput(values, model) {
+  renderKeys();
+  Object.keys(values).forEach(k => { const el = $('#keysBody [data-field="' + k + '"]'); if (el && el.type !== 'password') el.value = values[k]; });
+  if ($('#kModel')) $('#kModel').value = model;
+}
+async function deleteKey(id) {
+  const prov = providerInfo(id);
+  if (!confirm('Remove your ' + (prov ? prov.name : id) + ' key from Forge?')) return;
+  try { await hooks.api.deleteKey(id); toast('Key removed'); } catch (e) { toast(e.message || 'Couldn\'t remove the key'); }
+  await loadCatalog();
+}
+function saveLocalSettings() {
+  settings.ollamaUrl = ($('#uOllama').value || '').trim().replace(/\/+$/, '') || DEFAULTS.ollamaUrl;
+  settings.ollamaModel = ($('#mOllama').value || '').trim() || DEFAULTS.ollamaModel;
+  saveSettings(); renderTop();
+}
+function ollamaStatus(cls, msg) {
+  const el = $('#kdOllama');
+  if (el) { el.className = 'kd-status ' + cls; el.textContent = msg; } else toast(msg);
+}
+async function testOllama() {
+  saveLocalSettings();
+  if (DK.enabled) { const r = await DK.testLocal(settings.ollamaUrl, settings.ollamaModel); ollamaStatus(r.cls, r.msg); return; }
+  try {
+    const r = await fetch(settings.ollamaUrl + '/api/tags');
+    if (!r.ok) throw new Error('status ' + r.status);
+    const names = ((await r.json()).models || []).map(m => m.name);
+    const has = names.some(n => n === settings.ollamaModel || n === settings.ollamaModel + ':latest');
+    const msg = names.length ? 'Ollama is running. ' + (has ? settings.ollamaModel + ' is installed.' : 'Install the model with: ollama pull ' + settings.ollamaModel) : 'Ollama is running but has no models yet. Run: ollama pull ' + settings.ollamaModel;
+    ollamaStatus(has ? 'ok' : '', msg);
+  } catch (e) {
+    ollamaStatus('bad', 'Couldn\'t reach Ollama at ' + settings.ollamaUrl + '. Is it running, with OLLAMA_ORIGINS set?');
+  }
+}
+function openPresent() { const ws = cur().ws; if (!ws.slides.length) return; $('#present').classList.add('open'); renderPresent(); }
+function renderPresent() { const ws = cur().ws; $('#presentStage').innerHTML = slideHTML(ws.slides[ws.slideIdx], ws.slideIdx, ws.slides.length); }
+function moveSlide(d) {
+  const chat = cur(), ws = chat.ws; if (!ws.slides.length) return;
+  ws.slideIdx = Math.min(ws.slides.length - 1, Math.max(0, ws.slideIdx + d));
+  if ($('#present').classList.contains('open')) renderPresent();
+  if (ws.tab === 'slides') renderWorkspace();
+}
+function autosize() {
+  const ta = $('#input');
+  if (!ta.value || !ta.offsetWidth) { ta.style.height = ''; return; }
+  ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 180) + 'px';
+}
+
+function onClick(e) {
+  if (!e.target.closest('#picker') && $('#menu').classList.contains('open')) openModelMenu(false);
+  const t = e.target.closest('[data-act]');
+  if (window.innerWidth < 760 && !$('#app').classList.contains('nosb')) {
+    const a = t ? t.dataset.act : '';
+    if ((!e.target.closest('.sidebar') && a !== 'sb-toggle') || a === 'chat' || a === 'new-chat') $('#app').classList.add('nosb');
+  }
+  if (!t) { if (e.target.id === 'settingsModal') closeSettings(); return; }
+  const act = t.dataset.act, chat = cur(), ws = chat.ws;
+  if (DK.enabled && act.startsWith('dk-')) { if (act === 'dk-open-folder') deskOpenFolder(); else DK.onAction(act, t, chat); return; }
+  switch (act) {
+    case 'send': if (chat.running) chat.running.cancel(); else send($('#input').value); break;
+    case 'sug': $('#input').value = t.dataset.text; send(t.dataset.text); break;
+    case 'new-chat': $('#content').classList.remove('wsfocus'); newChat(); break;
+    case 'chat': $('#content').classList.remove('wsfocus'); switchChat(t.dataset.id); break;
+    case 'del-chat': e.stopPropagation(); deleteChat(t.dataset.id); break;
+    case 'mode': setMode(t.dataset.mode); break;
+    case 'picker': openModelMenu(); break;
+    case 'pick-model': S.modelId = t.dataset.id; openModelMenu(false); renderTop(); renderMessages(); scheduleSave(); break;
+    case 'theme': applyTheme(S.theme === 'dark' ? 'light' : 'dark'); break;
+    case 'sign-out':
+      S.chats.forEach(c => { if (c.running) c.running.cancel(); });
+      saveState();
+      hooks.signOut();
+      break;
+    case 'sb-toggle': $('#app').classList.toggle('nosb'); break;
+    case 'ws-toggle': toggleWorkspace(); break;
+    case 'open-ws': $('#content').classList.add('wsfocus'); if (chat.mode === 'code' && findEntry(ws.files)) setTab(chat, 'preview'); break;
+    case 'open-tab': openPane(); setTab(chat, t.dataset.tab); scheduleSave(); break;
+    case 'open-file': if (ws.files[t.dataset.f] != null || ws.drafts[t.dataset.f] != null) { ws.active = t.dataset.f; openPane(); setTab(chat, 'editor'); } else toast('That file is not in the project'); break;
+    case 'run-approve': approveRun(chat, t.dataset.id); break;
+    case 'run-edit': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.run && m.run.status === 'planning' && !chat.running) { m.run.editing = true; renderMsg(chat, m); } break; }
+    case 'run-cancel-edit': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.run) { m.run.editing = false; renderMsg(chat, m); } break; }
+    case 'run-save-plan': savePlanEdit(chat, t.dataset.id); break;
+    case 'open-sample': {
+      // The empty chat the link was shown in is replaced by the sample, so it doesn't pile up in the list.
+      const empty = chat && !chat.messages.length && !chat.running ? chat.id : null;
+      addSample(t.dataset.mode, t.dataset.text).then(c => {
+        if (empty) { const i = S.chats.findIndex(x => x.id === empty); if (i >= 0) S.chats.splice(i, 1); }
+        S.cur = c.id; renderAll(); scheduleSave();
+      });
+      break;
+    }
+    case 'dl-zip': downloadProject(chat); break;
+    case 'pv-fix': { const errs = previewErrorTexts(ws); if (errs.length) send('Fix the ' + plural(errs.length, 'error') + ' in the preview', { request: previewPrompt(errs) }); break; }
+    case 'run-checks': ws.checks = { at: Date.now(), problems: runChecks(ws.files) }; renderWorkspace(); scheduleSave(); break;
+    case 'fix-checks': if (ws.checks && ws.checks.problems.length) send('Fix the ' + plural(ws.checks.problems.length, 'problem') + ' the checks found', { request: checksPrompt(ws.checks.problems) }); break;
+    case 'fix-pasted': { const v = (($('#pasteErr') || {}).value || '').trim(); if (!v) { toast('Paste an error first'); break; } send('Fix this error:\n' + v.slice(0, 1500), { request: pastedErrorPrompt(v) }); break; }
+    case 'copy-cmd': { const g = runGuide[+t.dataset.i]; if (g) copyText(g.code); break; }
+    case 'dl-pptx': if (ws.slides.length) exportFile(() => exportPptx(ws.slides, ws.slidesTitle || 'Slides'), safeName(ws.slidesTitle, 'slides') + '.pptx'); break;
+    case 'dl-xlsx': if (ws.sheet) exportFile(() => exportXlsx(sheetForExport(ws.sheet)), safeName(ws.sheet.title, 'spreadsheet') + '.xlsx'); break;
+    case 'open-settings': if (t.dataset.provider) keyForm.provider = t.dataset.provider; $('#menu').classList.remove('open'); openSettings(t.dataset.provider ? 'keys' : t.dataset.tab); break;
+    case 'keys-tab': keyForm.tab = t.dataset.tab; renderKeys(); break;
+    case 'pick-provider': keyForm.provider = t.dataset.id; renderKeys(); { const f = $('#keysBody [data-field]'); if (f) f.focus(); } break;
+    case 'use-model': if (t.dataset.id === 'local') saveLocalSettings(); S.modelId = t.dataset.id; fixModelChoice(); renderTop(); scheduleSave(); closeSettings(); toast(getModel().name + ' is selected'); break;
+    case 'close-settings': closeSettings(); break;
+    case 'save-key': saveKey(); break;
+    case 'del-key': deleteKey(t.dataset.id); break;
+    case 'use-key': { const p = providerInfo(t.dataset.id); if (p) { S.modelId = 'key:' + p.id + ':' + byokModelFor(p); fixModelChoice(); renderTop(); scheduleSave(); closeSettings(); toast(getModel().name + ' is selected'); } break; }
+    case 'save-local': saveLocalSettings(); toast('Saved'); break;
+    case 'test-ollama': testOllama(); break;
+    case 'resume': resume(t.dataset.id); break;
+    case 'switch-model': openModelMenu(true); break;
+    case 'show-key': { const inp = $('#' + t.dataset.for); const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; t.textContent = show ? 'Hide' : 'Show'; break; }
+    case 'toggle-steps': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) { m.collapsed = !m.collapsed; renderMsg(chat, m); scheduleSave(); } break; }
+    case 'copy-msg': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) copyText(m.text); break; }
+    case 'open-editor':
+      if (window.innerWidth <= 1000) $('#content').classList.add('wsfocus'); else $('#content').classList.remove('nows');
+      setTab(chat, 'editor'); break;
+    case 'tab': setTab(chat, t.dataset.tab); scheduleSave(); break;
+    case 'file': ws.active = t.dataset.f; renderWorkspace(); break;
+    case 'run': runPreview(chat); break;
+    case 'copy-file': copyText(fileText(ws, ws.active)); break;
+    case 'pv-refresh': ws.previewKey++; renderWorkspace(); break;
+    case 'pv-device': ws.device = t.dataset.d; $('#frameWrap').classList.toggle('mobile', ws.device === 'mobile'); $$('[data-act="pv-device"]').forEach(b => b.classList.toggle('on', b.dataset.d === ws.device)); scheduleSave(); break;
+    case 'pv-open': openPreviewTab(chat); break;
+    case 'slide': ws.slideIdx = +t.dataset.i; renderWorkspace(); break;
+    case 'slide-prev': moveSlide(-1); break;
+    case 'slide-next': moveSlide(1); break;
+    case 'present': openPresent(); break;
+    case 'present-next': moveSlide(1); break;
+    case 'present-close': $('#present').classList.remove('open'); break;
+    case 'dl-slides': download('slides.html', slidesDocument(ws.slides, ws.slidesTitle || 'Slides'), 'text/html;charset=utf-8'); break;
+    case 'copy-doc': copyText(ws.doc); break;
+    case 'dl-md': download('document.md', ws.doc, 'text/markdown;charset=utf-8'); break;
+    case 'dl-doc': if (ws.doc) exportFile(() => exportDocx(ws.doc, docTitle(ws.doc)), safeName(docTitle(ws.doc), 'document') + '.docx'); break;
+    case 'dl-csv': if (ws.sheet) download('spreadsheet.csv', sheetCSV(ws.sheet), 'text/csv;charset=utf-8'); break;
+    case 'add-row': if (ws.sheet) { ws.sheet.rows.push(ws.sheet.cols.map(c => c.type === 'num' ? 0 : '')); renderWorkspace(); scheduleSave(); } break;
+  }
+}
+
+function onKey(e) {
+  const presentOpen = $('#present').classList.contains('open');
+  if (e.key === 'Escape') {
+    if (presentOpen) $('#present').classList.remove('open');
+    else if ($('#settingsModal').classList.contains('open')) closeSettings();
+    if ($('#menu').classList.contains('open')) { openModelMenu(false); $('#pickerBtn').focus(); }
+    return;
+  }
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
+  if ((presentOpen || (!typing && cur().ws.tab === 'slides')) && (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || (presentOpen && e.key === ' '))) {
+    e.preventDefault(); moveSlide(e.key === 'ArrowLeft' ? -1 : 1);
+  }
+  if (e.key === 'Enter' && e.target && e.target.classList && e.target.classList.contains('sug')) send(e.target.dataset.text);
+  if (e.key === 'Enter' && e.target && e.target.dataset && e.target.dataset.act === 'open-sample') e.target.click();
+}
+
+// ---------------------------------------------------------------- desktop app
+// Forge for Windows: project folders, Git checkpoints and Undo, running commands, local AI
+// and updates live in desktop-ui.js. In a browser it returns { enabled: false }.
+function deskUI() {
+  return createDesktopUI({
+    esc: esc, ic: ic, toast: t => toast(t), user: hooks.user, cur: cur, chats: () => S.chats,
+    rerunTab: chat => { if (isCur(chat) && chat.ws.tab === 'run') renderWorkspace(); },
+    filesChanged: chat => { chat.ws.drafts = {}; if (isCur(chat)) renderWorkspace(); scheduleSave(); checkpointLater(chat, null); },
+    fixError: text => {
+      if (cur().running) { toast('Wait until the agent has finished'); return; }
+      send('Fix this error:\n' + text.slice(0, 1500), { request: pastedErrorPrompt(text) });
+    },
+    msgChanged: (chat, m) => { const mm = m || (chat.running && chat.running.msg); if (mm) renderMsg(chat, mm); if (m) scheduleSave(); },
+    showRun: chat => { if (isCur(chat) && chat.ws.tab !== 'run') setTab(chat, 'run'); },
+    draftForgeMd: chat => deskDraftForgeMd(chat),
+    modelsChanged: () => { fixModelChoice(); renderTop(); if ($('#settingsModal').classList.contains('open')) renderKeys(); },
+    useModel: id => { S.modelId = id; fixModelChoice(); renderTop(); scheduleSave(); closeSettings(); toast(getModel().name + ' is selected'); }
+  });
+}
+// FORGE.md for an opened folder (plan 9.5): the AI drafts it, the user saves it (desktop-ui.js).
+function deskDraftForgeMd(chat) {
+  if (chat.running || !isCur(chat)) return;
+  const model = getModel();
+  const am = { id: uid(), role: 'ai', kind: 'forgemd', model: model.id, modelLabel: modelLabel(model), live: true, steps: [], text: '', time: '' };
+  chat.messages.push(am);
+  launch(chat, am, new Ctx(chat, am, model, false), runForgeMd);
+}
+async function runForgeMd(ctx) {
+  const chat = ctx.chat, m = ctx.msg;
+  m.kind = 'forgemd'; m.text = ''; m.forge = null;
+  const s1 = addStep(ctx, { label: 'Reading the project', detail: 'manifests, scripts, folders, .env.example and the code map' });
+  const prompt = await DK.agent.forgeMdPrompt(chat);
+  ctx.check();
+  endStep(ctx, s1);
+  const s2 = addStep(ctx, { label: 'Drafting FORGE.md', detail: 'Waiting for ' + sourceName(ctx.model) });
+  m.streaming = true;
+  const res = await streamModel(ctx, {
+    system: DK.agent.forgeSystem, prompt: prompt,
+    onOpen: () => { s2.detail = 'Thinking · ' + (ctx.modelLabel || ctx.model.name); renderMsg(chat, m); },
+    onInfo: (label, detail) => { s2.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, m); },
+    onDelta: t => { m.text = t; renderMsg(chat, m); }
+  });
+  m.streaming = false; m.text = res.text;
+  const draft = DK.agent.forgeDraftFrom(res.text);
+  if (!draft || !draft.trim()) throw new Error('The answer had no complete FORGE.md in it. Try again, or switch model.');
+  m.forge = { draft: draft, status: 'draft' };
+  s2.detail = plural(lineCount(draft), 'line') + ' · waiting for you to save it';
+  endStep(ctx, s2);
+}
+// "Open folder": an existing project on this computer becomes a Code chat linked to its folder.
+async function deskOpenFolder() {
+  let res;
+  try { res = await DK.importFolder(); } catch (e) { toast('Couldn\'t open the folder: ' + e.message); return; }
+  if (!res) return;
+  const was = cur(), empty = was && !was.messages.length && !was.running && !was.ws.order.length ? was.id : null;
+  const c = createChat('code'), paths = Object.keys(res.files).sort();
+  c.title = res.title;
+  c.ws.files = res.files; c.ws.order = paths;
+  c.ws.active = ['README.md', 'index.html', 'src/App.jsx', 'src/App.tsx', 'src/main.js', 'main.py', 'app.py'].find(p => res.files[p] != null) || paths[0] || null;
+  c.ws.tab = 'editor';
+  DK.link(c, res.projectId);
+  if (empty) { const i = S.chats.findIndex(x => x.id === empty); if (i >= 0) S.chats.splice(i, 1); }
+  S.cur = c.id; renderAll(); openPane(); scheduleSave();
+  toast('Opened ' + res.title + ' · ' + plural(paths.length, 'file') + (res.warning ? '. ' + res.warning : ''));
+  if (res.files['FORGE.md'] == null && paths.length) deskDraftForgeMd(c);
+}
+
+// ---------------------------------------------------------------- start-up
+// Sample chats: played back without AI, labelled Sample.
+const SAMPLE_MODEL = { id: 'sample', mode: 'sample', name: 'Sample', speed: 1 };
+async function addSample(mode, text, secs) {
+  const c = createChat(mode);
+  c.title = 'Sample · ' + text;
+  c.messages.push({ id: uid(), role: 'user', text: text });
+  const am = { id: uid(), role: 'ai', model: 'sample', modelLabel: 'Sample', live: false, steps: [], text: '', time: secs || '' };
+  c.messages.push(am);
+  await runSim(new Ctx(c, am, SAMPLE_MODEL, true), text);
+  return c;
+}
+async function seed() {
+  await addSample('agent', 'Make a pitch deck on the EV market in India', '26s');
+  await addSample('code', 'Build a to-do app with filters', '19s');
+  const start = createChat('code');
+  S.cur = start.id;
+}
+function loadState() {
+  const saved = hooks.initial;
+  if (!saved || !Array.isArray(saved.chats) || !saved.chats.length) return false;
+  S.chats = saved.chats.map(c => {
+    c.ws = Object.assign(newWS(c.mode), c.ws || {}, { drafts: {}, pvErrors: [] });
+    if (!Array.isArray(c.ws.changed)) c.ws.changed = [];
+    c.messages.forEach(m => {
+      if (m.role !== 'ai') return;
+      m.streaming = false;
+      // A run still "running" when the app opens was cut off (section 8.4): show it as paused.
+      if (m.run && m.run.status === 'running') {
+        const at = Math.min(m.run.current, m.run.steps.length - 1) + 1;
+        m.run.status = 'paused';
+        m.run.paused = { code: 'interrupted', message: m.run.current >= m.run.steps.length ? 'The page was closed during the final checks.' : 'The page was closed while step ' + at + ' was running.' };
+        m.run.steps.forEach(x => { if (x.status === 'running') x.status = 'todo'; });
+        interruptedRuns.push(m.run);
+      }
+      (m.steps || []).forEach(s => { if (s.status === 'running') { s.status = 'stopped'; m.note = m.note || 'This run was interrupted when the page closed.'; } });
+    });
+    return c;
+  });
+  S.modelId = saved.modelId === 'forge-test' ? 'forge:mock' : (saved.modelId || 'forge:auto');
+  fixModelChoice();
+  S.cur = S.chats.some(c => c.id === saved.cur) ? saved.cur : S.chats[0].id;
+  return true;
+}
+async function init() {
+  const st = document.createElement('style'); st.textContent = SLIDE_CSS; document.head.appendChild(st);
+  $$('[data-i]').forEach(el => { el.outerHTML = ic(el.dataset.i); });
+  let theme = readJSON('forge.theme', null);
+  applyTheme(theme === 'light' ? 'light' : 'dark');
+  DK = deskUI();   // before loadState(): the model menu needs the desktop's own server
+  if (!loadState()) { await seed(); S.modelId = 'forge:auto'; fixModelChoice(); saveState(); }
+  $('#sideUser').textContent = hooks.user.email;
+  $('#sideUser').title = hooks.user.email;
+  // The admin console is a web page on the Forge server; the desktop app links only to its own settings.
+  if (hooks.user.role === 'admin' && !DK.enabled && $('#sideAdmin')) $('#sideAdmin').hidden = false;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && catalog.loaded && Date.now() - (catalog.loadedAt || 0) > 60000) loadCatalog();
+  });
+  if (DK.enabled) DK.init();
+  let narrow = window.innerWidth < 760;
+  if (narrow) $('#app').classList.add('nosb');
+  window.addEventListener('resize', () => {
+    const n = window.innerWidth < 760;
+    if (n !== narrow) { narrow = n; $('#app').classList.toggle('nosb', n); }
+  });
+
+  document.addEventListener('click', onClick);
+  document.addEventListener('keydown', onKey);
+  const input = $('#input');
+  input.addEventListener('input', () => { autosize(); showCompErr(''); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!cur().running) send(input.value); }
+  });
+  $('#wsBody').addEventListener('input', e => {
+    const inp = e.target.closest('[data-cell]'); if (!inp) return;
+    const chat = cur(), sh = chat.ws.sheet; if (!sh) return;
+    const rc = inp.dataset.cell.split(',').map(Number), col = sh.cols[rc[1]], v = inp.value;
+    sh.rows[rc[0]][rc[1]] = col.type === 'num' ? (v.trim() === '' ? '' : numOr0(v)) : v;
+    updateSheet(chat); scheduleSave();
+  });
+  $('#wsBody').addEventListener('change', e => {
+    const sel = e.target.closest('[data-change="file"]');
+    if (sel) { cur().ws.active = sel.value; renderWorkspace(); }
+  });
+  $('#messages').addEventListener('change', e => {
+    const sel = e.target.closest('[data-change="run-template"]'); if (!sel) return;
+    const chat = cur(), m = chat.messages.find(x => x.id === sel.dataset.id);
+    if (m && m.run && m.run.status === 'planning') { m.run.template = sel.value; scheduleSave(); }
+  });
+  window.addEventListener('message', onPreviewMessage);
+  window.addEventListener('beforeunload', saveState);
+  interruptedRuns.forEach(r => serverRun(r, () => hooks.api.patchRun(r.id, { status: 'paused', paused_reason: 'interrupted', current_step: Math.min(r.current, 30) })));
+  if (interruptedRuns.length) scheduleSave();
+  renderAll();
+  input.focus();
+  loadCatalog();
+  window.addEventListener('online', () => { loadCatalog(); });
+}
+init();
+return { toast: t => toast(t), state: S };
+}

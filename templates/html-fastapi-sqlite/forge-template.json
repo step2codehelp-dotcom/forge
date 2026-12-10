@@ -1,0 +1,10 @@
+{
+  "id": "html-fastapi-sqlite",
+  "name": "HTML + FastAPI + SQLite",
+  "description": "Plain HTML, CSS and JavaScript served by a Python FastAPI backend with SQLite. No Node.js needed.",
+  "needs": "Python 3.11 or newer",
+  "start": [
+    "pip install -r requirements.txt",
+    "python run.py"
+  ]
+}

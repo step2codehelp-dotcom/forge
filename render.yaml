@@ -1,0 +1,123 @@
+# Render Blueprint for Forge (free plan). In Render: New > Blueprint > pick this repo.
+# It creates two separate services: forge-api (the Python API) and forge-web (the website: home page,
+# /app/ and /admin/). The database is on Neon. Steps: docs/DEPLOY.md.
+# Both services share the workspace's free outbound bandwidth (5 GB a month in Dec 2026).
+services:
+  - type: web
+    name: forge-api
+    runtime: python
+    plan: free
+    # Must be the same region as the Neon database: every API request makes several database round trips.
+    # Neon AWS us-east-2 = Render "ohio"; Neon AWS ap-southeast-1 = Render "singapore" (faster for India).
+    region: ohio
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    # The free plan has no pre-deploy step, so migrations run at start (they do nothing when up to date).
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: MALLOC_ARENA_MAX      # fewer glibc memory pools: keeps memory flat on the 512 MB plan
+        value: "2"                 # (LiteLLM alone takes about 250 MB, the whole API about 390 MB under load)
+      - key: DATABASE_URL          # Neon *pooled* connection string (host contains "-pooler")
+        sync: false
+      - key: MIGRATION_DATABASE_URL  # optional: Neon direct connection string, used only for migrations
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS          # forge-web's address and the Windows app, comma-separated, e.g.
+                                   # https://forge-web-xxxx.onrender.com,http://tauri.localhost
+        sync: false                # (forge-web's address exists only after the first deploy: leave it empty, then set it)
+      # ---- Admin console (/admin/): the one admin account is made from these at start-up. No sign-up needed.
+      - key: ADMIN_EMAIL           # your admin sign-in address
+        sync: false
+      - key: ADMIN_PASSWORD        # at least 12 characters. Forgot it? Set a new one plus ADMIN_PASSWORD_RESET=1,
+        sync: false                # deploy once, then delete ADMIN_PASSWORD_RESET.
+      - key: SIGNUP_MODE           # open = anyone can create an account; invite = only the admin adds people
+        value: open                # (the admin console can switch this later)
+      - key: MOCK_AI               # 1 = also offer the "Forge test model" (test answers, no quota).
+        value: "1"                 # Starting value only: switch it in the admin console, Limits and access.
+      # ---- AI gateway (Phase 2)
+      - key: ENCRYPTION_KEY        # encrypts users' saved provider keys. Never change or delete it:
+        generateValue: true        # saved keys can't be read without it.
+      - key: PLATFORM_MODELS       # Optional. Easier: add keys and models in the admin console, which then wins.
+        sync: false                # Env form, in fallback order: openrouter/qwen/qwen3-coder:free,groq/openai/gpt-oss-120b
+      - key: OPENROUTER_API_KEY    # Forge's own free-tier keys for PLATFORM_MODELS (leave empty if unused)
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DAILY_QUOTA           # Forge Cloud prompts per person per day (starting value: the admin
+        value: "20"                # console sets limits for everyone and for each person)
+      - key: PLATFORM_RPM          # Forge Cloud requests per minute, everyone together
+        value: "15"
+      - key: SENTRY_DSN            # Sentry project for error reports (empty = none are sent)
+        sync: false
+      - key: SEARXNG_URL           # web search for the Sources tab: set one of these four, or none
+        sync: false                # (then the Sources tab is hidden)
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: EXA_API_KEY
+        sync: false
+      - key: SERPER_API_KEY
+        sync: false
+
+  # ---- The website: a free static site served from Render's CDN. It never sleeps, so the home page
+  # opens at once even while forge-api is asleep.
+  - type: web
+    name: forge-web
+    runtime: static
+    rootDir: frontend
+    buildFilter:                   # rebuild only when the site changes; the build also packs templates/
+      paths:
+        - frontend/**
+        - templates/**
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL          # forge-api's address, e.g. https://forge-api-xxxx.onrender.com (no slash at
+        sync: false                # the end). Known only after the first deploy: set it, then redeploy this site.
+      - key: NODE_VERSION
+        value: "22"
+      - key: SKIP_INSTALL_DEPS     # the build command installs exactly what package-lock.json lists
+        value: "true"
+      # Add later in the dashboard: VITE_DESKTOP_DOWNLOAD_URL and VITE_DESKTOP_VERSION (the Windows installer),
+      # VITE_SENTRY_DSN (error reports). They are read when the site is built, so redeploy after changing them.
+    headers:                       # the same rules as frontend/public/_headers (used only by Cloudflare Pages)
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Permissions-Policy
+        value: camera=(), microphone=(), geolocation=(), payment=()
+      - path: /*
+        name: Cross-Origin-Opener-Policy
+        value: same-origin-allow-popups
+      - path: /assets/*            # file names change with every build, so they can be cached for a year
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+    routes:                        # /app and /admin without the final slash open the same pages
+      - type: rewrite
+        source: /app
+        destination: /app/index.html
+      - type: rewrite
+        source: /admin
+        destination: /admin/index.html
+      - type: redirect             # the Molten preview moved to / when it became the home page
+        source: /premium
+        destination: /
+      - type: redirect             # /premium/ too, for links shared while it was a preview
+        source: /premium/
+        destination: /
+      - type: redirect             # the earlier orange home page
+        source: /classic
+        destination: /classic/

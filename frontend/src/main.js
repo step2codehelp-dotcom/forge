@@ -1,0 +1,101 @@
+// Start-up: restore or ask for sign-in, load chats, then start the app.
+import { api as serverApi, setTokenStore } from './api.js';
+import { noAccount } from './no-account.js';
+import { desktopTokenStore } from './desktop-session.js';
+import { withOfflineCopy } from './desktop-offline.js';
+import { showAuth } from './auth.js';
+import { createSync } from './sync.js';
+import { startApp } from './app.js';
+import { initMonitoring } from './monitoring.js';
+
+initMonitoring();   // only does something when VITE_SENTRY_DSN is set
+
+// The desktop app can run without an account: then `api` is the local database (no-account.js),
+// with the same methods as the server API. "Sign in" in the sidebar leaves that mode.
+const api = noAccount.chosen() ? noAccount.api : serverApi;
+const authOptions = noAccount.available ? { noAccount: () => { noAccount.choose(); location.reload(); } } : null;
+// The desktop app keeps the sign-in in Windows Credential Manager instead of localStorage.
+let tokenStore = null;
+const tokenReady = api === serverApi ? desktopTokenStore().then(ts => { if (ts) { tokenStore = ts; setTokenStore(ts); } }, () => {}) : Promise.resolve();
+
+(function earlyTheme() {
+  let t = null;
+  try { t = JSON.parse(localStorage.getItem('forge.theme')); } catch (e) { t = null; }
+  document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark');
+})();
+
+const boot = document.getElementById('boot');
+const bootText = document.getElementById('bootText');
+function showBoot(text) { bootText.textContent = text; boot.hidden = false; }
+function hideBoot() { boot.hidden = true; }
+
+async function withWakeNote(promise, text) {
+  const slow = setTimeout(() => { bootText.textContent = 'Waking up the server. On the free plan this can take up to a minute.'; }, 4000);
+  try { return await promise; } finally { clearTimeout(slow); bootText.textContent = text; }
+}
+
+async function signOut(sync) {
+  const saved = await sync.flush();
+  if (!saved && !confirm('Some changes are not saved to the server yet. If you sign out now, they stay only on this device until you sign in here again. Sign out anyway?')) return;
+  if (saved) sync.clearLocal();
+  await api.logout();
+  if (tokenStore) await tokenStore.flush();
+  location.reload();
+}
+
+async function start(notice) {
+  showBoot('Loading Forge…');
+  let session = null;
+  try {
+    await tokenReady;
+    session = await withWakeNote(api.resume(), 'Loading Forge…');
+  } catch (e) {
+    notice = notice || e.message;
+  }
+  if (!session) {
+    hideBoot();
+    const user = await showAuth(api, notice, authOptions);
+    session = { user: user, offline: false };
+    showBoot('Loading your chats…');
+  }
+
+  // Desktop app, signed in: chats are also kept in the local database for offline use.
+  const data = api === serverApi ? withOfflineCopy(api, session.user) : api;
+  const sync = createSync(data, session.user);
+  let health = null, initial = null;
+  if (!session.offline) {
+    try { health = await withWakeNote(api.health(), 'Loading your chats…'); } catch (e) { health = null; }
+  }
+  try {
+    initial = await sync.load(!session.offline && !!health);
+  } catch (e) {
+    if (e.status === 401) { await api.logout(); return start('Your session ended. Please sign in again.'); }
+    throw e;
+  }
+  hideBoot();
+  document.getElementById('app').removeAttribute('inert');
+
+  const ui = startApp({
+    user: session.user,
+    api: data,
+    initial: initial,
+    mockAI: !!(health && health.mock_ai),
+    saveLocal: sync.saveLocal,
+    onChange: sync.schedule,
+    ensureChat: chat => sync.ensureChat(chat),
+    checkpoint: (chat, runId) => sync.checkpoint(chat, runId),
+    signOut: () => signOut(sync),
+    changePassword: api.changePassword && !session.user.local ? (current, next) => api.changePassword(current, next) : null
+  });
+  sync.attach(ui);
+  if (session.offline || !health) ui.toast('Offline: changes are saved on this device and sent when the server is back.');
+  api.onSignedOut(() => {
+    ui.toast('Your session ended. Please sign in again.');
+    setTimeout(() => location.reload(), 1500);
+  });
+}
+
+start().catch(e => {
+  console.error(e);
+  showBoot('Forge could not start: ' + (e && e.message ? e.message : e) + ' Reload the page to try again.');
+});

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main Forge window. Forge's own commands are allowed by default; plugins (dialog, opener, updater, process) are used from Rust only, so no plugin permissions are granted to the page.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

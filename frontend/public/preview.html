@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Forge preview</title>
+<style>
+  html,body{margin:0;height:100%;background:#0F0E0C;color:#B1A99D;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+  .bar{height:38px;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid #26231F;font-size:12.5px}
+  .bar b{color:#F3EEE6;font-weight:600}
+  .bar .dot{width:8px;height:8px;border-radius:50%;background:#FF6B3D}
+  .bar span{margin-left:auto;color:#7B746A}
+  iframe{display:block;width:100%;height:calc(100% - 39px);border:0;background:#fff}
+  .wait{display:grid;place-items:center;height:calc(100% - 39px)}
+</style>
+</head>
+<body>
+<div class="bar"><i class="dot"></i><b>Forge preview</b><span id="note">Sandboxed · runs only in this tab</span></div>
+<div class="wait" id="wait">Waiting for the app…</div>
+<script>
+  // Shows a project sent by the Forge tab that opened this one. The project runs in a sandboxed
+  // iframe without allow-same-origin, so it can't read Forge's storage or session.
+  (function () {
+    var opener = window.opener, done = false;
+    function show(html, title) {
+      if (done) return;
+      done = true;
+      var f = document.createElement('iframe');
+      f.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-popups');
+      f.setAttribute('title', 'App preview');
+      f.srcdoc = html;
+      document.getElementById('wait').replaceWith(f);
+      if (title) document.title = title + ' · Forge preview';
+    }
+    window.addEventListener('message', function (e) {
+      if (e.origin !== location.origin || e.source !== opener || !e.data || typeof e.data.forgePreviewHtml !== 'string') return;
+      show(e.data.forgePreviewHtml, e.data.title);
+      // Cut the link back to the Forge tab, so the app in the frame can't reach it through top.opener.
+      try { window.opener = null; } catch (err) { /* ignore */ }
+    });
+    if (opener) opener.postMessage({ forgeWrapperReady: true }, location.origin);
+    else document.getElementById('wait').textContent = 'Open this page from the Preview tab in Forge.';
+    setTimeout(function () { if (!done) document.getElementById('wait').textContent = 'The preview did not arrive. Close this tab and press Open in a new tab again.'; }, 8000);
+  })();
+</script>
+</body>
+</html>

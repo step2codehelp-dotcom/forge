@@ -1,0 +1,14 @@
+fastapi==0.166.0
+uvicorn[standard]==0.56.0
+SQLAlchemy==2.1.10
+alembic==1.20.1
+psycopg[binary]==3.3.10
+pydantic-settings==2.16.4
+argon2-cffi==25.1.0
+PyJWT==2.15.1
+email-validator==2.4.0
+# AI gateway. Pinned on purpose: litellm 1.82.7 and 1.82.8 were compromised releases; review before upgrading.
+litellm==1.113.0
+cryptography==51.0.1
+httpx==0.29.0  # web search (also used by LiteLLM)
+sentry-sdk[fastapi]==3.0.2   # error reports, only used when SENTRY_DSN is set

@@ -1,0 +1,78 @@
+/* Forge for Windows only (desktop-ui.js). Uses the app's colour variables from styles.css. */
+.newchat.dk-open{margin-top:-8px;font-weight:500;color:var(--text-2)}
+.newchat.dk-open svg.i{width:15px;height:15px}
+
+.rp-card.dk .dk-path{word-break:break-all}
+.dk-cmds{margin-top:12px;display:grid;gap:6px}
+.dk-cmd{display:flex;align-items:center;gap:8px;background:var(--code-bg);border:1px solid var(--line);border-radius:8px;padding:6px 6px 6px 12px}
+.dk-cmd code,.dk-rh code{font:12.5px/1.5 var(--mono);color:var(--text);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk-cwd{font:11.5px var(--mono);color:var(--text-3);background:var(--hover);border-radius:999px;padding:1px 8px;white-space:nowrap}
+.dk-custom{display:flex;gap:8px;margin-top:10px}
+.dk-input{flex:1;min-width:0;font:12.5px var(--mono);color:var(--text);background:var(--code-bg);border:1px solid var(--line-2);border-radius:8px;padding:7px 10px}
+.dk-input:focus{outline:none;border-color:var(--accent)}
+
+.dk-approve{margin-top:12px;border:1px solid var(--accent);background:var(--accent-bg);border-radius:10px;padding:12px 14px}
+.dk-approve.refuse{border-color:var(--err);background:var(--err-bg)}
+.dk-ah{display:flex;align-items:center;gap:8px;font-weight:600;font-size:13.5px;color:var(--text);margin-bottom:8px}
+.dk-ah svg.i{width:16px;height:16px;color:var(--accent)}
+.dk-approve.refuse .dk-ah svg.i{color:var(--err)}
+.dk-approve .rp-cmd{background:var(--panel)}
+.rp-card p.dk-reason{color:var(--text);font-size:13px;margin:6px 0 0}
+.dk-ah code{font:12.5px var(--mono);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:1px 6px}
+.dk-approve.in-chat{margin:4px 0 12px}
+.dk-approve.in-chat p{margin:8px 0 0;font-size:13px;line-height:1.5;color:var(--text-2)}
+.dk-approve.in-chat p.rp-muted{display:flex;align-items:center;gap:6px;color:var(--text-3);font-size:12.5px}
+.dk-approve.in-chat p.dk-reason{color:var(--text)}
+.dk-cmd.dk-rules{margin-top:12px;font-size:13px;color:var(--text-2);line-height:1.45}
+.dk-cmd.dk-rules span{flex:1;min-width:0}
+
+/* Models and keys > Local: your own AI server, key in Windows Credential Manager */
+.dk-srv{margin-top:22px;padding-top:18px;border-top:1px solid var(--line);display:grid;gap:12px}
+.dk-srv h4{margin:0}
+.dk-srv>p{margin:4px 0 0}
+.dk-srv .field p.dk-keynote{display:flex;align-items:flex-start;gap:6px;margin:6px 0 0;font-size:12px;line-height:1.45;color:var(--text-3)}
+.dk-keynote svg.i{width:13px;height:13px;flex:none;margin-top:2px}
+/* My keys: keep the key on this PC or on the Forge server (desktop-keys.js) */
+.kd-form p.dk-keynote{display:flex;align-items:flex-start;gap:6px;margin:2px 0 0;font-size:12.5px;line-height:1.45;color:var(--text-2)}
+.dk-where{display:grid;gap:8px}
+.dk-where-h{font-size:12.5px;font-weight:600;color:var(--text-2)}
+.dk-opt{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel);cursor:pointer}
+.dk-opt:hover{background:var(--hover)}
+.dk-opt.on{border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:var(--accent-bg)}
+.dk-opt input{accent-color:var(--accent);margin:3px 0 0;flex:none}
+.dk-opt b{display:block;font-size:13.5px;font-weight:600;color:var(--text)}
+.dk-opt b code{margin-left:6px;font-family:var(--mono);font-size:11.5px;font-weight:500;color:var(--text-3)}
+.dk-opt small{display:block;margin-top:2px;font-size:12.5px;line-height:1.45;color:var(--text-3)}
+#dkKeyStatus:empty{display:none}
+
+/* FORGE.md draft in the chat (desktop-agent.js) */
+.dk-forge{margin:2px 0 12px}
+.dk-forge>p{margin:0 0 10px;font-size:14px;line-height:1.55;color:var(--text-2)}
+.dk-forge p.rp-muted{font-size:12.5px;color:var(--text-3);margin-top:8px}
+.dk-draft{margin:0;max-height:340px;min-height:44px;overflow:auto;background:var(--code-bg);border:1px solid var(--line);border-radius:10px;padding:12px 14px;font:12.5px/1.6 var(--mono);color:var(--text);white-space:pre-wrap;word-break:break-word}
+.dk-draft:empty::before{content:'Reading the project…';color:var(--text-3)}
+.dk-checks{margin:8px 0 10px;font-size:13.5px;color:var(--text-2);display:flex;align-items:center;gap:8px}
+.dk-checks svg.i{width:15px;height:15px;color:var(--ok);flex:none}
+
+.dk-run{margin-top:12px;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.dk-rh{display:flex;align-items:center;gap:8px;padding:7px 8px 7px 12px;background:var(--panel-2);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.dk-dot{width:8px;height:8px;border-radius:50%;background:var(--text-3);flex:none}
+.dk-dot.on{background:var(--accent);box-shadow:0 0 0 3px var(--accent-bg);animation:dk-pulse 1.4s ease-in-out infinite}
+.dk-dot.ok{background:var(--ok)}
+.dk-dot.bad{background:var(--err)}
+.dk-state{font-size:12px;color:var(--text-3);white-space:nowrap}
+.dk-run .dk-reason{padding:0 12px}
+.dk-out{margin:0;max-height:300px;min-height:44px;overflow:auto;background:var(--code-bg);padding:10px 12px;font:12px/1.55 var(--mono);color:var(--text-2);white-space:pre-wrap;word-break:break-word}
+.dk-out:empty::before{content:'Waiting for output…';color:var(--text-3)}
+@keyframes dk-pulse{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.dk-dot.on{animation:none}}
+
+.dk-update{position:fixed;right:18px;bottom:18px;z-index:150;display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line-2);border-radius:12px;padding:10px 12px;box-shadow:var(--shadow);font-size:13px;color:var(--text)}
+.dk-update svg.i{width:16px;height:16px;color:var(--accent)}
+
+/* Sign-in screen in the desktop app: "Use Forge without an account" (no-account.js).
+   The sign-in screen is always dark, so this uses its own colours (--a-*, styles.css), not the app theme's. */
+.auth-local{margin-top:20px;padding-top:18px;border-top:1px solid var(--a-hair);text-align:center}
+.auth-local button{width:100%;height:48px;padding:0 16px;border-radius:999px;border:1px solid rgba(246,240,229,.12);background:rgba(246,240,229,.04);color:var(--a-text);font:inherit;font-weight:550;cursor:pointer;transition:background .2s,border-color .2s}
+.auth-local button:hover{background:rgba(230,192,122,.07);border-color:var(--a-line)}
+.auth-local p{margin:10px 0 0;font-size:12.5px;color:var(--a-text-3);line-height:1.5}

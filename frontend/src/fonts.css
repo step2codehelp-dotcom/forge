@@ -1,0 +1,7 @@
+/* Fonts are bundled from npm packages, so pages never call a font CDN.
+   Geist for text, Geist Mono for code, Fraunces for headings in the Molten style.
+   A face is only downloaded when a page uses it, so pages without Fraunces don't pay for it. */
+@import '@fontsource-variable/geist/wght.css';
+@import '@fontsource-variable/geist-mono/wght.css';
+@import '@fontsource-variable/fraunces/opsz.css';
+@import '@fontsource-variable/fraunces/opsz-italic.css';

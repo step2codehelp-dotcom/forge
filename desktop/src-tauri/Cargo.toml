@@ -1,0 +1,58 @@
+[package]
+name = "forge-desktop"
+version = "0.4.0"
+description = "Forge for Windows"
+authors = ["Forge"]
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+# The _lib suffix avoids a name clash between the lib and the bin on Windows.
+name = "forge_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "forge-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+chrono = { version = "0.4.45", features = ["serde"] }
+dirs = "7.0.0"
+futures-util = "0.3.34"
+git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
+hex = "0.4.3"
+ignore = "0.4.30"
+keyring = { version = "3.6.3", features = ["windows-native"] }
+regex = "1.13.2"
+# Windows-native TLS (schannel): no CMake or NASM needed, unlike the default aws-lc backend.
+reqwest = { version = "0.13.3", default-features = false, features = ["json", "stream", "native-tls", "charset", "http2"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.10.9"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
+thiserror = "2.0.21"
+tokio = { version = "1.53.3", features = ["rt", "macros", "process", "io-util", "sync", "time"] }
+trash = "5.2.3"
+tree-sitter = "0.26.13"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-python = "0.25.0"
+tree-sitter-typescript = "0.23.2"
+uuid = { version = "1.20.0", features = ["v4"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

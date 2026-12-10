@@ -1,0 +1,47 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { runChecks } from '../src/engine/checks.js';
+import { handoff, pickFiles } from '../src/engine/prompts.js';
+import templates from '../src/engine/templates.gen.js';
+
+test('every template passes the checks', () => {
+  for (const [id, t] of Object.entries(templates)) assert.deepEqual(runChecks(t.files), [], id);
+});
+
+test('broken projects are caught', () => {
+  const a = Object.assign({}, templates['react-express-sqlite'].files);
+  a['client/src/App.jsx'] = "import axios from 'axios';\nimport Card from './components/Card';\nconst k = import.meta.env.VITE_MAP_KEY;\nfetch('http://localhost:4000/api/x');\n" + a['client/src/App.jsx'];
+  a['server/app.js'] = a['server/app.js'].replace("import express from 'express';", "import express from 'express';\nimport jwt from 'jsonwebtoken';\nconst s = process.env.JWT_SECRET;");
+  a['README.md'] += '\nRun `npm run lint` to check.\n';
+  const msgs = runChecks(a).map(p => p.check + ': ' + p.file + ' ' + p.message);
+  const want = [/packages: client\/src\/App\.jsx uses the package "axios"/, /imports: client\/src\/App\.jsx imports "\.\/components\/Card"/,
+    /env: client\/src\/App\.jsx reads the environment variable VITE_MAP_KEY/, /ports: client\/src\/App\.jsx calls the backend on port 4000/,
+    /packages: server\/app\.js uses the package "jsonwebtoken"/, /env: server\/app\.js reads the environment variable JWT_SECRET/, /readme: .*npm run lint/];
+  for (const w of want) assert.ok(msgs.some(m => w.test(m)), 'missing ' + w + '\n' + msgs.join('\n'));
+  assert.equal(msgs.length, want.length, msgs.join('\n'));
+
+  const b = Object.assign({}, templates['html-fastapi-sqlite'].files);
+  b['app/main.py'] = 'import requests\nfrom dotenv import load_dotenv\nfrom .missing import x\nimport os\nkey = os.getenv("API_KEY")\n' + b['app/main.py'];
+  const bm = runChecks(b).map(p => p.message);
+  assert.ok(bm.some(m => /requests is missing from requirements\.txt/.test(m)), bm.join('\n'));
+  assert.ok(bm.some(m => /python-dotenv is missing/.test(m)), bm.join('\n'));
+  assert.ok(bm.some(m => /imports "\.missing"/.test(m)), bm.join('\n'));
+  assert.ok(bm.some(m => /API_KEY/.test(m)), bm.join('\n'));
+
+  const s = { 'index.html': '<link rel="stylesheet" href="style.css"><script src="app.js"></script>', 'style.css': '' };
+  assert.deepEqual(runChecks(s).map(p => p.message), ['links to "app.js", but that file does not exist.']);
+});
+
+test('handoff includes plan, rules, files and error within budget', () => {
+  const files = Object.assign({}, templates['react-express-sqlite'].files, { 'big.txt': 'x'.repeat(60000) });
+  const picked = pickFiles(files, { step: 'Add a due date to items in server/app.js and App.jsx' });
+  assert.equal(picked[0], 'server/app.js');
+  assert.ok(picked.includes('client/src/App.jsx'));
+  assert.ok(!picked.includes('big.txt') && !picked.includes('package-lock.json'));
+  const h = handoff({ goal: 'To-do app', files, plan: [{ title: 'Schema', status: 'done' }, { title: 'API', status: 'todo' }], stepIndex: 1, stepTitle: 'API', error: 'TypeError: x' });
+  assert.match(h, /- \[x\] 1\. Schema/);
+  assert.match(h, /# FORGE\.md/);
+  assert.match(h, /Do step 2 of 2: API/);
+  assert.match(h, /# Last error\nTypeError: x/);
+  assert.ok(h.length < 70000, 'about 12k tokens of files plus the rest: ' + h.length);
+});

@@ -1,0 +1,225 @@
+"""Which providers and models Forge offers (plan section 7.3).
+
+Model lists are suggestions shown in the menu; users can type any model id their provider offers.
+Providers are listed only if they are chat APIs we recognise (section 7.4: no subscription logins,
+no uncensored models, nothing unknown).
+"""
+from dataclasses import dataclass, field
+
+from ..config import get_settings
+
+
+@dataclass(frozen=True)
+class Field:
+    name: str                 # passed to LiteLLM as a keyword argument
+    label: str
+    secret: bool = False
+    required: bool = True
+    placeholder: str = ""
+    url: bool = False         # checked so "My key" can't be pointed at private networks
+
+
+@dataclass(frozen=True)
+class Model:
+    id: str
+    name: str = ""
+    code: bool = False        # "Recommended for code"
+    context: int | None = None
+    max_output: int | None = None
+
+
+@dataclass(frozen=True)
+class Provider:
+    id: str                   # Forge's id, used in URLs and the api_keys table
+    name: str
+    litellm: str              # LiteLLM provider prefix
+    section: str              # featured | selfhosted | more
+    fields: tuple[Field, ...]
+    models: tuple[Model, ...] = ()
+    note: str = ""
+    model_placeholder: str = "model id"
+
+
+KEY = Field("api_key", "API key", secret=True)
+KEY_OPTIONAL = Field("api_key", "API key (if the server needs one)", secret=True, required=False)
+BASE_OPTIONAL = Field("api_base", "Base URL (optional)", required=False, placeholder="https://…", url=True)
+
+FEATURED = (
+    Provider("openai", "OpenAI", "openai", "featured", (KEY,), (
+        Model("gpt-5", "GPT-5", code=True),
+        Model("gpt-5-mini", "GPT-5 mini", code=True),
+        Model("gpt-4.1-mini", "GPT-4.1 mini"),
+    )),
+    Provider("anthropic", "Anthropic", "anthropic", "featured", (KEY,), (
+        Model("claude-opus-5-5", "Claude Opus 5.5", code=True),
+        Model("claude-sonnet-5-5", "Claude Sonnet 5.5", code=True),
+        Model("claude-haiku-5-5", "Claude Haiku 5.5"),
+    )),
+    Provider("gemini", "Google Gemini", "gemini", "featured", (KEY,), (
+        Model("gemini-2.5-pro", "Gemini 2.5 Pro", code=True),
+        Model("gemini-2.5-flash", "Gemini 2.5 Flash", code=True),
+    ), note="On Google's free tier, prompts may be used to improve Google's products. Use test data only."),
+    Provider("azure", "Azure OpenAI", "azure", "featured", (
+        KEY,
+        Field("api_base", "Endpoint", placeholder="https://YOUR-RESOURCE.openai.azure.com", url=True),
+        Field("api_version", "API version", placeholder="2025-04-01-preview"),
+    ), model_placeholder="your deployment name"),
+    Provider("bedrock", "AWS Bedrock", "bedrock", "featured", (
+        Field("aws_access_key_id", "Access key ID", secret=True),
+        Field("aws_secret_access_key", "Secret access key", secret=True),
+        Field("aws_region_name", "Region", placeholder="us-east-1"),
+    ), model_placeholder="Bedrock model id or inference profile"),
+    Provider("mistral", "Mistral", "mistral", "featured", (KEY,), (
+        Model("codestral-latest", "Codestral", code=True),
+        Model("mistral-large-latest", "Mistral Large"),
+        Model("mistral-small-latest", "Mistral Small"),
+    )),
+    Provider("deepseek", "DeepSeek", "deepseek", "featured", (KEY,), (
+        Model("deepseek-chat", "DeepSeek Chat", code=True, max_output=8192),
+        Model("deepseek-reasoner", "DeepSeek Reasoner"),
+    )),
+    Provider("groq", "Groq", "groq", "featured", (KEY,), (
+        Model("openai/gpt-oss-120b", "GPT-OSS 120B", code=True),
+        Model("llama-3.3-70b-versatile", "Llama 3.3 70B"),
+        Model("qwen/qwen3-32b", "Qwen3 32B"),
+    ), note="Groq's free tier allows only a few thousand tokens a minute, so long answers may pause."),
+    Provider("openrouter", "OpenRouter", "openrouter", "featured", (KEY,), (
+        Model("qwen/qwen3-coder:free", "Qwen3 Coder (free)", code=True),
+        Model("openai/gpt-oss-120b:free", "GPT-OSS 120B (free)"),
+    ), note="Free models: about 20 requests a minute and 50 a day (1,000 a day after a one-time $10 credit)."),
+    Provider("together", "Together AI", "together_ai", "featured", (KEY,), (
+        Model("Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", "Qwen3 Coder 480B", code=True),
+        Model("meta-llama/Llama-3.3-70B-Instruct-Turbo", "Llama 3.3 70B Turbo"),
+    )),
+    Provider("xai", "xAI", "xai", "featured", (KEY,), (
+        Model("grok-code-fast-1", "Grok Code Fast", code=True),
+        Model("grok-4", "Grok 4", code=True),
+    )),
+    Provider("sarvam", "Sarvam AI", "sarvam", "featured", (KEY,), (
+        Model("sarvam-m", "Sarvam-M"),
+    )),
+)
+
+SELF_HOSTED = (
+    Provider("vllm", "vLLM server", "hosted_vllm", "selfhosted", (
+        Field("api_base", "Server URL", placeholder="https://your-gpu-server/v1", url=True),
+        KEY_OPTIONAL,
+    ), (Model("Qwen/Qwen2.5-Coder-14B-Instruct", "Qwen2.5 Coder 14B", code=True),),
+        note="The Forge server must be able to reach this URL."),
+    Provider("nvidia_nim", "NVIDIA NIM", "nvidia_nim", "selfhosted", (KEY, BASE_OPTIONAL), (
+        Model("qwen/qwen2.5-coder-32b-instruct", "Qwen2.5 Coder 32B", code=True),
+        Model("meta/llama-3.3-70b-instruct", "Llama 3.3 70B"),
+    )),
+    Provider("openai_compatible", "OpenAI-compatible URL", "openai", "selfhosted", (
+        Field("api_base", "Base URL", placeholder="https://your-gateway.example.com/v1", url=True),
+        KEY_OPTIONAL,
+    ), note="Any server that speaks the OpenAI chat API, such as an internal LiteLLM gateway or LM Studio. "
+            "The Forge server must be able to reach it.", model_placeholder="model name on that server"),
+)
+
+# Other chat providers LiteLLM supports that work with a key and an optional base URL ("Advanced").
+_MORE = [
+    ("ai21", "AI21"), ("azure_ai", "Azure AI Foundry"), ("baseten", "Baseten"), ("cerebras", "Cerebras"),
+    ("codestral", "Codestral (Mistral)"), ("cohere_chat", "Cohere"), ("dashscope", "Alibaba Cloud (Qwen)"),
+    ("deepinfra", "DeepInfra"), ("featherless_ai", "Featherless"), ("fireworks_ai", "Fireworks AI"),
+    ("friendliai", "FriendliAI"), ("github", "GitHub Models"), ("huggingface", "Hugging Face"),
+    ("hyperbolic", "Hyperbolic"), ("inception", "Inception (Mercury)"), ("lambda_ai", "Lambda"),
+    ("meta_llama", "Meta Llama API"), ("minimax", "MiniMax"), ("moonshot", "Moonshot (Kimi)"),
+    ("nebius", "Nebius AI Studio"), ("novita", "Novita AI"), ("nscale", "Nscale"), ("ovhcloud", "OVHcloud"),
+    ("perplexity", "Perplexity"), ("replicate", "Replicate"), ("sambanova", "SambaNova"),
+    ("scaleway", "Scaleway"), ("vercel_ai_gateway", "Vercel AI Gateway"), ("volcengine", "Volcengine (ByteDance)"),
+    ("wandb", "Weights & Biases Inference"), ("zai", "Z.ai (GLM)"),
+]
+MORE = tuple(Provider(pid, name, pid, "more", (KEY, BASE_OPTIONAL)) for pid, name in _MORE)
+
+ALL: tuple[Provider, ...] = FEATURED + SELF_HOSTED + MORE
+BY_ID: dict[str, Provider] = {p.id: p for p in ALL}
+
+# Section 7.4: never offered, even if LiteLLM supports them.
+BLOCKED = {"chatgpt", "github_copilot", "microsoft_365_copilot", "abliteration", "refuseless", "gigachat", "palm"}
+
+
+def get_provider(provider_id: str) -> Provider | None:
+    return BY_ID.get(provider_id)
+
+
+def find_model(provider: Provider, model_id: str) -> Model | None:
+    return next((m for m in provider.models if m.id == model_id), None)
+
+
+# ---------------------------------------------------------------- Forge Cloud (platform)
+@dataclass(frozen=True)
+class PlatformModel:
+    litellm_model: str        # e.g. "openrouter/qwen/qwen3-coder:free"
+    max_output: int | None = None
+    extra: dict = field(default_factory=dict, hash=False, compare=False)
+    id: str = ""              # what the model menu sends back (models from the environment: the LiteLLM name)
+    name: str = ""            # shown in the menu
+    provider_id: str = ""
+    provider_name: str = ""
+
+    @property
+    def prefix(self) -> str:
+        return self.litellm_model.split("/", 1)[0]
+
+    @property
+    def key(self) -> str:
+        return self.id or self.litellm_model
+
+    @property
+    def label(self) -> str:
+        if self.litellm_model == "mock":
+            return "Forge test model"
+        return self.name or self.litellm_model.split("/", 1)[-1]
+
+    @property
+    def provider(self) -> str:
+        return self.provider_id or self.prefix
+
+
+# Display names for the LiteLLM prefixes PLATFORM_MODELS uses.
+_PREFIX_NAMES = {"hosted_vllm": "Forge GPU server", "mock": "Forge", "together_ai": "Together AI"}
+
+
+def provider_display(prefix: str) -> str:
+    if prefix in _PREFIX_NAMES:
+        return _PREFIX_NAMES[prefix]
+    p = next((x for x in ALL if x.litellm == prefix), None)
+    return p.name if p else prefix
+
+
+def platform_models() -> list[PlatformModel]:
+    """Forge Cloud models in fallback order: the admin console's, or else the server environment's."""
+    from .platform import admin_models   # imported here: platform.py imports this module
+    return admin_models() or env_platform_models()
+
+
+def env_platform_models() -> list[PlatformModel]:
+    """PLATFORM_MODELS in fallback order, with their keys from the server's settings."""
+    s = get_settings()
+    out = []
+    for raw in s.platform_models.split(","):
+        raw = raw.strip()
+        if not raw:
+            continue
+        name, _, cap = raw.partition("@")
+        extra: dict = {}
+        prefix = name.split("/", 1)[0]
+        key = {"openrouter": s.openrouter_api_key, "groq": s.groq_api_key, "gemini": s.gemini_api_key,
+               "hosted_vllm": s.vllm_api_key}.get(prefix, "")
+        if key:
+            extra["api_key"] = key
+        if prefix == "hosted_vllm":
+            if s.vllm_base_url:
+                extra["api_base"] = s.vllm_base_url
+            extra.setdefault("api_key", "forge-no-key")
+        litellm_model = name.strip()
+        out.append(PlatformModel(litellm_model, int(cap) if cap.strip().isdigit() else None, extra,
+                                 id=litellm_model, provider_name=provider_display(prefix)))
+    return out
+
+
+def platform_notice(models: list[PlatformModel]) -> str:
+    if any(m.prefix in ("gemini", "vertex_ai") for m in models):
+        return "Forge Cloud may use Google's Gemini free tier, where prompts may be used to improve Google's products. Use test data only."
+    return ""

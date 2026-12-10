@@ -1,0 +1,10 @@
+{
+  "id": "react-express-sqlite",
+  "name": "React + Express + SQLite",
+  "description": "React (Vite) frontend, Express API and a SQLite database file. The default for full-stack apps.",
+  "needs": "Node.js LTS",
+  "start": [
+    "npm install",
+    "npm run dev"
+  ]
+}
