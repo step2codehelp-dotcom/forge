@@ -100,7 +100,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: desktop
-          tauriScript: npm run tauri --
+          tauriScript: npm run tauri   # tauri-action adds the "--" npm needs before the build flags
           args: --config ${{ env.RELEASE_CONF }}
           tagName: desktop-v__VERSION__
           releaseName: Forge for Windows __VERSION__
