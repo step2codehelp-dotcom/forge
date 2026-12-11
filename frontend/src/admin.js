@@ -493,7 +493,7 @@ function renderOverview() {
       : '<div class="empty"><b>No Forge Cloud use</b>Nothing ' + esc(when) + '.</div>') + '</div>';
   const src = [['Forge Cloud', t.sources.platform, VIZ.prompts, 'Your models; you pay'], ['Their own keys', t.sources.byok, VIZ.own, 'They pay their provider'], ['Test model', t.sources.mock, OV.signups, 'Practice answers, no AI']];
   const allSrc = src.reduce((a, x) => a + x[1], 0);
-  const sources = '<div class="card"><div class="card-head"><div><h2>Where answers came from</h2><p>' + fmtNum(allSrc) + ' answers ' + esc(when) + '. Local models run on people\'s own computers and aren\'t counted.</p></div></div>' +
+  const sources = '<div class="card ov-src"><div class="card-head"><div><h2>Where answers came from</h2><p>' + fmtNum(allSrc) + ' answers ' + esc(when) + '. Local models run on people\'s own computers and aren\'t counted.</p></div></div>' +
     (allSrc ? '<div class="split big" role="img" aria-label="Answers by source; every value is in the list below">' + src.map(x => x[1] ? '<i style="flex:' + x[1] + ' 1 0;background:' + x[2] + '" title="' + esc(x[0] + ': ' + fmtNum(x[1])) + '"></i>' : '').join('') + '</div>' : '') +
     '<div class="ov-list">' + src.map(x => '<div class="ov-item" style="--c:' + x[2] + '"><i class="mdot"></i><span class="ov-who"><span class="ov-name">' + x[0] + '</span><span class="ov-sub">' + x[3] + '</span></span>' +
       '<span class="ov-amt"><b>' + fmtNum(x[1]) + '</b><em>' + (allSrc ? Math.round(x[1] / allSrc * 100) : 0) + '%</em></span></div>').join('') + '</div></div>';
