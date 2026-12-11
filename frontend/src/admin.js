@@ -1,8 +1,11 @@
 // Forge admin console (/admin/). Every action is checked again on the server; this page only shows
 // what the admin role allows. The admin sees usage numbers, never users' chats, files or own keys.
-import { api } from './api.js';
+import { api, reportError } from './api.js';
+import { initErrorLog } from './monitoring.js';
 import { markSVG } from './brand.js';
 import { sparks } from './sparks.js';
+
+initErrorLog(reportError);   // errors in the console go to its own error log
 
 const root = document.getElementById('root');
 
@@ -13,6 +16,8 @@ const ICONS = {
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
   sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
   activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  chart: '<path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 5-6"/>',
+  bug: '<path d="M8 2l1.9 1.9M16 2l-1.9 1.9M9 7.1V6a3 3 0 0 1 6 0v1.1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6zM12 20v-9M6 13H2M22 13h-4M6.5 8.5 3 7M17.5 8.5 21 7M6.5 17.5 3 19M17.5 17.5 21 19"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
@@ -136,11 +141,11 @@ function confirmBox(title, text, action, danger) {
     });
   });
 }
-function showSecret(title, sub, secret) {
+function showSecret(title, sub, secret, note) {
   modal({
     title: title, sub: sub,
     body: '<div class="secret-box"><span>' + esc(secret) + '</span><button class="btn sm" data-copy>' + ic('copy') + 'Copy</button></div>' +
-      '<p class="muted" style="margin:0;font-size:12.5px">Forge doesn\'t keep a readable copy, so this is the only time it is shown. They can change it after signing in, under Models and keys → Account.</p>',
+      '<p class="muted" style="margin:0;font-size:12.5px">' + esc(note || 'Forge doesn\'t keep a readable copy, so this is the only time it is shown. They can change it after signing in, under Models and keys → Account.') + '</p>',
     foot: '<button class="btn primary" data-close>Done</button>',
     onMount: el => $('[data-copy]', el).addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(secret); toast('Copied'); } catch (e) { toast('Select the text and copy it.', true); }
@@ -161,6 +166,8 @@ const VIEWS = [
   ['access', 'sliders', 'Limits and access'],
   ['database', 'db', 'Database'],
   ['system', 'activity', 'System'],
+  ['monitoring', 'chart', 'Monitoring'],
+  ['errors', 'bug', 'Errors'],
   ['audit', 'list', 'Audit log'],
   ['account', 'user', 'Account']
 ];
@@ -265,6 +272,11 @@ function paintAlerts() {
     const old = $('.count', nav); if (old) old.remove();
     if (a && a.password_requests_open) nav.insertAdjacentHTML('beforeend', '<span class="count badge" title="Password requests">' + a.password_requests_open + '</span>');
   }
+  const en = $('[data-nav="errors"]');
+  if (en) {
+    const old = $('.count', en); if (old) old.remove();
+    if (a && a.errors_24h) en.insertAdjacentHTML('beforeend', '<span class="count badge err" title="Errors in the last 24 hours">' + a.errors_24h + '</span>');
+  }
   if (!box) return;
   const d = a && a.database;
   if (!d || (d.level !== 'warn' && d.level !== 'critical') || S.view === 'database') { box.innerHTML = ''; return; }
@@ -300,6 +312,8 @@ async function load() {
     else if (v === 'access') renderAccess();
     else if (v === 'database') await loadDatabase();
     else if (v === 'system') await loadSystem();
+    else if (v === 'monitoring') await loadMonitoring();
+    else if (v === 'errors') await loadErrors();
     else if (v === 'audit') await loadAudit(true);
     else if (v === 'account') renderAccount();
   } catch (e) {
@@ -898,7 +912,7 @@ function renderSystem(h, quiet) {
     '<dl class="kv"><dt>Memory</dt><dd>' + (sv.memory_mb != null ? sv.memory_mb + ' MB' + (sv.environment === 'production' ? ' <div class="meter"><span style="width:' + Math.min(100, Math.round(sv.memory_mb / 512 * 100)) + '%"></span></div> of 512 MB on Render free' : '') : 'Not available on this system') + '</dd>' +
     '<dt>Python</dt><dd>' + esc(sv.python) + '</dd></dl></div>' +
     '<div class="card"><div class="card-head"><div><h2>Features</h2><p>Set in the server\'s settings.</p></div></div>' +
-    '<dl class="kv"><dt>Error reports</dt><dd>' + (ft.error_reports ? '<span class="chip ok">Sentry on</span>' : 'Off') + '</dd>' +
+    '<dl class="kv"><dt>Error log</dt><dd><span class="chip ok">On</span> <a href="#errors">Errors page</a>' + (ft.error_reports ? ' · also sent to Sentry' : '') + '</dd>' +
     '<dt>Web search</dt><dd>' + (ft.web_search ? esc(ft.web_search) : 'Off (no search provider set)') + '</dd>' +
     '<dt>Key encryption</dt><dd>' + (ft.encryption_key_set ? '<span class="chip ok">ENCRYPTION_KEY set</span>' : '<span class="chip warn">Development key</span>') + '</dd>' +
     '<dt>Private network URLs</dt><dd>' + (ft.private_urls_allowed ? 'Allowed (self-hosting)' : 'Blocked') + '</dd></dl></div></div>');
@@ -913,6 +927,251 @@ function renderSystem(h, quiet) {
   if (cr) cr.addEventListener('click', e => busy(e.currentTarget, async () => { try { await api.admin('POST', '/health/clear-cooldowns'); toast('Every model will be tried again'); await loadSystem(); } catch (err) { fail(err); } }));
 }
 
+// ---------------------------------------------------------------- monitoring: charts from the server's memory, and Grafana
+// Small multiples, one measure each (one axis per chart, never two). Lines get a crosshair and the
+// columns a per-column readout, by pointer or by arrow keys; "Numbers" below has every value as a table.
+const RANGES = [[60, 'Last hour', 1], [360, 'Last 6 hours', 5], [1440, 'Last 24 hours', 15]];
+let mon = null, monRange = 360;
+const hhmm = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+async function loadMonitoring() {
+  mon = await api.admin('GET', '/monitoring');
+  if (S.view !== 'monitoring') return;
+  renderMonitoring();
+  clearInterval(refreshTimer);
+  refreshTimer = setInterval(async () => {
+    if (S.view !== 'monitoring' || document.hidden || $('.overlay')) return;
+    try { const fresh = await api.admin('GET', '/monitoring'); if (S.view === 'monitoring') { mon = fresh; renderMonitoring(); } } catch (e) { /* next time */ }
+  }, 30000);
+}
+
+/** Group the per-minute history into `step`-minute columns covering the last `minutes`. Minutes before
+ *  the server started have no data (null), not zero. */
+function monBuckets(history, minutes, step) {
+  const last = history.length ? history[history.length - 1].t : Math.floor(Date.now() / 60000) * 60;
+  const n = Math.ceil(minutes / step), size = step * 60;
+  const start = last - (n - 1) * size;
+  const out = [];
+  for (let i = 0; i < n; i++) out.push({ t: start + i * size, mins: 0, requests: 0, errors: 0, p95: null, ai_ok: 0, ai_failed: 0, mem: null });
+  history.forEach(h => {
+    if (h.t < start) return;
+    const b = out[Math.min(n - 1, Math.floor((h.t - start) / size))];
+    b.mins++; b.requests += h.requests; b.errors += h.errors; b.ai_ok += h.ai_ok; b.ai_failed += h.ai_failed;
+    if (h.p95_ms != null) b.p95 = Math.max(b.p95 || 0, h.p95_ms);
+    if (h.memory_mb != null) b.mem = Math.max(b.mem || 0, h.memory_mb);
+  });
+  out.forEach(b => { b.rpm = b.mins ? Math.round(b.requests / b.mins * 10) / 10 : null; if (!b.mins) { b.errors = b.ai_ok = b.ai_failed = null; } });
+  return out;
+}
+
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  return [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map(m => Math.round(m * p * 1e6) / 1e6).find(x => x >= v);
+}
+const tickText = v => v >= 10000 ? Math.round(v / 1000) + 'K' : fmtNum(Math.round(v * 10) / 10);
+
+/** One chart into `box`. o: { kind: 'line'|'column', color, label, unit, points: [{t, v}], ref: { v, label } } */
+function drawChart(box, o) {
+  const W = Math.max(260, box.clientWidth || 480), H = 150, L = 40, R = 12, T = 12, B = 22;
+  const pw = W - L - R, ph = H - T - B, n = o.points.length;
+  const vals = o.points.map(p => p.v).filter(v => v != null);
+  const top = niceMax(Math.max(o.ref ? o.ref.v : 0, ...vals, 0));
+  const slot = pw / n;
+  const x = i => L + slot * (i + 0.5), y = v => T + ph - (v / top) * ph;
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, parent) => { const e = document.createElementNS(ns, tag); Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v)); if (parent) parent.appendChild(e); return e; };
+  box.textContent = '';
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'chart', tabindex: '0', role: 'img', 'aria-label': o.label + '. Use the arrow keys to read values; every value is also in Numbers below.' }, box);
+  [0, top / 2, top].forEach(v => {
+    el('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }, svg);
+    const t = el('text', { x: L - 6, y: y(v) + 4, class: 'ax', 'text-anchor': 'end' }, svg); t.textContent = tickText(v);
+  });
+  [0, Math.floor((n - 1) / 2), n - 1].forEach((i, k) => {
+    const t = el('text', { x: k === 0 ? L : k === 2 ? W - R : x(i), y: H - 6, class: 'ax', 'text-anchor': k === 0 ? 'start' : k === 2 ? 'end' : 'middle' }, svg);
+    t.textContent = hhmm(o.points[i].t);
+  });
+  if (o.ref && o.ref.v <= top) {
+    el('line', { x1: L, x2: W - R, y1: y(o.ref.v), y2: y(o.ref.v), class: 'ref' }, svg);
+    const t = el('text', { x: W - R, y: y(o.ref.v) - 5, class: 'ax', 'text-anchor': 'end' }, svg); t.textContent = o.ref.label;
+  }
+  const bars = [];
+  if (o.kind === 'column') {
+    const bw = Math.max(1, Math.min(24, slot - 2));
+    o.points.forEach((p, i) => {
+      if (!p.v) { bars.push(null); return; }
+      const h = Math.max(1, (p.v / top) * ph), bx = x(i) - bw / 2, by = T + ph - h, r = Math.min(4, bw / 2, h);
+      // square at the baseline, rounded at the data end
+      bars.push(el('path', { d: `M${bx},${T + ph}V${by + r}Q${bx},${by} ${bx + r},${by}H${bx + bw - r}Q${bx + bw},${by} ${bx + bw},${by + r}V${T + ph}Z`, fill: o.color, class: 'bar' }, svg));
+    });
+  } else {
+    let d = '', area = '', run = [];
+    const flush = () => {
+      if (!run.length) return;
+      d += 'M' + run.map(([i, v]) => x(i) + ',' + y(v)).join('L');
+      area += 'M' + x(run[0][0]) + ',' + (T + ph) + 'L' + run.map(([i, v]) => x(i) + ',' + y(v)).join('L') + 'L' + x(run[run.length - 1][0]) + ',' + (T + ph) + 'Z';
+      run = [];
+    };
+    o.points.forEach((p, i) => { if (p.v == null) flush(); else run.push([i, p.v]); });
+    flush();
+    el('path', { d: area, fill: o.color, 'fill-opacity': '0.1', stroke: 'none' }, svg);
+    el('path', { d, fill: 'none', stroke: o.color, 'stroke-width': '2', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
+    const lastI = o.points.map(p => p.v).lastIndexOf(o.points.filter(p => p.v != null).slice(-1)[0]?.v);
+    if (lastI >= 0 && o.points[lastI].v != null) el('circle', { cx: x(lastI), cy: y(o.points[lastI].v), r: 4, fill: o.color, class: 'end' }, svg);
+  }
+  if (!vals.some(v => v > 0)) {
+    const t = el('text', { x: L + pw / 2, y: T + ph / 2 + 4, class: 'ax empty-note', 'text-anchor': 'middle' }, svg);
+    t.textContent = vals.length ? 'None in this time' : 'No data yet';
+  }
+  const xh = el('line', { x1: 0, x2: 0, y1: T, y2: T + ph, class: 'xh', visibility: 'hidden' }, svg);
+  const dot = o.kind === 'line' ? el('circle', { r: 4, fill: o.color, class: 'end', visibility: 'hidden' }, svg) : null;
+  const tip = document.createElement('div'); tip.className = 'chart-tip'; tip.hidden = true; box.appendChild(tip);
+  let cur = -1;
+  const show = i => {
+    cur = Math.max(0, Math.min(n - 1, i));
+    const p = o.points[cur];
+    bars.forEach((b, k) => { if (b) b.classList.toggle('dim', k !== cur); });
+    if (o.kind === 'line') {
+      xh.setAttribute('x1', x(cur)); xh.setAttribute('x2', x(cur)); xh.setAttribute('visibility', 'visible');
+      if (p.v != null) { dot.setAttribute('cx', x(cur)); dot.setAttribute('cy', y(p.v)); dot.setAttribute('visibility', 'visible'); } else dot.setAttribute('visibility', 'hidden');
+    }
+    tip.textContent = '';
+    const v = document.createElement('b'); v.textContent = p.v == null ? 'No data' : tickText(p.v) + (o.unit ? ' ' + o.unit : '');
+    const k = document.createElement('span'); k.textContent = hhmm(p.t);
+    tip.append(v, k);
+    tip.hidden = false;
+    const left = Math.min(Math.max(x(cur) - tip.offsetWidth / 2, 0), W - tip.offsetWidth);
+    tip.style.left = left + 'px';
+  };
+  const hide = () => { cur = -1; tip.hidden = true; xh.setAttribute('visibility', 'hidden'); if (dot) dot.setAttribute('visibility', 'hidden'); bars.forEach(b => b && b.classList.remove('dim')); };
+  svg.addEventListener('pointermove', e => {
+    const r = svg.getBoundingClientRect();
+    show(Math.floor(((e.clientX - r.left) * (W / r.width) - L) / slot));
+  });
+  svg.addEventListener('pointerleave', hide);
+  svg.addEventListener('blur', hide);
+  svg.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(cur < 0 ? n - 1 : cur + (e.key === 'ArrowRight' ? 1 : -1)); }
+    else if (e.key === 'Escape') hide();
+  });
+}
+
+function renderMonitoring() {
+  const m = mon, g = m.grafana;
+  const tableOpen = !!($('.mon-table') && $('.mon-table').open);
+  const [minutes, rangeName, step] = RANGES.find(r => r[0] === monRange);
+  const b = monBuckets(m.history, minutes, step);
+  const sum = k => b.reduce((a, x) => a + (x[k] || 0), 0);
+  const failedCodes = Object.entries(m.ai.failed).sort((a, c) => c[1] - a[1]);
+  const memPct = m.live.memory_mb != null ? Math.round(m.live.memory_mb / 512 * 100) : null;
+  const stat = (k, v, s) => '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="s">' + s + '</div></div>';
+  const sinceStart = Date.now() / 1000 - m.server.uptime_s;
+  const covers = m.server.uptime_s < minutes * 60;
+  const scrapeOk = g.last_scrape && (Date.now() - new Date(g.last_scrape).getTime()) < 10 * 60 * 1000;
+  const grafanaChip = !g.token_from ? '<span class="chip"><span class="dot"></span>Not connected</span>'
+    : scrapeOk ? '<span class="chip ok"><span class="dot"></span>Connected</span>'
+      : '<span class="chip warn"><span class="dot"></span>' + (g.last_scrape ? 'Stopped reading' : 'Waiting for Grafana') + '</span>';
+  const charts = [
+    ['requests', 'Requests per minute', 'Every page, file and API call, not counting monitors.', 'line', 'var(--accent)', b.map(x => ({ t: x.t, v: x.rpm })), '/min'],
+    ['errors', 'Server errors', 'Requests that failed on the server (status 500 and up). Details on the Errors page.', 'column', 'var(--err)', b.map(x => ({ t: x.t, v: x.errors })), ''],
+    ['p95', 'Response time', 'The slowest 5% of requests in each column, not AI answers.', 'line', 'var(--accent)', b.map(x => ({ t: x.t, v: x.p95 })), 'ms'],
+    ['memory', 'Server memory', 'The most in use in each column.', 'line', 'var(--accent)', b.map(x => ({ t: x.t, v: x.mem })), 'MB', { v: 512, label: '512 MB, Render free limit' }],
+    ['ai_ok', 'AI answers', 'Answers that finished, from every mode.', 'column', 'var(--accent)', b.map(x => ({ t: x.t, v: x.ai_ok })), ''],
+    ['ai_failed', 'AI answers that failed', 'Quota, rate limits, provider errors and the like.', 'column', 'var(--err)', b.map(x => ({ t: x.t, v: x.ai_failed })), '']
+  ];
+  view(head('Monitoring', 'Traffic, errors, speed and memory since the server started' + ' (' + uptime(m.server.uptime_s) + ' ago). This page refreshes every 30 seconds. For history past a restart, connect Grafana below.',
+    '<button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
+    '<div class="mon-filters"><div class="seg" role="group" aria-label="Time range">' + RANGES.map(r => '<button data-range="' + r[0] + '" class="' + (r[0] === monRange ? 'on' : '') + '" aria-pressed="' + (r[0] === monRange) + '">' + r[1] + '</button>').join('') + '</div>' +
+    (covers ? '<span class="hint">The server started ' + uptime(m.server.uptime_s) + ' ago, at ' + esc(hhmm(sinceStart)) + ': nothing before that.</span>' : '') + '</div>' +
+    '<div class="stats">' +
+    stat('Requests', fmtNum(sum('requests')), rangeName.toLowerCase()) +
+    stat('Server errors', sum('errors') ? '<a href="#errors" class="txt-err">' + fmtNum(sum('errors')) + '</a>' : '0', sum('errors') ? 'See the Errors page' : 'None in this time') +
+    stat('AI answers', fmtNum(sum('ai_ok')), sum('ai_failed') ? '<span class="txt-err">' + fmtNum(sum('ai_failed')) + ' failed</span>' : 'None failed') +
+    stat('Memory now', m.live.memory_mb != null ? Math.round(m.live.memory_mb) + ' MB' : '—', memPct != null ? memPct + '% of 512 MB' : 'Not available here') +
+    stat('Running now', fmtNum(m.live.answers_running), m.live.queue ? m.live.queue + ' waiting in the queue' : 'Nobody waiting') + '</div>' +
+    '<div class="mon-grid">' + charts.map(c => '<div class="card chart-card"><div class="chart-head"><h2>' + esc(c[1]) + (c[6] ? ' <span class="unit">' + esc(c[6] === '/min' ? 'per minute' : c[6]) + '</span>' : step > 1 ? ' <span class="unit">per ' + step + ' minutes</span>' : ' <span class="unit">per minute</span>') + '</h2><p>' + esc(c[2]) + '</p></div><div class="chart-box" data-chart="' + c[0] + '"></div></div>').join('') + '</div>' +
+    '<details class="card mon-table"' + (tableOpen ? ' open' : '') + '><summary>Numbers <span class="hint">every column above, as a table</span></summary><div class="tbl-wrap"><table class="tbl"><thead><tr><th>From</th><th class="r">Requests a minute</th><th class="r">Server errors</th><th class="r">Slowest 5%</th><th class="r">Memory</th><th class="r">AI answers</th><th class="r">Failed</th></tr></thead><tbody>' +
+      b.slice().reverse().filter(x => x.mins).map(x => '<tr><td>' + esc(hhmm(x.t)) + '</td><td class="r">' + x.rpm + '</td><td class="r">' + x.errors + '</td><td class="r">' + (x.p95 != null ? x.p95 + ' ms' : '—') + '</td><td class="r">' + (x.mem != null ? Math.round(x.mem) + ' MB' : '—') + '</td><td class="r">' + x.ai_ok + '</td><td class="r">' + x.ai_failed + '</td></tr>').join('') +
+      '</tbody></table></div></details>' +
+    (failedCodes.length ? '<div class="card"><div class="card-head"><div><h2>Why AI answers failed</h2><p>Since the server started.</p></div></div><div class="chips">' + failedCodes.map(([code, nn]) => '<span class="chip err">' + esc(code.replace(/_/g, ' ')) + ' · ' + fmtNum(nn) + '</span>').join(' ') + '</div></div>' : '') +
+    '<div class="card"><div class="card-head"><div><h2>Grafana</h2><p>Grafana Cloud\'s free plan reads these numbers every minute and keeps 14 days of history, with dashboards and email alerts. Optional: everything above works without it.</p></div>' + grafanaChip + '</div>' +
+    '<dl class="kv"><dt>Address for Grafana</dt><dd><code class="mono">' + esc(g.endpoint) + '</code><button class="btn sm ghost" id="copyEp">' + ic('copy') + 'Copy</button></dd>' +
+    '<dt>Token</dt><dd>' + (g.token_from === 'server' ? 'Set on the server (METRICS_TOKEN)' : g.token_from === 'console' ? 'Made here. It is shown only once; make a new one if you lost it.' : 'None yet') +
+      (g.token_from !== 'server' ? ' <button class="btn sm" id="mkToken">' + ic('key') + (g.token_from ? 'Make a new token' : 'Make a token') + '</button>' + (g.token_from ? ' <button class="btn sm ghost danger-text" id="rmToken">' + ic('trash') + 'Remove</button>' : '') : '') + '</dd>' +
+    '<dt>Last read</dt><dd>' + (g.last_scrape ? '<span title="' + esc(when(g.last_scrape)) + '">' + esc(ago(g.last_scrape)) + ' · ' + fmtNum(g.scrapes_24h) + (g.scrapes_24h === 1 ? ' time' : ' times') + ' in 24 hours</span>' : 'Not yet' + (g.token_from ? ': Grafana reads within a minute or two of saving the scrape job' : '')) + '</dd>' +
+    '<dt>Dashboard</dt><dd>' + (g.dashboard_url ? '<a class="btn sm primary" href="' + esc(g.dashboard_url) + '" target="_blank" rel="noopener noreferrer">' + ic('external') + 'Open in Grafana</a> ' : '') + '<button class="btn sm ghost" id="setDash">' + ic('edit') + (g.dashboard_url ? 'Change link' : 'Add the dashboard link') + '</button></dd></dl>' +
+    '<p class="hint" style="margin:14px 0 0">How to connect it, step by step: docs/DEPLOY.md, "Monitoring with Grafana". The dashboard to import is docs/grafana/forge-dashboard.json in the repository.</p></div>');
+  charts.forEach(c => drawChart($('[data-chart="' + c[0] + '"]'), { kind: c[3], color: c[4], label: c[1], unit: c[6] === '/min' ? 'a minute' : c[6], points: c[5], ref: c[7] }));
+  $('#refresh').addEventListener('click', e => busy(e.currentTarget, loadMonitoring));
+  $$('[data-range]').forEach(btn => btn.addEventListener('click', () => { monRange = +btn.dataset.range; renderMonitoring(); }));
+  $('#copyEp').addEventListener('click', async () => { try { await navigator.clipboard.writeText(g.endpoint); toast('Address copied'); } catch (e) { toast('Copy it by hand', true); } });
+  const mk = $('#mkToken');
+  if (mk) mk.addEventListener('click', async e => {
+    if (g.token_from && !await confirmBox('Make a new token?', 'The old token stops working at once: paste the new one into Grafana straight away.', 'Make a new token', true)) return;
+    busy(e.currentTarget, async () => {
+      try {
+        const r = await api.admin('POST', '/monitoring/token');
+        showSecret('Token for Grafana', 'Paste it into Grafana\'s Metrics Endpoint scrape job as the Bearer token (or as the password with Basic auth).', r.token,
+          'Forge keeps only a fingerprint of it, so this is the only time it is shown. Lost it? Make a new one.');
+        await loadMonitoring();
+      } catch (err) { fail(err); }
+    });
+  });
+  const rm = $('#rmToken');
+  if (rm) rm.addEventListener('click', async e => {
+    if (!await confirmBox('Remove the token?', 'Grafana stops getting new numbers until you make a new token.', 'Remove', true)) return;
+    busy(e.currentTarget, async () => { try { await api.admin('DELETE', '/monitoring/token'); toast('Token removed'); await loadMonitoring(); } catch (err) { fail(err); } });
+  });
+  $('#setDash').addEventListener('click', () => {
+    modal({
+      title: 'Grafana dashboard link',
+      body: '<div class="field"><label for="dashUrl">The dashboard\'s address</label><input class="input" id="dashUrl" type="url" placeholder="https://your-stack.grafana.net/d/forge/forge" value="' + esc(g.dashboard_url) + '"></div><p class="hint">Open the Forge dashboard in Grafana and copy the address bar. Leave it empty to remove the link.</p>',
+      foot: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="dashSave">Save</button>',
+      onMount: (o, close) => {
+        $('#dashSave', o).addEventListener('click', e => busy(e.currentTarget, async () => {
+          try { await api.admin('PUT', '/monitoring/dashboard', { url: $('#dashUrl', o).value.trim() }); close(); toast('Saved'); await loadMonitoring(); } catch (err) { fail(err); }
+        }));
+      }
+    });
+  });
+}
+
+// ---------------------------------------------------------------- errors: the error log
+const SOURCE_NAME = { server: 'Server', web: 'Website', desktop: 'Windows app' };
+let errs = null, errFilter = 'all';
+async function loadErrors() {
+  errs = await api.admin('GET', '/errors');
+  if (S.view !== 'errors') return;
+  if (S.alerts) { S.alerts.errors_24h = errs.last_24h; paintAlerts(); }
+  renderErrors();
+}
+function renderErrors() {
+  const list = errs.errors.filter(e => errFilter === 'all' || e.source === errFilter);
+  const count = k => errs.errors.filter(e => e.source === k).length;
+  view(head('Errors', 'Errors from the server, the website and the Windows app. The same error is listed once with a count. Prompts, code, keys and email addresses are removed before anything is saved.',
+    '<button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>' + (errs.errors.length ? '<button class="btn ghost danger-text" id="clearErr">' + ic('trash') + 'Clear all</button>' : '')) +
+    '<div class="mon-filters"><div class="seg" role="group" aria-label="Where">' + [['all', 'All', errs.errors.length], ['server', 'Server', count('server')], ['web', 'Website', count('web')], ['desktop', 'Windows app', count('desktop')]]
+      .map(f => '<button data-src="' + f[0] + '" class="' + (errFilter === f[0] ? 'on' : '') + '" aria-pressed="' + (errFilter === f[0]) + '">' + f[1] + ' · ' + f[2] + '</button>').join('') + '</div>' +
+      '<span class="hint">' + (errs.last_24h ? errs.last_24h + ' seen in the last 24 hours' : 'None in the last 24 hours') + '</span></div>' +
+    (list.length ? '<div class="err-list">' + list.map(e => '<div class="card err-item"><div class="err-top"><span class="chip ' + (e.source === 'server' ? 'err' : 'warn') + '">' + esc(SOURCE_NAME[e.source] || e.source) + '</span>' +
+      '<b class="mono">' + esc(e.kind) + '</b><span class="grow"></span><span class="chip" title="Times seen">' + fmtNum(e.count) + '×</span>' +
+      '<button class="btn sm ghost" data-fixed="' + esc(e.id) + '">' + ic('check') + 'Mark fixed</button></div>' +
+      '<div class="err-msg">' + esc(e.message || '(no message)') + '</div>' +
+      '<div class="sub">' + (e.where ? '<span class="mono">' + esc(e.where) + '</span> · ' : '') + 'last ' + esc(when(e.last_seen)) + (e.count > 1 ? ' · first ' + esc(when(e.first_seen)) : '') + (e.release ? ' · version ' + esc(e.release) : '') + '</div>' +
+      (e.stack ? '<details><summary>Stack trace</summary><pre class="err-stack">' + esc(e.stack) + '</pre></details>' : '') + '</div>').join('') + '</div>'
+      : '<div class="empty"><b>' + (errs.errors.length ? 'Nothing here' : 'No errors') + '</b>' + (errs.errors.length ? 'No errors from this place.' : 'When something fails on the server, the website or the Windows app, it shows up here.') + '</div>'));
+  $('#refresh').addEventListener('click', e => busy(e.currentTarget, loadErrors));
+  $$('[data-src]').forEach(b => b.addEventListener('click', () => { errFilter = b.dataset.src; renderErrors(); }));
+  $$('[data-fixed]').forEach(b => b.addEventListener('click', e => busy(e.currentTarget, async () => {
+    try { await api.admin('DELETE', '/errors/' + b.dataset.fixed); toast('Removed from the log'); await loadErrors(); } catch (err) { fail(err); }
+  })));
+  const ca = $('#clearErr');
+  if (ca) ca.addEventListener('click', async e => {
+    if (!await confirmBox('Clear the error log?', 'Every error in the list is removed. New errors still appear.', 'Clear all', true)) return;
+    busy(e.currentTarget, async () => { try { const r = await api.admin('POST', '/errors/clear'); toast(r.removed + ' removed'); await loadErrors(); } catch (err) { fail(err); } });
+  });
+}
+
 // ---------------------------------------------------------------- audit log
 const ACTIONS = {
   'user.create': 'Created an account', 'user.update': 'Changed an account', 'user.reset_password': 'Reset a password',
@@ -920,7 +1179,9 @@ const ACTIONS = {
   'key.delete': 'Removed a provider key', 'model.add': 'Added Forge Cloud models', 'model.update': 'Changed a model',
   'model.remove': 'Removed a model', 'model.reorder': 'Reordered models', 'settings.update': 'Changed settings',
   'maintenance.on': 'Turned maintenance on', 'maintenance.off': 'Turned maintenance off', 'forge_cloud.clear_resting': 'Retried resting models',
-  'data.backup': 'Downloaded a backup', 'data.delete': 'Deleted data', 'password_request.dismiss': 'Dismissed a password request'
+  'data.backup': 'Downloaded a backup', 'data.delete': 'Deleted data', 'password_request.dismiss': 'Dismissed a password request',
+  'metrics.token_create': 'Made a Grafana token', 'metrics.token_delete': 'Removed the Grafana token',
+  'monitoring.dashboard': 'Changed the Grafana link', 'errors.fixed': 'Marked an error fixed', 'errors.clear': 'Cleared the error log'
 };
 let audit = [];
 function detailText(d) {

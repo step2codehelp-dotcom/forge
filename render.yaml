@@ -54,8 +54,10 @@ services:
         value: "20"                # console sets limits for everyone and for each person)
       - key: PLATFORM_RPM          # Forge Cloud requests per minute, everyone together
         value: "15"
-      - key: SENTRY_DSN            # Sentry project for error reports (empty = none are sent)
+      - key: SENTRY_DSN            # optional Sentry project; the admin console's Errors page works without it
         sync: false
+      # METRICS_TOKEN (optional): token for Grafana to read /api/metrics. Usually not needed: make one in
+      # the admin console, Monitoring. Without either, /api/metrics is off (404).
       # ---- Forgot password: requests appear in the admin console (Users). The sign-in screen shows this
       # address, and new requests are emailed to it when RESEND_API_KEY is set (Render's free plan blocks SMTP).
       - key: SUPPORT_EMAIL

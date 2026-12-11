@@ -4,7 +4,6 @@ The admin manages Forge Cloud's shared provider keys and models, users, limits, 
 and sees the server's health and an audit log of admin changes. The admin sees usage numbers only,
 never users' chats, files or their own provider keys.
 """
-import ctypes
 import re
 import secrets as pysecrets
 import sys
@@ -19,7 +18,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import __version__, appsettings, dbusage
+from .. import __version__, appsettings, dbusage, metrics
 from ..ai import catalog, gateway, limits, platform, registry
 from ..ai.errors import GatewayError
 from ..ai.secrets import KeyStoreUnavailable, decrypt, encrypt, last4
@@ -105,35 +104,6 @@ def overview(db: Session = Depends(get_db)):
     }
 
 
-def _memory_mb() -> float | None:
-    try:
-        with open("/proc/self/status", encoding="ascii") as f:   # Linux (Render, Docker)
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    return round(int(line.split()[1]) / 1024, 1)
-    except OSError:
-        pass
-    if sys.platform == "win32":   # local development on Windows
-        try:
-            from ctypes import wintypes
-
-            class Counters(ctypes.Structure):
-                _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
-                    (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
-                                                   "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
-                                                   "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
-            c = Counters()
-            c.cb = ctypes.sizeof(Counters)
-            k32, psapi = ctypes.windll.kernel32, ctypes.windll.psapi
-            k32.GetCurrentProcess.restype = wintypes.HANDLE
-            psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
-            if psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
-                return round(c.WorkingSetSize / 1048576, 1)
-        except Exception:  # noqa: BLE001 - memory is a nice-to-have
-            return None
-    return None
-
-
 def _database_health() -> dict:
     out: dict = {"ok": False, "engine": engine.dialect.name}
     try:
@@ -143,6 +113,7 @@ def _database_health() -> dict:
             out["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
             out["ok"] = True
             out["size_bytes"] = dbusage.size_bytes(conn)
+            metrics.note_database_size(out["size_bytes"])
             if engine.dialect.name == "postgresql":
                 out["server_version"] = conn.execute(text("SHOW server_version")).scalar()
             try:
@@ -173,7 +144,7 @@ def health():
                         "queue": limits.gate.waiting(), "rpm": limits.gate.rpm,
                         "answers_running": sum(limits.streams.active.values()), "resting": resting},
         "server": {"version": __version__, "environment": settings.environment, "python": sys.version.split()[0],
-                   "uptime_s": int(time.time() - STARTED), "memory_mb": _memory_mb()},
+                   "uptime_s": int(time.time() - STARTED), "memory_mb": metrics.memory_mb()},
         "features": {"error_reports": bool(settings.sentry_dsn.strip()), "web_search": search.provider_name(),
                      "encryption_key_set": bool(settings.encryption_key.strip()),
                      "private_urls_allowed": settings.private_urls_allowed, "mock_ai_env": settings.mock_ai},

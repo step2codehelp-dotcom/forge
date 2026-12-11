@@ -61,6 +61,9 @@ Not done yet, because they need the deployed app or your accounts: the load test
 - **Maintenance mode:** a banner and message in the app and on the sign-in screen; people can't start answers, the admin still can.
 - **System health:** database (response time, size against Neon's 1 GB, schema version, row counts), AI gateway, queue, resting models, memory and settings.
 - **Audit log** of every admin change. Passwords and keys are never written to it.
+- **Monitoring:** requests, server errors, response time (slowest 5%), memory and AI answers per minute for the last 24 hours, kept in the server's memory so the database can sleep. `/api/metrics` (Prometheus format, off until the admin makes a token) lets Grafana Cloud's free plan keep 14 days; the dashboard is `docs/grafana/forge-dashboard.json`.
+- **Errors:** a built-in error log instead of needing Sentry. The server, the website and the Windows app report errors; the same error is grouped with a count, emails and keys are masked, and the newest 200 are kept.
+- **Weekly backup** works without Cloudflare: with only `NEON_DIRECT_URL` and `BACKUP_PASSPHRASE` set, the encrypted, restore-checked backup is kept on the GitHub run for 90 days.
 - **Privacy:** the admin sees usage numbers only, never chats, files or people's own keys. Every check runs on the server (`/api/admin/*` needs the admin role).
 - **For everyone:** a **Change password** form under Models and keys → Account.
 

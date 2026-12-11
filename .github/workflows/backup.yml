@@ -1,5 +1,11 @@
 # Weekly database backup (plan section 18): dump Neon, restore it into a throwaway Postgres and check
-# every table's row count, then encrypt the dump and upload it to Cloudflare R2.
+# every table's row count, then encrypt the dump and keep it:
+#   - in Cloudflare R2, when the four R2 secrets are set
+#   - otherwise as a file on this run (Actions > the run > Artifacts), kept 90 days
+# The repository is public: anyone signed in to GitHub can download a run's files and read its
+# summary. So the row counts are encrypted too, and the summary never lists tables or numbers.
+# Needs two secrets: NEON_DIRECT_URL and BACKUP_PASSPHRASE. Without them the run only says that
+# backups are off and succeeds, so nobody gets a failure email every week.
 # Setup and restore steps: docs/DEPLOY.md, section 7.
 name: Weekly database backup
 
@@ -46,14 +52,30 @@ jobs:
       - uses: actions/checkout@v5
 
       - name: Check the secrets are set
+        id: check
         run: |
-          missing=0
-          for v in NEON_DIRECT_URL BACKUP_PASSPHRASE R2_ACCOUNT_ID R2_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
-            if [ -z "${!v}" ]; then echo "::error::A repository secret for $v is not set (see docs/DEPLOY.md, section 7)"; missing=1; fi
-          done
-          exit $missing
+          if [ -z "$NEON_DIRECT_URL" ] || [ -z "$BACKUP_PASSPHRASE" ]; then
+            msg="Backups are off: add the repository secrets NEON_DIRECT_URL and BACKUP_PASSPHRASE (docs/DEPLOY.md, section 7)."
+            echo "::notice::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "on=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ ${#BACKUP_PASSPHRASE} -lt 20 ]; then
+            echo "::error::BACKUP_PASSPHRASE is too short: use at least 20 characters (docs/DEPLOY.md, section 7)."
+            exit 1
+          fi
+          set=0
+          for v in R2_ACCOUNT_ID R2_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do [ -n "${!v}" ] && set=$((set + 1)); done
+          if [ $set -ne 0 ] && [ $set -ne 4 ]; then
+            echo "::error::Only some of the R2 secrets are set. Set all four (R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY) or none."
+            exit 1
+          fi
+          echo "on=true" >> "$GITHUB_OUTPUT"
+          if [ $set -eq 4 ]; then echo "to=r2" >> "$GITHUB_OUTPUT"; else echo "to=artifact" >> "$GITHUB_OUTPUT"; fi
 
       - name: Install the PostgreSQL 18 client
+        if: steps.check.outputs.on == 'true'
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
           sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
@@ -62,31 +84,64 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q postgresql-client-18
 
-      - uses: actions/setup-python@v6
+      - if: steps.check.outputs.on == 'true'
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
-      - run: pip install "psycopg[binary]==3.3.10"
+      - if: steps.check.outputs.on == 'true'
+        run: pip install "psycopg[binary]==3.3.10"
 
       - name: Dump the database
+        if: steps.check.outputs.on == 'true'
         run: python backend/scripts/backup.py dump "$NEON_DIRECT_URL" forge.dump
 
       - name: Restore it into an empty Postgres and check every table
+        if: steps.check.outputs.on == 'true'
         run: |
           "$PG_BIN/pg_restore" --no-owner --no-acl --exit-on-error --dbname="$RESTORE_URL" forge.dump
           python backend/scripts/backup.py check "$RESTORE_URL" forge.dump.counts.json
 
       - name: Encrypt the dump
+        if: steps.check.outputs.on == 'true'
         run: |
           printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
             --symmetric --cipher-algo AES256 -o forge.dump.gpg forge.dump
           rm forge.dump
 
       - name: Upload to R2
+        if: steps.check.outputs.to == 'r2'
         run: |
           name="forge-$(date -u +%Y-%m-%d-%H%M).dump.gpg"
           endpoint="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
           aws s3 cp forge.dump.gpg "s3://$R2_BUCKET/backups/$name" --endpoint-url "$endpoint" --only-show-errors
           aws s3 cp forge.dump.counts.json "s3://$R2_BUCKET/backups/$name.counts.json" --endpoint-url "$endpoint" --only-show-errors
-          echo "Uploaded backups/$name" >> "$GITHUB_STEP_SUMMARY"
-          cat forge.dump.counts.json >> "$GITHUB_STEP_SUMMARY"
+          echo "Uploaded backups/$name. Every table matched after the restore check." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Name the backup and encrypt the row counts too
+        if: steps.check.outputs.to == 'artifact'
+        run: |
+          echo "BACKUP_NAME=forge-$(date -u +%Y-%m-%d-%H%M)" >> "$GITHUB_ENV"
+          printf '%s' "$BACKUP_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 -o forge.dump.counts.json.gpg forge.dump.counts.json
+          rm forge.dump.counts.json
+
+      - name: Keep it on this run (R2 isn't set up)
+        if: steps.check.outputs.to == 'artifact'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BACKUP_NAME }}
+          path: |
+            forge.dump.gpg
+            forge.dump.counts.json.gpg
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Say where it is
+        if: steps.check.outputs.to == 'artifact'
+        run: |
+          {
+            echo "Backup kept on this run as **$BACKUP_NAME** (Artifacts, below) for 90 days."
+            echo "Every table matched after the restore check. Both files are encrypted with BACKUP_PASSPHRASE;"
+            echo "without it they can't be read. Restore steps: docs/DEPLOY.md, section 7."
+          } >> "$GITHUB_STEP_SUMMARY"

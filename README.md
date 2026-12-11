@@ -93,7 +93,7 @@ Projects in real folders, a Run button with a safety check, Git checkpoints with
 <td width="33%" valign="top">
 
 ### An admin console
-Users, limits, Forge Cloud models and keys, maintenance mode, database usage with backups, and an audit log.
+Users, limits, Forge Cloud models and keys, maintenance mode, database usage with backups, monitoring charts, an error log and an audit log.
 
 </td>
 </tr>
@@ -170,6 +170,8 @@ One admin account (from `ADMIN_EMAIL` and `ADMIN_PASSWORD`) runs the server at `
 - **Password requests**: "Forgot password?" on the sign-in screen sends a request. You make a temporary password with a ready-to-send email, and at their next sign-in Forge asks them to choose their own.
 - **Limits and access**: prompts and tokens per day or month, open or invite-only sign-up, maintenance mode.
 - **Database**: how full it is, with a warning on every page from 80%; a one-file backup; deleting data per table or all at once.
+- **Monitoring**: requests, errors, response time, memory and AI answers over 24 hours, with an optional free Grafana Cloud dashboard.
+- **Errors**: errors from the server, website and Windows app, grouped with a count, with no prompts, keys or emails in them.
 - **System and audit log**: live health checks, and every admin change with who made it.
 
 The admin sees usage numbers only, never chats, files or people's own keys.
@@ -260,7 +262,7 @@ forge/
 | Web app | Vite, plain JavaScript, CodeMirror, Sucrase for the React preview |
 | Windows app | Tauri 2, Rust (git2, tree-sitter), WebView2, NSIS installer with signed auto-update |
 | Data | Postgres on Neon; SQLite for local development and tests |
-| Hosting | Render (API and website), GitHub Actions (desktop releases, backups to Cloudflare R2), optional Sentry |
+| Hosting | Render (API and website), GitHub Actions (desktop releases, weekly encrypted backups), optional Grafana Cloud and Sentry |
 
 ## Deploy your own
 

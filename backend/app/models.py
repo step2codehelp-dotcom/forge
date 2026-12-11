@@ -245,3 +245,21 @@ class AuditEntry(Base):
     detail: Mapped[dict] = mapped_column(JSONType, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     __table_args__ = (Index("ix_audit_log_created", "created_at"),)
+
+
+class ErrorReport(Base):
+    """An error from the server, the website or the Windows app, for the admin console's error log.
+    The same error is one row with a count. Masked before it is stored: no prompts, keys, tokens or emails."""
+    __tablename__ = "error_reports"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    fingerprint: Mapped[str] = mapped_column(String(40), unique=True)
+    source: Mapped[str] = mapped_column(String(16))           # server | web | desktop
+    kind: Mapped[str] = mapped_column(String(120))            # TypeError, OperationalError ...
+    message: Mapped[str] = mapped_column(String(1000), default="")
+    stack: Mapped[str] = mapped_column(Text, default="")
+    where: Mapped[str] = mapped_column("location", String(300), default="")   # route or page
+    release: Mapped[str] = mapped_column(String(64), default="")
+    count: Mapped[int] = mapped_column(Integer, default=1)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (Index("ix_error_reports_last_seen", "last_seen"),)

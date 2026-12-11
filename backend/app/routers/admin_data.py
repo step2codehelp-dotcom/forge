@@ -5,7 +5,7 @@ import base64
 import json
 import uuid
 from collections.abc import Iterator
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal
 
@@ -15,11 +15,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Table, delete, exists, func, select, text, update
 from sqlalchemy.orm import Session
 
-from .. import __version__, dbusage
+from .. import __version__, dbusage, metrics
 from ..db import engine, get_db
 from ..deps import client_ip, require_admin
 from ..models import (
-    AgentRun, ApiKey, AuditEntry, Base, Chat, FileBlob, Message, PasswordRequest, Project, ProjectVersion,
+    AgentRun, ApiKey, AuditEntry, Base, Chat, ErrorReport, FileBlob, Message, PasswordRequest, Project, ProjectVersion,
     RefreshToken, RunStep, Usage, User, VersionFile,
 )
 from ..ratelimit import failed_logins
@@ -47,6 +47,7 @@ ABOUT = {
     "app_settings": "Console settings",
     "audit_log": "Audit log",
     "password_requests": "Forgot-password requests",
+    "error_reports": "Error log (Errors page)",
 }
 
 # Tables the admin can empty, what else goes with them, and what a click deletes. Settings, Forge Cloud keys
@@ -63,11 +64,12 @@ CLEARABLE: dict[str, dict] = {
     "usage": {"also": [], "what": "Usage history. Today's and this month's quota counts start again from zero."},
     "api_keys": {"also": [], "what": "Every provider key people saved for themselves (My key). They add them again."},
     "password_requests": {"also": [], "what": "Every forgot-password request, open or answered."},
+    "error_reports": {"also": [], "what": "Every error in the error log."},
     "users": {"also": ["chats", "messages", "agent_runs", "run_steps", "projects", "project_versions", "version_files",
                        "file_blobs", "api_keys", "usage", "refresh_tokens", "password_requests"],
               "what": "Every account that is not an admin, with all their chats, projects, keys and usage. Admin accounts stay."},
 }
-ALL_ORDER = ["chats", "projects", "usage", "api_keys", "password_requests", "users", "file_blobs"]
+ALL_ORDER = ["chats", "projects", "usage", "api_keys", "password_requests", "error_reports", "users", "file_blobs"]
 SKIP_IN_BACKUP = {"refresh_tokens"}   # sign-in sessions: useless in a backup, and better not copied
 
 
@@ -90,7 +92,10 @@ def alerts(db: Session = Depends(get_db)):
     with engine.connect() as conn:
         size = dbusage.size_bytes(conn)
     requests_open = db.scalar(select(func.count()).select_from(PasswordRequest).where(PasswordRequest.status == "open")) or 0
-    return {"database": dbusage.summary(size), "password_requests_open": requests_open}
+    day_ago = _now() - timedelta(days=1)
+    errors_day = db.scalar(select(func.count()).select_from(ErrorReport).where(ErrorReport.last_seen >= day_ago)) or 0
+    metrics.note_database_size(size)
+    return {"database": dbusage.summary(size), "password_requests_open": requests_open, "errors_24h": errors_day}
 
 
 # ---------------------------------------------------------------- database page
@@ -245,6 +250,7 @@ CLEAR = {
     "usage": lambda db: {"usage": _n(db, delete(Usage))},
     "api_keys": lambda db: {"api_keys": _n(db, delete(ApiKey))},
     "password_requests": lambda db: {"password_requests": _n(db, delete(PasswordRequest))},
+    "error_reports": lambda db: {"error_reports": _n(db, delete(ErrorReport))},
     "users": _clear_users,
 }
 

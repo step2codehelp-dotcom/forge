@@ -67,6 +67,11 @@ async function raw(path, opts) {
   }
 }
 
+/** Puts an error in the admin console's error log (POST /api/errors, no sign-in needed). Never throws. */
+export function reportError(report) {
+  return raw('/api/errors', { method: 'POST', body: report, auth: false, timeout: 10000 }).catch(() => null);
+}
+
 function saveSession(data) {
   access = data.access_token;
   refreshStore.set(data.refresh_token);

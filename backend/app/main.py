@@ -1,6 +1,7 @@
 """Forge API."""
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
@@ -8,15 +9,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from . import __version__, bootstrap, monitoring
+from . import __version__, bootstrap, errorlog, metrics, monitoring
 from .config import get_settings
 from .db import engine
 from .ai import gateway, registry
-from .routers import admin, admin_data, ai, auth, chats, keys, projects, runs, search
+from .routers import admin, admin_data, admin_monitor, ai, auth, chats, keys, monitor, projects, runs, search
 
 settings = get_settings()
 settings.check_production()
 monitoring.init(settings, __version__)
+errorlog.install_log_handler()   # errors Forge logs go to the admin console's error log too
 
 
 log = logging.getLogger("forge")
@@ -54,6 +56,24 @@ app.add_middleware(
 
 
 @app.middleware("http")
+async def measure(request: Request, call_next):
+    """Counts and times every request for /api/metrics and the Monitoring page, and puts errors nobody
+    caught in the error log."""
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as e:
+        route = getattr(request.scope.get("route"), "path", None)
+        metrics.observe_request(request.method, route, 500, time.perf_counter() - start)
+        errorlog.report_exception(e, where=f"{request.method} {route or request.url.path}")
+        raise
+    route = getattr(request.scope.get("route"), "path", None)
+    metrics.observe_request(request.method, route, response.status_code, time.perf_counter() - start)
+    metrics.used_database(route)
+    return response
+
+
+@app.middleware("http")
 async def limit_body_size(request: Request, call_next):
     length = request.headers.get("content-length")
     if length and length.isdigit() and int(length) > settings.max_request_bytes:
@@ -88,3 +108,5 @@ app.include_router(runs.router)
 app.include_router(search.router)
 app.include_router(admin.router)
 app.include_router(admin_data.router)
+app.include_router(admin_monitor.router)
+app.include_router(monitor.router)

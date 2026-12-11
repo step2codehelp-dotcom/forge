@@ -1,14 +1,15 @@
 // Start-up: restore or ask for sign-in, load chats, then start the app.
-import { api as serverApi, setTokenStore } from './api.js';
+import { api as serverApi, setTokenStore, reportError } from './api.js';
 import { noAccount } from './no-account.js';
 import { desktopTokenStore } from './desktop-session.js';
 import { withOfflineCopy } from './desktop-offline.js';
 import { showAuth, showPasswordChange } from './auth.js';
 import { createSync } from './sync.js';
 import { startApp } from './app.js';
-import { initMonitoring } from './monitoring.js';
+import { initMonitoring, initErrorLog } from './monitoring.js';
 
-initMonitoring();   // only does something when VITE_SENTRY_DSN is set
+initErrorLog(reportError);   // uncaught errors go to the admin console's error log
+initMonitoring();            // Sentry: only does something when VITE_SENTRY_DSN is set
 
 // The desktop app can run without an account: then `api` is the local database (no-account.js),
 // with the same methods as the server API. "Sign in" in the sidebar leaves that mode.

@@ -15,7 +15,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import appsettings
+from .. import appsettings, metrics
 from ..ai import gateway, limits, registry
 from ..ai.errors import FALLBACK_CODES, GatewayError
 from ..ai.secrets import KeyStoreUnavailable, UnsafeUrl, check_base_url, decrypt
@@ -169,6 +169,7 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
         target = None
         final_usage = None    # token counts reported by the provider
         out_chars = 0         # answer text sent so far
+        outcome = "stopped"   # for /api/metrics: ok, an error code, or stopped (the person left)
         try:
             with limits.streams.hold(user_id, stream_limit):
                 if admin_settings["maintenance"] and not is_admin:
@@ -224,16 +225,20 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                                              "Switch to My key or Local, or try again later.")
                             raise
                         log.info("forge cloud fallback from %s: %s", t.model, e.code)
+                        metrics.observe_fallback()
                         yield sse({"type": "notice", "text": f"{t.label} is busy, so Forge Cloud switched to the next model."})
                 done["usage"] = final_usage or _estimate(messages, out_chars)
                 if mode == "platform":
                     done["quota"] = await asyncio.to_thread(limits.quota_status, user_id)
+                outcome = "ok"
                 yield sse(done)
         except GatewayError as e:
+            outcome = e.code
             ev = e.event()
             ev["partial"] = bool(out_chars)
             yield sse(ev)
         except Exception:  # noqa: BLE001 - the stream must end with an event, never a broken connection
+            outcome = "server_error"
             log.exception("AI stream failed")
             yield sse({"type": "error", "code": "provider_down", "message": "Something went wrong on the Forge server.",
                        "partial": bool(out_chars)})
@@ -241,6 +246,7 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
             # A prompt counts (and is recorded) only if some answer arrived. Not awaited: this also runs
             # when the user closed the connection and the stream was cancelled.
             usage = (final_usage or _estimate(messages, out_chars)) if out_chars else None
+            metrics.observe_answer(mode, outcome, usage)
             if row_id is not None or usage is not None:
                 asyncio.get_running_loop().run_in_executor(None, partial(_record, row_id, user_id, mode, target, usage))
 

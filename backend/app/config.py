@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     sentry_dsn: str = ""
     sentry_traces_rate: float = 0.0   # share of requests to time (0 to 1); 0 = errors only
 
+    # ---------------------------------------------------------------- Grafana (/api/metrics)
+    # A token Grafana sends to read /api/metrics. Optional: the admin console (Monitoring) can make one instead.
+    metrics_token: str = ""
+
     # ---------------------------------------------------------------- Web search (Phase 3)
     # Set one of these to turn on the Sources tab. SearXNG is free and self-hosted.
     searxng_url: str = ""

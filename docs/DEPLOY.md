@@ -131,15 +131,17 @@ Open forge-web's address followed by `/admin/` (for example `https://forge-web-x
 - **Users**: search, see each person's Forge Cloud use, add accounts (Forge makes a password you hand over), reset passwords, turn accounts off or on, make admins, delete accounts.
 - **Limits and access**: prompts per day, tokens per day, tokens per month and answers at once, for everyone and per person (empty = no limit). Sign-up open or invite-only; allow or hide **My key** and **Local**; the Forge test model.
 - **System**: maintenance mode with a message (people can read their chats but can't start answers; you still can), plus database, gateway, queue, memory and settings checks.
+- **Monitoring**: requests, server errors, response time, memory (against Render's 512 MB) and AI answers for the last hour, 6 hours or 24 hours, with a **Numbers** table of every value. The numbers live in the server's memory, so they start again after a restart or redeploy; connect Grafana (section 5b) to keep 14 days. This page never wakes the database.
+- **Errors**: errors from the server, the website and the Windows app, the same error listed once with a count, its stack trace and where it happened. **Mark fixed** removes one; the newest 200 are kept. Prompts, code, keys and email addresses are removed before anything is saved. The **Errors** menu item shows how many came in during the last 24 hours.
 - **Audit log**: every change made in the console, who made it and when. Passwords and keys are never written to it.
 - **Database**: how full the database is (a warning shows on every console page from 80%), each table's rows and size, **Download backup** (one JSON file with every table except sign-in sessions; it holds password hashes and encrypted keys, so keep it private), and deleting data one table at a time or all at once. Deleting asks for `DELETE` and your admin password, keeps admin accounts, settings, Forge Cloud keys and the audit log, and can't be undone.
 - **Password requests**: "Forgot password?" on the sign-in screen sends a request that appears at the top of **Users** (and, with `RESEND_API_KEY`, in the `SUPPORT_EMAIL` inbox). **Make temporary password** shows the password and a ready-to-send email; at their next sign-in Forge asks them to choose their own.
 
 Forgot the admin password: set `ADMIN_PASSWORD` to a new one and `ADMIN_PASSWORD_RESET=1` on Render, let it redeploy once, then delete `ADMIN_PASSWORD_RESET`. If `ADMIN_EMAIL` belongs to an account that already exists, Forge makes it the admin with `ADMIN_PASSWORD`.
 
-## 5b. Uptime monitor and error reports
+## 5b. Uptime monitor, error log and Grafana
 
-**Uptime monitor** (free, for example UptimeRobot). Create three HTTP monitors:
+**Uptime monitor** (free, for example UptimeRobot). It emails you when the site is down. Create three HTTP monitors:
 
 | Monitor | Address | Every | Why |
 |---|---|---|---|
@@ -150,12 +152,42 @@ Forgot the admin password: set `ADMIN_PASSWORD` to a new one and `ADMIN_PASSWORD
 - The API monitor uses about 744 of Render's 750 free hours a month, so it only works for **one** free web service. Static sites such as forge-web don't use these hours.
 - `/api/health` without `?db=1` does not touch the database, so Neon can still sleep between the hourly checks.
 
-**Error reports** (free, Sentry). Create a Sentry account, then two projects: **FastAPI** for the API and **Browser JavaScript** for the web app. Each project has a DSN (Settings, Client Keys).
+**Error log** (built in, nothing to set up). Errors from the API, the website and the Windows app appear in the admin console under **Errors**. The website and the app send at most 5 a page, and the API accepts at most 10 a minute from one address.
+
+**Sentry** (optional, free plan with a monthly limit). Only if you want error emails and Sentry's tools as well. Create a Sentry account, then two projects: **FastAPI** for the API and **Browser JavaScript** for the web app. Each project has a DSN (Settings, Client Keys).
 
 - Render: set `SENTRY_DSN` to the FastAPI project's DSN.
 - forge-web (Render → Environment): set `VITE_SENTRY_DSN` to the browser project's DSN, then redeploy it (it is read when the site is built).
 
-Without these, no error reports are sent anywhere. With them, a report has the error, its stack trace and the request's method and path. Forge strips everything else before sending: no prompts or code, no provider keys, no sign-in tokens or cookies, no email addresses, no local variable values, no console output and nothing typed. Text that looks like a key is masked. Sentry's free plan has a monthly error limit; check its pricing page.
+What leaves Forge, to Sentry or into the error log: the error, its stack trace and the request's method and path. Never prompts or code, provider keys, sign-in tokens or cookies, email addresses, local variable values, console output or anything typed. Text that looks like a key is masked.
+
+### Monitoring with Grafana (optional, free)
+
+Grafana Cloud's **free plan has no time limit**: it keeps 14 days of history and allows 10,000 series (Forge uses a few hundred). When you sign up you get a 14-day trial of the paid plan; after it ends the account moves to the free plan by itself and keeps working. The admin console's **Monitoring** page works without Grafana; Grafana adds history past restarts, a bigger dashboard and email alerts.
+
+Grafana reads `/api/metrics` on your API once a minute. It only sees totals (requests per route, errors, response times, memory, AI answers and tokens per mode, database size, number of accounts): never chats, prompts, emails or anything about one person. Reading it never wakes the database. It does keep Render awake, like the API monitor above, so it uses no extra hours.
+
+1. Create a free account at [grafana.com](https://grafana.com) and a stack (any name and region).
+2. Admin console, **Monitoring**, **Grafana**: press **Make a token** and copy it (it is shown once). Copy the **Address for Grafana** too: `https://<your-service>.onrender.com/api/metrics`.
+3. In Grafana: **Connections**, **Add new connection**, search for **Metrics Endpoint**, and create a scrape job:
+   - Name: `forge`
+   - Scrape job URL: the address from step 2
+   - Scrape interval: 1 minute
+   - Authentication: **Bearer**, with the token from step 2 (or **Basic** with any username and the token as the password)
+   - Press **Test connection**, then **Save scrape job**. Within a few minutes the console's Grafana card says **Connected**.
+4. **Dashboards**, **New**, **Import**: upload [`docs/grafana/forge-dashboard.json`](grafana/forge-dashboard.json) and pick your stack's Prometheus data source (`grafanacloud-<stack>-prom`).
+5. Copy the dashboard's address and paste it in the console (**Add the dashboard link**), so **Open in Grafana** takes you straight there.
+6. Optional alerts: **Alerting**, **Alert rules**, **New alert rule**, with the Prometheus data source and one of these queries. Grafana emails your account's address.
+
+| Alert | Query | Fire when |
+|---|---|---|
+| API not answering | `absent_over_time(forge_build_info[5m])` | it has a value (no numbers for 5 minutes) |
+| Memory nearly full | `max(forge_process_resident_memory_bytes)` | above `450000000` (Render stops the service at 512 MB) |
+| Database nearly full | `max(forge_database_size_bytes) / max(forge_database_size_limit_bytes)` | above `0.8` |
+| Server errors | `sum(increase(forge_http_requests_total{status="5xx"}[15m]))` | above `5` |
+| AI answers failing | `sum(increase(forge_ai_answers_total{outcome!~"ok\|stopped"}[15m]))` | above `10` |
+
+Lost the token or think someone has it: **Make a new token** (the old one stops working at once) and paste the new one into the scrape job. **Remove** turns `/api/metrics` off (it answers 404). Instead of a console token you can set `METRICS_TOKEN` on Render; the console then shows "Set on the server".
 
 ## 6. Load testing the deployed API (optional)
 
@@ -168,42 +200,57 @@ cd forge\loadtest
 
 Each run creates about 30 test accounts and a few thousand rows in Neon. A 10-minute run uses roughly 0.2 CU-hours. Expect slower responses than a local run: the free plan has a tenth of one CPU.
 
-## 7. Weekly backup to Cloudflare R2
+## 7. Weekly database backup
 
-This optional backup is the only part of Forge that uses Cloudflare (R2 storage, free up to 10 GB). Skip it if you don't want a Cloudflare account.
-
-Neon's free plan keeps only a short history, so Forge backs up the database once a week with a GitHub Action (`.github/workflows/backup.yml`). Each run:
+Neon's free plan keeps only a short history, so Forge backs up the database every Saturday with a GitHub Action (`.github/workflows/backup.yml`). Each run:
 
 1. Dumps the database with `pg_dump`. The row count of every table is taken from the same snapshot.
-2. Restores the dump into an empty Postgres inside the job and checks that every table has exactly the same number of rows. If not, the run fails and nothing is uploaded, and GitHub emails you.
-3. Encrypts the dump with your passphrase (AES-256) and uploads it to R2, with the row counts next to it.
+2. Restores the dump into an empty Postgres inside the job and checks that every table has exactly the same number of rows. If not, the run fails, nothing is kept, and GitHub emails you.
+3. Encrypts the dump with your passphrase (AES-256) and keeps it:
+   - **without Cloudflare**: as a file on the run (Actions, the run, **Artifacts**) for 90 days. The row counts are encrypted too.
+   - **with Cloudflare R2** (optional, free up to 10 GB): in your R2 bucket, kept as long as you like.
 
-**Set it up once:**
+Until the two secrets below are set, each run only says "Backups are off" and passes.
 
-1. Cloudflare dashboard, **R2**: create a bucket, for example `forge-backups` (R2's free plan includes 10 GB). Under **Manage API tokens**, create a token with **Object Read & Write** on that bucket only. Note the Access Key ID, the Secret Access Key and your Account ID.
-2. In the bucket's settings, add a lifecycle rule: delete objects with the prefix `backups/` after 60 days. That keeps about 8 weekly backups.
-3. Make a long random passphrase for the backups and keep it in your password manager. **Without it, the backups can't be opened**, and GitHub won't show it to you again.
-4. GitHub repository, **Settings, Secrets and variables, Actions**: add these repository secrets:
+**Set it up once (required):**
+
+1. Make a long random passphrase and keep it in your password manager. **Without it, the backups can't be opened**, and GitHub won't show it to you again. The repository is public, so anyone signed in to GitHub can download a run's files: the passphrase is what keeps them private. The run refuses one shorter than 20 characters. This makes a good one in PowerShell:
+
+```powershell
+-join ((48..57) + (65..90) + (97..122) | Get-Random -Count 40 | ForEach-Object { [char]$_ })
+```
+
+2. GitHub repository, **Settings, Secrets and variables, Actions**, **New repository secret**:
 
 | Secret | Value |
 |---|---|
-| `NEON_DIRECT_URL` | Neon's **direct** connection string (not the `-pooler` one): `pg_dump` needs one session for the whole snapshot. |
-| `BACKUP_PASSPHRASE` | The passphrase from step 3. |
-| `R2_ACCOUNT_ID` | Your Cloudflare Account ID. |
-| `R2_BUCKET` | The bucket name. |
-| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | From the R2 token. |
+| `NEON_DIRECT_URL` | Neon's **direct** connection string (Neon, **Connect**, turn off **Connection pooling**; the host has no `-pooler`): `pg_dump` needs one session for the whole snapshot. |
+| `BACKUP_PASSPHRASE` | The passphrase from step 1. |
 
-5. **Actions** tab, **Weekly database backup**, **Run workflow**. Check that it passes and that a file appears in the bucket under `backups/`.
+3. **Actions** tab, **Weekly database backup**, **Run workflow**. Check that it passes and that the run has a file under **Artifacts**.
+
+**Keep backups in Cloudflare R2 instead (optional):**
+
+1. Cloudflare dashboard, **R2**: create a bucket, for example `forge-backups`. Under **Manage API tokens**, create a token with **Object Read & Write** on that bucket only. Note the Access Key ID, the Secret Access Key and your Account ID.
+2. In the bucket's settings, add a lifecycle rule: delete objects with the prefix `backups/` after 60 days. That keeps about 8 weekly backups.
+3. Add four more repository secrets: `R2_ACCOUNT_ID` (your Account ID), `R2_BUCKET` (the bucket name), `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` (from the token). Set all four or none.
+4. Run the workflow again and check that a file appears in the bucket under `backups/`.
 
 GitHub pauses scheduled workflows in a repository with no commits for 60 days. If that happens, re-enable it in the Actions tab.
 
 **Restore a backup** (on Windows; you need [GnuPG](https://gnupg.org) or Git for Windows, and the PostgreSQL 18 command line tools):
 
-1. Download the `.dump.gpg` file and its `.counts.json` from the R2 bucket.
-2. Decrypt it (it asks for the passphrase):
+1. Get the backup:
+   - from a run: Actions, **Weekly database backup**, the run, **Artifacts**, download and unzip it. It holds `forge.dump.gpg` and `forge.dump.counts.json.gpg`.
+   - from R2: download the `.dump.gpg` file and its `.counts.json`.
+2. Decrypt it (it asks for the passphrase). For a backup from a run, decrypt the row counts too:
 
 ```powershell
-gpg -o forge.dump -d forge-YYYY-MM-DD-HHMM.dump.gpg
+gpg -o forge.dump -d forge.dump.gpg
+```
+
+```powershell
+gpg -o forge.dump.counts.json -d forge.dump.counts.json.gpg
 ```
 
 3. In Neon, create a new branch or an empty database to restore into, and copy its **direct** connection string. Never restore over the live database: check the copy first.
@@ -286,7 +333,8 @@ Every change to the app goes out to everyone this way, so try it in the browser 
 | `DAILY_QUOTA` | forge-api | Forge Cloud prompts per person per day (default 20) until the admin console sets limits. Failed prompts don't count. |
 | `PLATFORM_RPM` | forge-api | Forge Cloud requests per minute for everyone together (default 15). Extra requests wait in a queue for up to `QUEUE_MAX_WAIT_S` (default 120). |
 | `MAX_OUTPUT_TOKENS`, `MAX_STREAMS_PER_USER` | forge-api | Longest answer (default 16000) and answers one person can stream at once (default 2; the admin console can change it). |
-| `SENTRY_DSN` | forge-api | Sentry project for API error reports. Empty = none are sent. |
+| `SENTRY_DSN` | forge-api | Optional Sentry project for API errors, as well as the built-in error log. Empty = none are sent to Sentry. |
+| `METRICS_TOKEN` | forge-api | Optional token for Grafana to read `/api/metrics`. Usually left empty: make one in the admin console (Monitoring) instead. Empty and no console token = `/api/metrics` is off. |
 | `SUPPORT_EMAIL` | forge-api | Shown on the sign-in screen's "Forgot password" page; new requests are emailed here when `RESEND_API_KEY` is set. |
 | `RESEND_API_KEY` | forge-api | Optional [Resend](https://resend.com) key for that email. Sign up with the `SUPPORT_EMAIL` address: Resend's test sender only delivers to its own account's address. Render's free plan blocks SMTP, so Forge uses Resend's HTTP API. |
 | `DB_SIZE_LIMIT_MB` | forge-api | The database plan's storage, for the admin console's Database page and its 80% warning. Empty = Neon free (1 GB). |
@@ -296,6 +344,6 @@ Every change to the app goes out to everyone this way, so try it in the browser 
 | `SEARCH_TIMEOUT_S` | forge-api | How long one web search may take (default 12 seconds). |
 | `ALLOW_PRIVATE_URLS` | forge-api | `1` lets "My key" base URLs point at private networks (for self-hosting inside a company). Off in production by default. |
 | `VITE_API_URL` | forge-web | forge-api's address, which the website calls. Built into the site: redeploy forge-web after changing it. |
-| `VITE_SENTRY_DSN` | forge-web | Sentry project for web app error reports. Empty = none are sent. |
+| `VITE_SENTRY_DSN` | forge-web | Optional Sentry project for web app errors, as well as the built-in error log. Empty = none are sent to Sentry. |
 | `VITE_DESKTOP_REPO` | forge-web | The GitHub repository (`owner/name`) whose newest Windows release the home page offers. Default `step2codehelp-dotcom/forge`. `VITE_DESKTOP_DOWNLOAD_URL` with `VITE_DESKTOP_VERSION` sets a fixed link instead. |
 | `NODE_VERSION`, `SKIP_INSTALL_DEPS` | forge-web | Set by `render.yaml`: Node 22, and the build command installs exactly what `package-lock.json` lists. |
