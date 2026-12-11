@@ -569,3 +569,5 @@ h2 em,h1 em{font-style:italic;font-weight:360;color:var(--gold-hi)}
   .frame{transform:none}
   .rv [data-reveal]{opacity:1;transform:none}
 }
+
+.fx-chat+.fx-label{margin-top:10px}

@@ -770,3 +770,14 @@ a.brand{color:inherit;text-decoration:none}
 .kd-tab.on{box-shadow:0 1px 2px rgba(0,0,0,.12),0 0 0 1px color-mix(in srgb,var(--accent) 32%,var(--line))}
 .kd-tab.on .kd-ic{border-radius:50%}
 .paper h1{font:400 30px/1.15 var(--serif);letter-spacing:-.02em}
+
+/* Sidebar: Projects (Code) and Chats (Agent) */
+.history{padding-bottom:8px}
+.hgroup+.hgroup{margin-top:10px}
+.history .hg-head{display:flex;align-items:center;gap:7px;padding:10px 4px 7px 10px}
+.hg-n{color:var(--text-3);opacity:.75;letter-spacing:0}
+.hg-add{margin-left:auto;width:24px;height:24px;border:0;border-radius:7px;background:none;color:var(--text-3);display:grid;place-items:center;cursor:pointer;transition:background .15s,color .15s}
+.hg-add:hover{background:var(--hover);color:var(--text)}
+.hg-add:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.hg-add svg.i{width:14px;height:14px}
+.hg-empty{margin:0;padding:0 10px 4px;font-size:12px;line-height:1.45;color:var(--text-3)}

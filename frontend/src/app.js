@@ -1483,12 +1483,27 @@ function fmtDur(ms) { const s = Math.max(1, Math.round(ms / 1000)); return s < 6
 
 // ---------------------------------------------------------------- rendering: chat
 function renderAll() { renderHistory(); renderTop(); renderMessages(); renderWorkspace(); }
+// The sidebar has two lists: Projects (Code chats: an app with its files and folders) and Chats (Agent
+// chats: research, slides, documents and spreadsheets). Each is newest first and has its own + button.
+const HISTORY_GROUPS = [
+  { mode: 'code', label: 'Projects', add: 'New project', empty: 'Apps and sites you build in Code mode, with their files and folders.' },
+  { mode: 'agent', label: 'Chats', add: 'New chat', empty: 'Research, slides, documents and spreadsheets from Agent mode.' }
+];
 function renderHistory() {
-  $('#history').innerHTML = S.chats.map(c =>
-    '<div class="hitem ' + (c.id === S.cur ? 'on' : '') + '" data-act="chat" data-id="' + c.id + '" title="' + esc(c.title) + '">' +
-    (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : 'sparkles')) +
-    '<span class="t">' + esc(c.title) + '</span>' +
-    '<button class="del" data-act="del-chat" data-id="' + c.id + '" title="Delete chat" aria-label="Delete chat">' + ic('trash') + '</button></div>').join('');
+  const item = c => {
+    const title = c.mode === 'code' && c.title === 'New chat' ? 'New project' : c.title;
+    return '<div class="hitem ' + (c.id === S.cur ? 'on' : '') + '" data-act="chat" data-id="' + c.id + '" title="' + esc(title) + '">' +
+      (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : 'sparkles')) +
+      '<span class="t">' + esc(title) + '</span>' +
+      '<button class="del" data-act="del-chat" data-id="' + c.id + '" title="Delete" aria-label="Delete ' + esc(title) + '">' + ic('trash') + '</button></div>';
+  };
+  $('#history').innerHTML = HISTORY_GROUPS.map(g => {
+    const list = S.chats.filter(c => (c.mode === 'code') === (g.mode === 'code'));
+    return '<section class="hgroup" aria-label="' + g.label + '"><div class="side-label hg-head"><span>' + g.label + '</span>' +
+      (list.length ? '<span class="hg-n">' + list.length + '</span>' : '') +
+      '<button class="hg-add" data-act="new-chat" data-mode="' + g.mode + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
+      (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') + '</section>';
+  }).join('');
 }
 function renderTop() {
   const chat = cur(), m = getModel();
@@ -2316,7 +2331,7 @@ function onClick(e) {
   switch (act) {
     case 'send': if (chat.running) chat.running.cancel(); else send($('#input').value); break;
     case 'sug': $('#input').value = t.dataset.text; send(t.dataset.text); break;
-    case 'new-chat': $('#content').classList.remove('wsfocus'); newChat(); break;
+    case 'new-chat': $('#content').classList.remove('wsfocus'); newChat(t.dataset.mode); break;
     case 'chat': $('#content').classList.remove('wsfocus'); switchChat(t.dataset.id); break;
     case 'del-chat': e.stopPropagation(); deleteChat(t.dataset.id); break;
     case 'mode': setMode(t.dataset.mode); break;
