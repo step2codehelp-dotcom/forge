@@ -181,6 +181,10 @@ export const api = {
   listKeys: () => request('/api/keys'),
   saveKey: (provider, values) => request('/api/keys/' + encodeURIComponent(provider), { method: 'PUT', body: { values: values } }),
   deleteKey: provider => request('/api/keys/' + encodeURIComponent(provider), { method: 'DELETE' }),
+  /** Every chat model the saved key can use: {listed, models: [{id, name}], message, error, suggested}. */
+  keyModels: (provider, fresh) => request('/api/keys/' + encodeURIComponent(provider) + '/models' + (fresh ? '?fresh=1' : ''), { timeout: 30000 }),
+  /** Checks the saved key (and the model): {ok, model_ok, detail}. */
+  testKey: (provider, model) => request('/api/keys/' + encodeURIComponent(provider) + '/test', { method: 'POST', body: { model: model || '' }, timeout: 45000 }),
 
   /** Returns the raw streaming Response (text/event-stream). */
   streamAI: (body, signal) => request('/api/ai/stream', { method: 'POST', body: body, signal: signal, stream: true, timeout: 0 })

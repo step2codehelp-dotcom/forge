@@ -544,7 +544,7 @@ a.brand{color:inherit;text-decoration:none}
 .kd-row .spacer{flex:1}
 .kd-warn{padding:10px 12px;border-radius:10px;background:var(--warn-bg);color:var(--warn);font-size:13px}
 .kd-saved{display:flex;flex-direction:column;gap:8px}
-.kd-key{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) auto auto;align-items:center;gap:8px;padding:10px 10px 10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.kd-key{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) auto auto auto;align-items:center;gap:8px;padding:10px 10px 10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
 .kd-key.on{border-color:color-mix(in srgb,var(--accent) 45%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent)}
 .kd-key .kk-name b{display:block;font-size:13.5px;font-weight:600}
 .kd-key .kk-name code{font:11.5px var(--mono);color:var(--text-3)}
@@ -781,3 +781,22 @@ a.brand{color:inherit;text-decoration:none}
 .hg-add:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .hg-add svg.i{width:14px;height:14px}
 .hg-empty{margin:0;padding:0 10px 4px;font-size:12px;line-height:1.45;color:var(--text-3)}
+
+/* My keys: the provider's model list */
+.km{display:flex;flex-direction:column;gap:8px;margin-top:2px}
+.km-head{display:flex;gap:6px}
+.km-q{flex:1;min-width:0;height:34px;border:1px solid var(--line-2);border-radius:8px;padding:0 10px;background:var(--bg);color:var(--text);font-size:13px}
+.km-q:focus{outline:0;border-color:var(--accent)}
+.km-list{max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:4px;display:flex;flex-direction:column;gap:2px}
+.km-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:7px 9px;border:0;border-radius:7px;background:none;color:var(--text-2);cursor:pointer;font-size:13px;min-width:0}
+.km-item:hover{background:var(--hover);color:var(--text)}
+.km-item:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.km-item.on{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--text)}
+.km-item .km-n{flex:none;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:520}
+.km-item code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:11.5px var(--mono);color:var(--text-3);text-align:right}
+.km-item svg.i{flex:none;width:14px;height:14px;color:var(--accent)}
+.km-free{flex:none;font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:999px;color:var(--ok);background:var(--ok-bg)}
+.km-msg{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;color:var(--text-3);padding:6px 2px}
+.km-msg.bad{color:var(--err)}
+.km small{font-size:12px;color:var(--text-3)}
+@media (max-width:640px){.kd-key{grid-template-columns:minmax(0,1fr) auto auto auto}.kd-key input{grid-column:1/-1;grid-row:2}}

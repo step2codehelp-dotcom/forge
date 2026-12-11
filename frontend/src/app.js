@@ -2117,9 +2117,21 @@ function renderKeys() {
   fillSavedValues();
   const pw = $('#pwForm');
   if (pw) pw.addEventListener('submit', changePassword);
-  $$('[data-byok-model]').forEach(inp => inp.addEventListener('change', () => {
-    settings.byokModels[inp.dataset.byokModel] = inp.value.trim(); saveSettings(); renderTop();
-  }));
+  $$('[data-byok-model]').forEach(inp => {
+    inp.addEventListener('focus', () => loadKeyModels(inp.dataset.byokModel));
+    inp.addEventListener('change', () => {
+      const p = providerInfo(inp.dataset.byokModel);
+      const id = p ? resolveModel(p, inp.value) : inp.value.trim();
+      inp.value = id;
+      const problem = p && id ? modelProblem(p, id) : null;
+      if (problem) { toast(problem); inp.value = byokModelFor(p); return; }   // back to the model in use
+      settings.byokModels[inp.dataset.byokModel] = id; saveSettings(); renderTop();
+    });
+  });
+  const kq = $('#kmQ');
+  if (kq) kq.addEventListener('input', () => { keyForm.kmQ = kq.value; const p = providerInfo($('#kmBox').dataset.pid); if (p) $('#kmList').innerHTML = kmListHTML(p); });
+  const kb = $('#kmBox');
+  if (kb) { loadKeyModels(kb.dataset.pid); const sel = $('#kmList .km-item.on'); if (sel) sel.scrollIntoView({ block: 'nearest' }); }
 }
 function cloudPaneHTML(pl) {
   const q = pl.quota, on = getModel().mode === 'platform';
@@ -2180,7 +2192,8 @@ function keysPaneHTML(saved) {
       const on = (S.modelId || '').indexOf('key:' + p.id + ':') === 0;
       return '<div class="kd-key' + (on ? ' on' : '') + '"><div class="kk-name"><b>' + esc(p.name) + '</b><code>' + (p.last4 ? 'key ••••' + esc(p.last4) : 'saved') + '</code></div>' +
         '<input type="text" list="dl-' + esc(p.id) + '" data-byok-model="' + esc(p.id) + '" value="' + esc(byokModelFor(p)) + '" placeholder="' + esc(p.model_placeholder) + '" spellcheck="false" aria-label="' + esc(p.name) + ' model">' +
-        '<datalist id="dl-' + esc(p.id) + '">' + p.models.map(m => '<option value="' + esc(m.id) + '">' + esc(m.name + (m.code ? ' · Recommended for code' : '')) + '</option>').join('') + '</datalist>' +
+        '<datalist id="dl-' + esc(p.id) + '">' + modelOptions(p) + '</datalist>' +
+        (canListKey(p) ? '<button class="btn" data-act="test-key" data-id="' + esc(p.id) + '" title="Check the key and the model">Test</button>' : '') +
         '<button class="btn' + (on ? '' : ' primary') + '" data-act="use-key" data-id="' + esc(p.id) + '">' + (on ? 'In use' : 'Use') + '</button>' +
         '<button class="btn ghost danger" data-act="del-key" data-id="' + esc(p.id) + '" title="Remove this key" aria-label="Remove the ' + esc(p.name) + ' key">' + ic('trash') + '</button></div>';
     }).join('') + '</div>';
@@ -2206,12 +2219,15 @@ function keysPaneHTML(saved) {
     h += '<div class="kd-form"><div class="kd-form-head"><b>' + esc(prov.name) + '</b>' + (isSaved(prov) ? '<span class="pill live">Key saved</span>' : '') + '</div>' +
       (onPc ? prov.fields.filter(f => f.name === 'api_key') : prov.fields).map(fieldHTML).join('') +
       '<div class="field"><label for="kModel">Model</label><input type="text" id="kModel" list="dl-new" value="' + esc(byokModelFor(prov)) + '" placeholder="' + esc(prov.model_placeholder) + '" spellcheck="false">' +
-      '<datalist id="dl-new">' + prov.models.map(m => '<option value="' + esc(m.id) + '">' + esc(m.name + (m.code ? ' · Recommended for code' : '')) + '</option>').join('') + '</datalist>' +
-      '<small>' + esc(prov.models.length ? 'Pick a suggestion or type any model id ' + prov.name + ' offers.' : 'Type the model id.') + '</small></div>' +
+      '<datalist id="dl-new">' + modelOptions(prov) + '</datalist>' +
+      (canListKey(prov) ? '<div class="km" id="kmBox" data-pid="' + esc(prov.id) + '">' + kmBoxHTML(prov) + '</div>'
+        : '<small>' + esc((onPc ? '' : here ? '' : 'Save the key to see every model ' + prov.name + ' offers. ') + (prov.models.length ? 'Pick a suggestion or type a model id (not its display name).' : 'Type the model id.')) + '</small>') + '</div>' +
       (prov.note ? '<div class="note">' + esc(prov.note) + '</div>' : '') +
       (DK.enabled ? DK.keyWhereHTML(prov) : '') +
       (here ? '<small class="muted">Leave the key empty to keep the one you saved.</small>' : '') +
-      '<div class="row-end"><button class="btn primary" data-act="save-key"' + (keyForm.busy ? ' disabled' : '') + '>' + (keyForm.busy ? 'Saving…' : (here ? 'Update key' : 'Save key')) + '</button></div></div>';
+      '<div class="kd-status' + (keyForm.status && keyForm.status.pid === prov.id ? ' ' + keyForm.status.kind : '') + '" id="kdKey" role="status">' + (keyForm.status && keyForm.status.pid === prov.id ? esc(keyForm.status.text) : '') + '</div>' +
+      '<div class="row-end">' + (canListKey(prov) ? '<button class="btn" data-act="test-key" data-id="' + esc(prov.id) + '"' + (keyForm.busy ? ' disabled' : '') + '>Test key</button>' : '') +
+      '<button class="btn primary" data-act="save-key"' + (keyForm.busy ? ' disabled' : '') + '>' + (keyForm.busy ? 'Saving…' : (here ? 'Update key' : 'Save key')) + '</button></div></div>';
   }
   return h;
 }
@@ -2230,14 +2246,133 @@ function localPaneHTML() {
     '<button class="btn' + (on ? '' : ' primary') + '" data-act="use-model" data-id="local">' + (on ? ic('check') + 'In use' : 'Use local model') + '</button></div>' +
     (DK.enabled ? DK.serverPaneHTML(S.modelId === 'local:server') : '');
 }
+// ---- My keys: the provider's own model list (keys saved on the server) and the Test button.
+// Providers list every chat model a key can use; the list is fetched with the person's own key on the
+// server and kept for the session. A display name typed or pasted in ("NVIDIA: Nemotron …") becomes its id.
+const keyModels = {};   // provider id -> { state: 'loading' | 'ok' | 'none' | 'error', models: [{id, name}], message }
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,127}$/;
+const NAME_NOT_ID = v => '“' + v + '” looks like a model\'s name, not its id. Pick the model from the list, or type its id (for example openai/gpt-4o-mini).';
+const isFree = m => /:free$/i.test(m.id) || /\(free\)/i.test(m.name || '');
+function canListKey(p) { return !!(p && p.saved && hooks.api && hooks.api.keyModels && !(DK.enabled && DK.keyWhere(p) === 'pc')); }
+function knownModels(p) { const km = keyModels[p.id]; return km && km.state === 'ok' && km.models.length ? km.models : null; }
+function modelOptions(p) {
+  const list = knownModels(p) || p.models.map(m => ({ id: m.id, name: m.name + (m.code ? ' · Recommended for code' : '') }));
+  return list.map(m => '<option value="' + esc(m.id) + '">' + esc(m.name || '') + '</option>').join('');
+}
+function resolveModel(p, value) {
+  const v = (value || '').trim();
+  if (!v) return v;
+  const all = (knownModels(p) || []).concat(p.models);
+  if (all.some(m => m.id === v)) return v;
+  const low = v.toLowerCase();
+  const named = all.find(m => m.name && m.name.toLowerCase() === low);
+  return named ? named.id : v;
+}
+function modelProblem(p, id) {
+  if (!MODEL_ID_RE.test(id)) return NAME_NOT_ID(id);
+  const known = knownModels(p);
+  if (known && !known.some(m => m.id === id)) return '“' + id + '” isn\'t one of ' + p.name + '\'s chat models. Pick one from the list.';
+  return null;
+}
+function setKeyStatus(pid, kind, text) {
+  keyForm.status = { pid: pid, kind: kind, text: text };
+  const el = $('#kdKey');
+  if (el && keyForm.provider === pid) { el.className = 'kd-status' + (kind ? ' ' + kind : ''); el.textContent = text; }
+}
+async function loadKeyModels(pid, fresh) {
+  const p = providerInfo(pid);
+  if (!canListKey(p)) return null;
+  const cur = keyModels[pid];
+  if (cur && !fresh) return cur;     // after an error, only "Try again" asks again
+  keyModels[pid] = { state: 'loading', models: [], message: '' };
+  paintKeyModels(pid);
+  try {
+    const r = await hooks.api.keyModels(pid, fresh);
+    keyModels[pid] = r.error ? { state: 'error', models: [], message: r.message } : !r.listed ? { state: 'none', models: [], message: r.message } : { state: 'ok', models: r.models || [], message: '' };
+  } catch (e) {
+    keyModels[pid] = { state: 'error', models: [], message: (e && e.message) || 'Couldn\'t get the model list.' };
+  }
+  paintKeyModels(pid);
+  return keyModels[pid];
+}
+function paintKeyModels(pid) {
+  const p = providerInfo(pid);
+  if (!p) return;
+  const dl = document.getElementById('dl-' + pid);
+  if (dl) dl.innerHTML = modelOptions(p);
+  const box = $('#kmBox');
+  if (box && box.dataset.pid === pid) {
+    const q = $('#kmQ'), hadFocus = q && document.activeElement === q;
+    $('#dl-new').innerHTML = modelOptions(p);
+    box.innerHTML = kmBoxHTML(p);
+    const nq = $('#kmQ');
+    if (nq) { nq.addEventListener('input', () => { keyForm.kmQ = nq.value; $('#kmList').innerHTML = kmListHTML(p); }); if (hadFocus) nq.focus(); }
+  }
+}
+function kmBoxHTML(p) {
+  const km = keyModels[p.id];
+  if (!km || km.state === 'loading') return '<div class="km-msg"><span class="spin"></span>Getting the models your ' + esc(p.name) + ' key can use…</div>';
+  if (km.state === 'error') return '<div class="km-msg bad">' + esc(km.message) + ' <button class="mini" data-act="km-retry" data-id="' + esc(p.id) + '">Try again</button></div>';
+  if (km.state === 'none') return '<div class="km-msg">' + esc(km.message || p.name + ' doesn\'t publish a model list. Type the model id.') + '</div>';
+  const free = km.models.filter(isFree).length;
+  return '<div class="km-head"><input type="search" id="kmQ" class="km-q" value="' + esc(keyForm.kmQ || '') + '" placeholder="Search ' + km.models.length + ' models' + (free ? ' (type “free” for the ' + free + ' free ones)' : '') + '" spellcheck="false" aria-label="Search ' + esc(p.name) + ' models">' +
+    '<button class="mini" data-act="km-retry" data-id="' + esc(p.id) + '" title="Ask ' + esc(p.name) + ' again">' + ic('refresh') + '</button></div>' +
+    '<div class="km-list" id="kmList" role="listbox" aria-label="' + esc(p.name) + ' models">' + kmListHTML(p) + '</div>' +
+    '<small>Click a model to use it. Only chat models are listed.</small>';
+}
+function kmListHTML(p) {
+  const km = keyModels[p.id];
+  const q = (keyForm.kmQ || '').trim().toLowerCase();
+  const sel = ($('#kModel') && $('#kModel').value.trim()) || byokModelFor(p);
+  const list = km.models.filter(m => !q || (m.id + ' ' + (m.name || '') + (isFree(m) ? ' free' : '')).toLowerCase().indexOf(q) >= 0);
+  if (!list.length) return '<div class="km-msg">No model matches “' + esc(keyForm.kmQ) + '”.</div>';
+  return list.map(m => '<button class="km-item' + (m.id === sel ? ' on' : '') + '" role="option" aria-selected="' + (m.id === sel) + '" data-act="km-pick" data-id="' + esc(p.id) + '" data-model="' + esc(m.id) + '">' +
+    '<span class="km-n">' + esc(m.name || m.id) + '</span>' + (isFree(m) ? '<span class="km-free">Free</span>' : '') + (m.name ? '<code>' + esc(m.id) + '</code>' : '') +
+    (m.id === sel ? ic('check') : '') + '</button>').join('');
+}
+function pickKeyModel(pid, id) {
+  const p = providerInfo(pid);
+  if (!p || !id) return;
+  const values = {};
+  $$('#keysBody [data-field]').forEach(inp => { const v = inp.value.trim(); if (v) values[inp.dataset.field] = v; });
+  settings.byokModels[pid] = id; saveSettings();
+  S.modelId = 'key:' + pid + ':' + id; fixModelChoice(); renderTop(); scheduleSave();
+  keyForm.status = { pid: pid, kind: 'ok', text: id + ' is selected. Your answers now use it.' };
+  renderKeysKeepingInput(values, id);
+  toast(getModel().name + ' is selected');
+}
+async function testKey(pid) {
+  const p = providerInfo(pid);
+  if (!p || !hooks.api.testKey) return;
+  const row = document.querySelector('[data-byok-model="' + pid + '"]');
+  const raw = keyForm.provider === pid && $('#kModel') ? $('#kModel').value : row ? row.value : byokModelFor(p);
+  const model = resolveModel(p, raw);
+  if (model && !MODEL_ID_RE.test(model)) { setKeyStatus(pid, 'bad', NAME_NOT_ID(model)); if (keyForm.provider !== pid) toast(NAME_NOT_ID(model)); return; }
+  setKeyStatus(pid, '', 'Testing your ' + p.name + ' key…');
+  try {
+    const r = await hooks.api.testKey(pid, model);
+    const kind = r.ok && r.model_ok !== false ? 'ok' : 'bad';
+    setKeyStatus(pid, kind, r.detail);
+    if (keyForm.provider !== pid) toast(r.detail);
+    if (r.ok) { delete keyModels[pid]; loadKeyModels(pid); }    // the test refreshed the list on the server
+  } catch (e) {
+    setKeyStatus(pid, 'bad', (e && e.message) || 'Couldn\'t test the key.');
+    if (keyForm.provider !== pid) toast((e && e.message) || 'Couldn\'t test the key.');
+  }
+}
 async function saveKey() {
   const prov = providerInfo(keyForm.provider);
   if (!prov || keyForm.busy) return;
   const values = {};
   $$('#keysBody [data-field]').forEach(inp => { const v = inp.value.trim(); if (v) values[inp.dataset.field] = v; });
-  const model = ($('#kModel').value || '').trim();
-  if (!model) { toast('Enter a model id'); $('#kModel').focus(); return; }
-  if (DK.enabled && DK.keyWhere(prov) === 'pc') {
+  let model = resolveModel(prov, $('#kModel').value);
+  const onPcKey = DK.enabled && DK.keyWhere(prov) === 'pc';
+  // Keys saved on the server are saved even with a missing or wrong model: the provider's list comes next.
+  if (onPcKey || !hooks.api.keyModels) {
+    if (!model) { toast('Enter a model id'); $('#kModel').focus(); return; }
+    if (!MODEL_ID_RE.test(model)) { setKeyStatus(prov.id, 'bad', NAME_NOT_ID(model)); $('#kModel').focus(); return; }
+  }
+  if (onPcKey) {
     // Kept on this PC: Windows Credential Manager, then a quick check with the provider.
     if (!values.api_key && !DK.pcSaved(prov.id)) { toast('Enter the API key'); const k = $('#keysBody [data-field="api_key"]'); if (k) k.focus(); return; }
     keyForm.busy = true; renderKeysKeepingInput(values, model);
@@ -2258,11 +2393,22 @@ async function saveKey() {
   keyForm.busy = true; renderKeysKeepingInput(values, model);
   try {
     await hooks.api.saveKey(prov.id, values);
-    settings.byokModels[prov.id] = model; saveSettings();
     await loadCatalog();
     await loadSavedValues();
-    S.modelId = 'key:' + prov.id + ':' + model; fixModelChoice(); renderTop(); scheduleSave();
-    toast(prov.name + ' key saved. ' + model + ' is selected');
+    delete keyModels[prov.id];                 // a new key can see other models
+    const km = await loadKeyModels(prov.id);
+    const p = providerInfo(prov.id) || prov;
+    model = resolveModel(p, model);            // a display name found in the provider's list becomes its id
+    const problem = model ? modelProblem(p, model) : (km && km.state === 'ok' ? 'Pick a model from the list.' : 'Type the model id to use.');
+    if (problem) {
+      setKeyStatus(prov.id, 'bad', 'Key saved. ' + problem);
+      toast(prov.name + ' key saved. Now pick a model');
+    } else {
+      settings.byokModels[prov.id] = model; saveSettings();
+      S.modelId = 'key:' + prov.id + ':' + model; fixModelChoice(); renderTop(); scheduleSave();
+      setKeyStatus(prov.id, km && km.state === 'error' ? 'bad' : 'ok', 'Key saved. ' + model + ' is selected.' + (km && km.state === 'error' ? ' But ' + prov.name + ' said: ' + km.message : ''));
+      toast(prov.name + ' key saved. ' + model + ' is selected');
+    }
   } catch (e) {
     toast(e && e.message ? e.message : 'Couldn\'t save the key');
   } finally {
@@ -2371,10 +2517,13 @@ function onClick(e) {
     case 'dl-xlsx': if (ws.sheet) exportFile(() => exportXlsx(sheetForExport(ws.sheet)), safeName(ws.sheet.title, 'spreadsheet') + '.xlsx'); break;
     case 'open-settings': if (t.dataset.provider) keyForm.provider = t.dataset.provider; $('#menu').classList.remove('open'); openSettings(t.dataset.provider ? 'keys' : t.dataset.tab); break;
     case 'keys-tab': keyForm.tab = t.dataset.tab; renderKeys(); break;
-    case 'pick-provider': keyForm.provider = t.dataset.id; renderKeys(); { const f = $('#keysBody [data-field]'); if (f) f.focus(); } break;
+    case 'pick-provider': keyForm.provider = t.dataset.id; keyForm.kmQ = ''; renderKeys(); { const f = $('#keysBody [data-field]'); if (f) f.focus(); } break;
     case 'use-model': if (t.dataset.id === 'local') saveLocalSettings(); S.modelId = t.dataset.id; fixModelChoice(); renderTop(); scheduleSave(); closeSettings(); toast(getModel().name + ' is selected'); break;
     case 'close-settings': closeSettings(); break;
     case 'save-key': saveKey(); break;
+    case 'test-key': testKey(t.dataset.id); break;
+    case 'km-pick': pickKeyModel(t.dataset.id, t.dataset.model); break;
+    case 'km-retry': loadKeyModels(t.dataset.id, true); break;
     case 'del-key': deleteKey(t.dataset.id); break;
     case 'use-key': { const p = providerInfo(t.dataset.id); if (p) { S.modelId = 'key:' + p.id + ':' + byokModelFor(p); fixModelChoice(); renderTop(); scheduleSave(); closeSettings(); toast(getModel().name + ' is selected'); } break; }
     case 'save-local': saveLocalSettings(); toast('Saved'); break;

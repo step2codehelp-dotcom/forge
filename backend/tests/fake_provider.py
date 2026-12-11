@@ -57,6 +57,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.rstrip("/") in ("/api/tags",):
             return self._json(200, {"models": [{"name": "fake-coder:latest"}]})
         if self.path.rstrip("/").endswith("/models"):
+            Handler.requests.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": None})
             return self._json(200, {"object": "list", "data": [{"id": "fake-coder", "object": "model"}]})
         self._json(404, {"error": {"message": "not found"}})
 

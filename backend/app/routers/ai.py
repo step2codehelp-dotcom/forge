@@ -106,7 +106,8 @@ async def _byok_target(user_id: uuid.UUID, provider_id: str | None, model: str) 
     if provider is None:
         raise GatewayError("model_not_found", "Pick a provider for My key.")
     if not MODEL_ID.match(model) or model == "auto":
-        raise GatewayError("model_not_found", f"Choose a {provider.name} model.")
+        raise GatewayError("model_not_found", f"Choose a model for {provider.name} in Models and keys." if model in ("", "auto")
+                           else f"\u201c{model[:80]}\u201d is a model name, not a model id. Pick the model from the list in Models and keys.")
     try:
         values = await asyncio.to_thread(_load_key, user_id, provider.id)
     except KeyStoreUnavailable as e:
