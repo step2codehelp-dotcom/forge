@@ -82,3 +82,12 @@ test('a half-written ">>" marker is hidden while streaming, a complete one is no
   assert.equal(r.files[0].closed, false);
   assert.equal(r.files[0].content, 'let a = 1;\n');
 });
+
+test('a plan answer with every part numbered still gives every step and the template', () => {
+  const t = '1. I will build a to-do app with filters.\n2. TEMPLATE: react-express-sqlite\n3. - [ ] 1. Scaffold the frontend\n- [ ] 2. Add backend routes\n- [ ] 3. Update the README';
+  const b = parseBlocks(t);
+  assert.equal(b.template, 'react-express-sqlite');
+  assert.deepEqual(b.plan.map(p => p.title), ['Scaffold the frontend', 'Add backend routes', 'Update the README']);
+  assert.equal(planIntro(t), 'I will build a to-do app with filters.');
+  assert.equal(parseBlocks('Plan below.\n**TEMPLATE:** `static`\n- [ ] 1. Page').template, 'static');
+});

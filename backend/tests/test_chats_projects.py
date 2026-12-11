@@ -137,3 +137,26 @@ def test_mock_stream(client, user):
     assert events[-1]["type"] == "error" and events[-1]["code"] == "quota_exceeded" and events[-1]["resets_at"]
 
     assert client.post("/api/ai/stream", json=body).status_code == 401
+
+
+def test_deleting_a_chat_removes_everything_it_holds(client, user):
+    from sqlalchemy import func, select
+
+    from app.db import SessionLocal
+    from app.models import AgentRun, Message, RunStep
+
+    chat_id = str(uuid.uuid4())
+    pid = client.post("/api/chats", json={"id": chat_id, "title": "Todo", "mode": "code"}, headers=user).json()["project_id"]
+    client.post(f"/api/chats/{chat_id}/messages", headers=user, json={"id": str(uuid.uuid4()), "seq": 0, "role": "user", "content": "Build it"})
+    run_id = str(uuid.uuid4())
+    assert client.post("/api/runs", headers=user, json={"id": run_id, "chat_id": chat_id, "project_id": pid,
+                                                        "goal": "Build a to-do app", "plan": ["API", "UI"]}).status_code == 201
+    client.post(f"/api/projects/{pid}/versions", headers=user, json={"files": {"index.html": "<h1>x</h1>"}, "run_id": run_id})
+
+    assert client.delete(f"/api/chats/{chat_id}", headers=user).status_code == 204
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(AgentRun).where(AgentRun.goal == "Build a to-do app")) == 0
+        assert db.scalar(select(func.count()).select_from(RunStep).where(RunStep.run_id == uuid.UUID(run_id))) == 0
+        assert db.scalar(select(func.count()).select_from(Message).where(Message.chat_id == uuid.UUID(chat_id))) == 0
+    assert client.get(f"/api/runs/{run_id}", headers=user).status_code == 404
+    assert client.get(f"/api/projects/{pid}", headers=user).status_code == 404

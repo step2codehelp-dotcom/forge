@@ -23,8 +23,10 @@ function blockEnd(src, kind, start) {
 }
 /** Text that still looks like a FILE or EDIT block after parsing: the model used a format Forge can't read. */
 export const UNREAD_BLOCK = /<<<\s*(?:FILE|EDIT)\b/;
-const PLAN_LINE = /^\s*[-*]\s*\[([ xX])\]\s*(?:(\d+)[.)]\s*)?(.+?)\s*$/;
-const TEMPLATE_LINE = /^\s*TEMPLATE\s*:\s*`?([a-z0-9-]+)`?\s*$/im;
+// Some models number every line of the plan answer ("3. - [ ] 1. Step"), so a leading number is allowed.
+const PLAN_LINE = /^\s*(?:\d+[.)]\s+)?[-*]\s*\[([ xX])\]\s*(?:(\d+)[.)]\s*)?(.+?)\s*$/;
+const TEMPLATE_LINE = /^\s*(?:\d+[.)]\s+)?\**\s*TEMPLATE\s*\**\s*:\s*\**\s*`?([a-z0-9-]+)`?\s*\**\s*$/im;
+const TEMPLATE_ANY = /^\s*(?:\d+[.)]\s+)?\**\s*TEMPLATE\s*\**\s*:/i;
 
 /** A safe project path: forward slashes, no leading slash, no "..", or null. */
 export function cleanPath(p) {
@@ -129,8 +131,8 @@ export function parsePlan(text) {
 
 /** The prose of a planning answer without the plan lines and TEMPLATE line. */
 export function planIntro(text) {
-  return String(text || '').split('\n').filter(l => !PLAN_LINE.test(l) && !/^\s*TEMPLATE\s*:/i.test(l) && !/^\s*PLAN\s*:?\s*$/i.test(l))
-    .join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return String(text || '').split('\n').filter(l => !PLAN_LINE.test(l) && !TEMPLATE_ANY.test(l) && !/^\s*(?:\d+[.)]\s+)?\**PLAN\**\s*:?\s*$/i.test(l))
+    .join('\n').replace(/\n{3,}/g, '\n\n').trim().replace(/^1[.)]\s+/, '');
 }
 
 function countOf(hay, needle) {

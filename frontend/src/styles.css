@@ -645,6 +645,7 @@ a.brand{color:inherit;text-decoration:none}
 .ft-chev{display:inline-flex;width:12px;flex:none;transition:transform .15s ease;transform:rotate(90deg)}
 .ft-dir.shut .ft-chev{transform:none}
 .ft-dir .ft-chev svg.i{width:11px;height:11px}
+.ft-dir.ft-root{color:var(--text);font-weight:650}
 .ft-dir svg.i,.ft-file svg.i{width:13px;height:13px;flex:none}
 .ft-file{border:0;background:none;color:var(--text-2);font:12.5px var(--mono);text-align:left;cursor:pointer;border-radius:0}
 .ft-file:hover{background:var(--hover);color:var(--text)}

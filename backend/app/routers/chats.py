@@ -3,14 +3,14 @@ import json
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
 from ..deps import get_current_user
-from ..models import Chat, Message, Project, ProjectVersion, User, utcnow
+from ..models import AgentRun, Chat, Message, Project, ProjectVersion, RunStep, User, utcnow
 from ..schemas import ChatIn, ChatOut, ChatPatch, MessageIn, MessageOut
 from ..storage import delete_project
 
@@ -101,6 +101,13 @@ def update_chat(chat_id: uuid.UUID, body: ChatPatch, user: User = Depends(get_cu
 def delete_chat(chat_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     chat = own_chat(db, user, chat_id)
     project = db.get(Project, chat.project_id) if chat.project_id else None
+    # Everything the chat holds goes: its messages, and its agent runs (the request, plan and steps).
+    runs = db.scalars(select(AgentRun.id).where(AgentRun.chat_id == chat.id)).all()
+    if runs:
+        db.execute(update(ProjectVersion).where(ProjectVersion.run_id.in_(runs)).values(run_id=None))
+        db.execute(delete(RunStep).where(RunStep.run_id.in_(runs)))
+        db.execute(delete(AgentRun).where(AgentRun.id.in_(runs)))
+    db.execute(delete(Message).where(Message.chat_id == chat.id))
     db.delete(chat)
     db.flush()
     if project is not None:

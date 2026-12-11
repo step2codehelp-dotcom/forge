@@ -1745,7 +1745,8 @@ function fmtDur(ms) { const s = Math.max(1, Math.round(ms / 1000)); return s < 6
 // ---------------------------------------------------------------- rendering: chat
 function renderAll() { renderHistory(); renderTop(); renderMessages(); renderWorkspace(); }
 // The sidebar has two lists: Projects (Code chats: an app with its files and folders) and Chats (Agent
-// chats: research, slides, documents and spreadsheets). Each is newest first and has its own + button.
+// chats: research, slides, documents and spreadsheets). It shows only the list for the mode you are in,
+// newest first; the Agent / Code switch at the top changes which list you see.
 const HISTORY_GROUPS = [
   { mode: 'code', label: 'Projects', add: 'New project', empty: 'Apps and sites you build in Code mode, with their files and folders.' },
   { mode: 'agent', label: 'Chats', add: 'New chat', empty: 'Research, slides, documents and spreadsheets from Agent mode.' }
@@ -1758,13 +1759,13 @@ function renderHistory() {
       '<span class="t">' + esc(title) + '</span>' +
       '<button class="del" data-act="del-chat" data-id="' + c.id + '" title="Delete" aria-label="Delete ' + esc(title) + '">' + ic('trash') + '</button></div>';
   };
-  $('#history').innerHTML = HISTORY_GROUPS.map(g => {
-    const list = S.chats.filter(c => (c.mode === 'code') === (g.mode === 'code'));
-    return '<section class="hgroup" aria-label="' + g.label + '"><div class="side-label hg-head"><span>' + g.label + '</span>' +
-      (list.length ? '<span class="hg-n">' + list.length + '</span>' : '') +
-      '<button class="hg-add" data-act="new-chat" data-mode="' + g.mode + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
-      (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') + '</section>';
-  }).join('');
+  const code = cur().mode === 'code', g = HISTORY_GROUPS[code ? 0 : 1];
+  const list = S.chats.filter(c => (c.mode === 'code') === code);
+  $('#history').innerHTML = '<section class="hgroup" aria-label="' + g.label + '"><div class="side-label hg-head"><span>' + g.label + '</span>' +
+    (list.length ? '<span class="hg-n">' + list.length + '</span>' : '') +
+    '<button class="hg-add" data-act="new-chat" data-mode="' + g.mode + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
+    (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') + '</section>';
+  const nb = $('.newchat'); if (nb) nb.innerHTML = ic('plus') + (code ? 'New project' : 'New chat');
 }
 function renderTop() {
   const chat = cur(), m = getModel();
@@ -1999,11 +2000,30 @@ function treeKey(p) { const parts = p.toLowerCase().split('/'); return parts.map
 // with a file the agent is writing stays open, so the user sees it being written.
 const closedDirs = new Map();
 const closedOf = chat => closedDirs.get(chat.id) || closedDirs.set(chat.id, new Set()).get(chat.id);
-function treeHTML(ws, paths, closed) {
+// The project's own folder name, shown at the top of the file list and used for the ZIP:
+// "Make a calculator that works with the keyboard" -> "calculator". A folder opened in the
+// desktop app keeps its real name.
+function projectName(chat) {
+  const t = String(chat.title || '').replace(/^Sample · /, '').trim();
+  if (DK.enabled && DK.linked(chat)) return t || 'project';
+  const short = t.toLowerCase().replace(/^(?:please\s+)?(?:make|build|create|write|design|develop|code|generate)\s+(?:me\s+)?/, '').replace(/^(?:an?|the|my)\s+/, '')
+    .split(/\s+(?:that|which|with|for|using|where|so|to|in|on)\s+/)[0];
+  return safeName(short, 'my-app').slice(0, 32).replace(/-+$/, '') || 'my-app';
+}
+function treeHTML(ws, paths, closed, root) {
   const sorted = paths.slice().sort((a, b) => (treeKey(a) < treeKey(b) ? -1 : 1));
   const writing = Object.keys(ws.drafts || {});
   const isClosed = d => closed && closed.has(d) && !writing.some(w => w.startsWith(d + '/'));
+  const dirRow = (d, label, depth, shut, cls) => '<button class="ft-dir' + (cls || '') + (shut ? ' shut' : '') + '" style="--d:' + depth + '" data-act="ftdir" data-d="' + esc(d) + '" aria-expanded="' + !shut + '" title="' + (shut ? 'Show' : 'Hide') + ' the files in ' + esc(label) + '">' +
+    '<span class="ft-chev">' + ic('chevR') + '</span>' + ic('folder') + '<span>' + esc(label) + '</span></button>';
+  // The project folder itself (key "/"), with everything inside it.
+  const o = root ? 1 : 0;
   let h = '', open = [];
+  if (root) {
+    const shut = closed && closed.has('/') && !writing.length;
+    h += dirRow('/', root, 0, shut, ' ft-root');
+    if (shut) return h;
+  }
   sorted.forEach(p => {
     const parts = p.split('/'), dirs = parts.slice(0, -1);
     let k = 0;
@@ -2013,13 +2033,11 @@ function treeHTML(ws, paths, closed) {
       const d = dirs.slice(0, k + 1).join('/');
       if (open.some(isClosed)) break;
       open.push(d);
-      const shut = isClosed(d);
-      h += '<button class="ft-dir' + (shut ? ' shut' : '') + '" style="--d:' + k + '" data-act="ftdir" data-d="' + esc(d) + '" aria-expanded="' + !shut + '" title="' + (shut ? 'Show' : 'Hide') + ' the files in ' + esc(d) + '">' +
-        '<span class="ft-chev">' + ic('chevR') + '</span>' + ic('folder') + '<span>' + esc(dirs[k]) + '</span></button>';
+      h += dirRow(d, dirs[k], k + o, isClosed(d));
     }
     if (open.some(isClosed) || open.length < dirs.length) return;
     const badge = ws.drafts[p] != null ? '<span class="ft-badge live">writing</span>' : (ws.changed || []).includes(p) ? '<span class="ft-dot" title="Changed by the agent"></span>' : '';
-    h += '<button class="ft-file ' + (p === ws.active ? 'on' : '') + '" style="--d:' + dirs.length + '" data-act="file" data-f="' + esc(p) + '" title="' + esc(p) + '">' + ic('file') + '<span class="ft-n">' + esc(parts[parts.length - 1]) + '</span>' + badge + '</button>';
+    h += '<button class="ft-file ' + (p === ws.active ? 'on' : '') + '" style="--d:' + (dirs.length + o) + '" data-act="file" data-f="' + esc(p) + '" title="' + esc(p) + '">' + ic('file') + '<span class="ft-n">' + esc(parts[parts.length - 1]) + '</span>' + badge + '</button>';
   });
   return h;
 }
@@ -2036,7 +2054,7 @@ function renderEditor(body, chat) {
     '<span class="spacer"></span><button class="mini" data-act="copy-file" title="Copy this file" aria-label="Copy this file">' + ic('copy') + '</button>' +
     '<button class="mini" data-act="dl-zip" title="Download the project as a ZIP">' + ic('download') + ' ZIP</button>' +
     '<button class="mini primary" data-act="run" title="Show it in the preview (Ctrl+Enter)">' + ic('play') + ' Run</button></div>' +
-    '<div class="code-split"><nav class="ftree" id="ftree" aria-label="Files">' + treeHTML(ws, paths, closedOf(chat)) + '</nav><div class="cm-host" id="cmHost"><div class="cm-loading">Loading the editor…</div></div></div>';
+    '<div class="code-split"><nav class="ftree" id="ftree" aria-label="Files">' + treeHTML(ws, paths, closedOf(chat), projectName(chat)) + '</nav><div class="cm-host" id="cmHost"><div class="cm-loading">Loading the editor…</div></div></div>';
   const host = $('#cmHost');
   loadEditorMod().then(mod => {
     if (!host.isConnected || ED) return;
@@ -2062,7 +2080,7 @@ function liveEditor(chat) {
     if (ws.tab !== 'editor') { renderTabs(); return; }
     const paths = allPaths(ws);
     if (body.dataset.files !== paths.join('|') || body.dataset.file !== ws.active || !$('#cmHost')) { renderWorkspace(); return; }
-    const tree = $('#ftree'); if (tree) tree.innerHTML = treeHTML(ws, paths, closedOf(chat));
+    const tree = $('#ftree'); if (tree) tree.innerHTML = treeHTML(ws, paths, closedOf(chat), projectName(chat));
     const ep = $('.ed-path'); if (ep) ep.innerHTML = edPathHTML(ws);
     if (ED && ED.host.isConnected) {
       const draft = ws.drafts[ws.active] != null;
@@ -2294,7 +2312,7 @@ function exportFile(fn, name) {
 function downloadProject(chat) {
   const ws = chat.ws;
   if (!ws.order.length) { toast('No files yet'); return; }
-  const name = safeName(chat.title.replace(/^Sample · /, ''), 'forge-project');
+  const name = projectName(chat);
   exportFile(() => downloadZip(ws.files, name), name + '.zip');
 }
 function copyText(t) {
@@ -2324,12 +2342,20 @@ function deleteChat(id) {
   if (S.cur === id) S.cur = S.chats[0].id;
   renderAll(); scheduleSave(); toast('Chat deleted');
 }
+// Switching mode goes to an empty chat of that mode if there is one (and drops the empty one you
+// leave), so going back and forth doesn't pile up empty chats.
+const isBlank = x => !x.messages.length && !x.running && !(x.ws && x.ws.order && x.ws.order.length);
 function setMode(mode) {
   const c = cur();
   if (c.mode === mode) return;
-  if (!c.messages.length && !c.running) { c.mode = mode; c.ws = newWS(mode); renderAll(); scheduleSave(); return; }
+  const target = S.chats.find(x => x !== c && x.mode === mode && isBlank(x));
+  if (target) {
+    if (isBlank(c)) S.chats.splice(S.chats.indexOf(c), 1);
+    S.cur = target.id; renderAll(); scheduleSave(); return;
+  }
+  if (isBlank(c)) { c.mode = mode; c.ws = newWS(mode); renderAll(); scheduleSave(); return; }
   newChat(mode);
-  toast('Started a new chat in ' + (mode === 'code' ? 'Code' : 'Agent') + ' mode');
+  toast('Started a new ' + (mode === 'code' ? 'project in Code' : 'chat in Agent') + ' mode');
 }
 function applyTheme(t) {
   S.theme = t;
@@ -2819,7 +2845,7 @@ function onClick(e) {
     case 'ftdir': {
       const set = closedOf(chat), d = t.dataset.d;
       if (set.has(d)) set.delete(d); else set.add(d);
-      const tree = $('#ftree'); if (tree) tree.innerHTML = treeHTML(ws, allPaths(ws), set);
+      const tree = $('#ftree'); if (tree) tree.innerHTML = treeHTML(ws, allPaths(ws), set, projectName(chat));
       break;
     }
     case 'run': runPreview(chat); break;
