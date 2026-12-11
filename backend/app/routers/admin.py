@@ -84,7 +84,7 @@ def overview(db: Session = Depends(get_db)):
     ).select_from(User)).one()
     tokens = Usage.tokens_in + Usage.tokens_out
     use = db.execute(select(
-        func.count().filter(Usage.created_at >= day),
+        func.count().filter(Usage.created_at >= day, Usage.extra_part.is_(False)),   # a long document is one prompt
         func.coalesce(func.sum(tokens).filter(Usage.created_at >= day), 0),
         func.coalesce(func.sum(tokens), 0),
     ).where(Usage.mode == "platform", Usage.created_at >= month)).one()
@@ -636,11 +636,12 @@ def user_usage(user_id: uuid.UUID, days: int = Query(default=30, ge=7, le=90),
         t += timedelta(hours=1) if hourly else timedelta(days=1)
     by_model: dict[str, dict] = {}
     own: dict[str, dict] = {}
-    rows = db.execute(select(Usage.created_at, Usage.mode, Usage.provider, Usage.model, Usage.tokens_in, Usage.tokens_out)
+    rows = db.execute(select(Usage.created_at, Usage.mode, Usage.provider, Usage.model, Usage.tokens_in, Usage.tokens_out,
+                             Usage.extra_part)
                       .where(Usage.user_id == u.id, Usage.created_at >= first, Usage.created_at < end,
                              Usage.mode.in_(("platform", "byok")))
                       .limit(200_000)).all()
-    for at, mode, provider, model, t_in, t_out in rows:
+    for at, mode, provider, model, t_in, t_out, extra in rows:
         at = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
         b = series.get(at.strftime("%Y-%m-%dT%H:00Z") if hourly else at.date().isoformat())
         if b is None:
@@ -648,7 +649,7 @@ def user_usage(user_id: uuid.UUID, days: int = Query(default=30, ge=7, le=90),
         t_in, t_out = int(t_in or 0), int(t_out or 0)
         if mode == "platform":
             cost = price.cost(model, t_in, t_out)
-            b["prompts"] += 1
+            b["prompts"] += 0 if extra else 1   # later parts of a long document: no prompt
             b["tokens_in"] += t_in
             b["tokens_out"] += t_out
             b["cost"] += cost
@@ -658,7 +659,7 @@ def user_usage(user_id: uuid.UUID, days: int = Query(default=30, ge=7, le=90),
             m = by_model.setdefault(model, {"model": model, "name": names.get(model) or model.split("/", 1)[-1],
                                             "prompts": 0, "tokens_in": 0, "tokens_out": 0, "cost": 0.0,
                                             "price_in": p_in, "price_out": p_out})
-            m["prompts"] += 1
+            m["prompts"] += 0 if extra else 1
             m["tokens_in"] += t_in
             m["tokens_out"] += t_out
             m["cost"] += cost

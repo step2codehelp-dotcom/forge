@@ -181,3 +181,71 @@ def test_a_persons_usage_for_one_day_by_hour_and_for_a_month(client, admin):
     assert cm["period"]["month"] == now.strftime("%Y-%m") and cm["buckets"][-1]["date"] == now.date().isoformat()
     assert client.get(f"/api/admin/users/{uid}/usage?period=day&date=2026-13-40", headers=admin).status_code == 422
     assert client.get(f"/api/admin/users/{uid}/usage?period=week", headers=admin).status_code == 422
+
+
+def test_a_long_document_counts_as_one_prompt(client, admin, monkeypatch):
+    """Agent writes a long document in parts: the first part is a prompt, the later parts are not, while
+    their tokens and cost still count. The document id works only for its owner, for an hour, for 10 parts."""
+    from app.ai import limits
+    from app.ai.errors import GatewayError
+    from app.db import SessionLocal
+    from app.models import Usage
+
+    headers, data = register(client)
+    uid = uuid.UUID(data["user"]["id"])
+    assert client.patch(f"/api/admin/users/{uid}", headers=admin, json={"limit_prompts_day": 2}).status_code == 200
+
+    def part(doc=None, owner=uid):
+        row = limits.reserve_prompt(owner, doc)
+        limits.finish_usage(row, user_id=owner, mode="platform", provider="p", model="m", tokens_in=1000, tokens_out=2000)
+        return row
+
+    doc = uuid.uuid4()
+    part(doc)
+    part(doc)
+    q = client.get("/api/ai/quota", headers=headers).json()
+    assert (q["used"], q["left"]) == (1, 1)                 # two parts, one prompt
+    assert q["tokens_day"]["used"] == 6000                   # both parts' tokens count
+    assert q["cost_day"]["used"] == pytest.approx(0.007)     # and both parts' cost ($0.50 in, $1.50 out)
+
+    part()                                                   # an ordinary prompt: the last one today
+    with pytest.raises(GatewayError) as e:
+        limits.reserve_prompt(uid)
+    assert e.value.code == "quota_exceeded"
+    part(doc)                                                # but the document already started can finish
+    with pytest.raises(GatewayError):
+        limits.reserve_prompt(uid, uuid.uuid4())             # a new document is a new prompt
+    assert client.get("/api/ai/quota", headers=headers).json()["used"] == 2
+
+    # Someone else's document id is just a prompt for them.
+    other_headers, other = register(client)
+    part(doc, uuid.UUID(other["user"]["id"]))
+    assert client.get("/api/ai/quota", headers=other_headers).json()["used"] == 1
+
+    # At most 10 parts for one prompt; after that each part counts.
+    client.patch(f"/api/admin/users/{uid}", headers=admin, json={"limit_prompts_day": 100})
+    big = uuid.uuid4()
+    for _ in range(11):
+        part(big)
+    assert client.get("/api/ai/quota", headers=headers).json()["used"] == 4
+
+    # A document started longer ago than the window (an hour; none here): its next part counts.
+    old = uuid.uuid4()
+    part(old)
+    monkeypatch.setattr(limits, "DOC_WINDOW", timedelta(0))
+    part(old)
+    monkeypatch.undo()
+    assert client.get("/api/ai/quota", headers=headers).json()["used"] == 6
+
+    # The daily cost limit still stops a later part.
+    client.patch(f"/api/admin/users/{uid}", headers=admin, json={"limit_cost_day": 0.01})
+    with pytest.raises(GatewayError) as e:
+        limits.reserve_prompt(uid, big)
+    assert "of today's Forge Cloud limit" in e.value.message
+
+    # The admin sees the document as one prompt, with all of its tokens.
+    r = client.get(f"/api/admin/users/{uid}/usage?period=day", headers=admin).json()
+    assert r["totals"]["prompts"] == 6 and r["totals"]["tokens_in"] == 17_000
+    assert client.get("/api/admin/overview", headers=admin).status_code == 200
+    with SessionLocal() as db:
+        assert db.query(Usage).filter(Usage.user_id == uid, Usage.extra_part.is_(True)).count() == 11

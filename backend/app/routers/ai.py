@@ -189,7 +189,7 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                     targets = [await _byok_target(user_id, body.provider, body.model)]
                 else:
                     targets = _platform_targets(body.model)
-                    row_id = await asyncio.to_thread(limits.reserve_prompt, user_id)
+                    row_id = await asyncio.to_thread(limits.reserve_prompt, user_id, body.doc_id)
                     async with aclosing(limits.gate.wait(settings.queue_max_wait_s)) as waiting:
                         async for position, eta in waiting:
                             yield sse({"type": "queue", "position": position, "eta_s": eta})

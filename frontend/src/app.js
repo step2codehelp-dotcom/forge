@@ -850,8 +850,14 @@ function agentSystem(ask, long, sources) {
 }
 // The format asked for in the latest message (none: the model chooses, as before).
 function askFor(chat, msg) {
-  const before = chat.messages.slice(0, chat.messages.indexOf(msg)).filter(m => m.role === 'user');
-  return askedFormat(before.length ? before[before.length - 1].text : '');
+  const earlier = chat.messages.slice(0, chat.messages.indexOf(msg)), before = earlier.filter(m => m.role === 'user');
+  const a = askedFormat(before.length ? before[before.length - 1].text : '');
+  // A change to a document this chat already made ("fix the title of the report") keeps that document's length.
+  if (a.kind === 'document' && !a.pages && !a.words && !a.short) {
+    const prev = earlier.filter(m => m.ask && m.ask.kind === 'document').pop(), w = prev && targetWords(prev.ask);
+    if (w) a.words = w;
+  }
+  return a;
 }
 const SYS_NO_SEARCH = 'You cannot search the web here, so say clearly when figures are estimates and where to check them.';
 function sourcesBlock(list) {
@@ -951,6 +957,7 @@ async function* gatewayStream(o) {
     messages: [{ role: 'system', content: o.system }].concat(o.messages) };
   if (m.mode === 'byok') body.provider = m.provider;
   if (o.runId) { body.run_id = o.runId; if (o.step != null) body.step = o.step; }
+  if (o.docId) body.doc_id = o.docId;   // the parts of one long document count as one Forge Cloud prompt
   let r;
   try { r = await hooks.api.streamAI(body, o.signal); } catch (e) {
     if (e && e.name === 'AbortError') throw e;
@@ -1062,7 +1069,7 @@ async function runLive(ctx) {
   const resume = !!ctx.resume && !!(msg.text || '').trim();
   if (!msg.ask) msg.ask = askFor(chat, msg);
   const ask = msg.ask;
-  if (!resume && !msg.long) { const lp = longPlan(ask); if (lp) msg.long = Object.assign(lp, { names: null, next: 0, part: 0, mark: 0 }); }
+  if (!resume && !msg.long) { const lp = longPlan(ask); if (lp) msg.long = Object.assign(lp, { id: uid(), names: null, next: 0, part: 0, mark: 0 }); }
   const history = apiHistory(chat, msg);
   // Sources (plan section 11): search first when the server has a search provider.
   if (!resume && catalog.search && history.length) {
@@ -1134,7 +1141,7 @@ async function streamAnswer(ctx, o) {
   let sThink = null, sGen = o.compact ? s1 : null, started = false, added = 0;
   ctx.stopReason = null;
   const opts = {
-    model: model, apiId: o.apiId, system: o.system, purpose: 'agent', messages: o.messages, signal: ctx.ac.signal,
+    model: model, apiId: o.apiId, system: o.system, purpose: 'agent', messages: o.messages, signal: ctx.ac.signal, docId: o.docId,
     onStop: r => { ctx.stopReason = r; },
     onOpen: () => { if (o.compact) return; endStep(ctx, s1); sThink = addStep(ctx, { label: 'Thinking', detail: model.name }); },
     onInfo: (label, detail) => { if (!o.compact && s1.status === 'running') { s1.label = label; s1.detail = detail; renderMsg(chat, msg); } },
@@ -1165,10 +1172,11 @@ async function streamAnswer(ctx, o) {
 // the next sections, with only the title, the contents and the end of the last section as context.
 async function writeLong(ctx, o) {
   const chat = ctx.chat, msg = ctx.msg, L = msg.long;
+  if (!L.id) L.id = uid();   // every part carries it: the whole document is one prompt
   if (o.resume) msg.text = msg.text.slice(0, L.mark);   // a part that stopped half-way is written again
   if (!L.names) {
     L.mark = 0; msg.text = '';
-    await streamAnswer(ctx, { system: o.sys(true), messages: o.history, apiId: o.apiId, resume: o.resume, label: 'Writing part 1 of ' + L.parts, detail: 'title, contents and sections 1 to ' + L.perPart });
+    await streamAnswer(ctx, { system: o.sys(true), messages: o.history, apiId: o.apiId, resume: o.resume, docId: L.id, label: 'Writing part 1 of ' + L.parts, detail: 'title, contents and sections 1 to ' + L.perPart });
     L.names = parseContents(msg.text);
     if (!L.names) { msg.long = null; return; }   // no contents list: keep what the model wrote
     L.next = Math.max(1, sectionsWritten(msg.text, L.names)); L.part = 1;
@@ -1187,7 +1195,7 @@ async function writeLong(ctx, o) {
       (last ? 'This is the last part: the last section closes the whole document.' + (o.sources ? ' End with the "## Sources" list.' : '') : 'Stop after "' + names[names.length - 1] + '".' + (o.sources ? ' No Sources list yet.' : '')) +
       ' Do not repeat earlier sections, do not write the title or the contents again, and do not add an introduction.';
     await streamAnswer(ctx, {
-      system: o.sys(false), messages: [request, { role: 'assistant', content: context }, { role: 'user', content: ask }], apiId: o.apiId,
+      system: o.sys(false), messages: [request, { role: 'assistant', content: context }, { role: 'user', content: ask }], apiId: o.apiId, docId: L.id,
       compact: true, join: true, label: 'Writing part ' + (L.part + 1) + ' of ' + Math.max(L.parts, L.part + 1), detail: names.length > 1 ? 'sections ' + from + ' to ' + to : 'section ' + from
     });
     L.part++; L.next += take;

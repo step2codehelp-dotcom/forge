@@ -10,9 +10,9 @@ import time
 import uuid
 from collections import deque
 from contextlib import aclosing, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import and_, case, delete, func, select, update
 
 from .. import appsettings
 from ..config import get_settings
@@ -169,7 +169,7 @@ def usage_counts(db, user_ids, now: datetime | None = None) -> dict:
     today = Usage.created_at >= day
     rows = db.execute(
         select(Usage.user_id, Usage.model,
-               func.count(case((today, 1))),
+               func.count(case((and_(today, Usage.extra_part.is_(False)), 1))),   # later parts of a document: no prompt
                func.coalesce(func.sum(case((today, Usage.tokens_in), else_=0)), 0),
                func.coalesce(func.sum(case((today, Usage.tokens_out), else_=0)), 0),
                func.coalesce(func.sum(Usage.tokens_in), 0),
@@ -232,14 +232,32 @@ _quota_lock = threading.Lock()  # one server process: makes "check, then count" 
 KEEP_GOING = "Switch to My key or Local to keep going."
 
 
-def reserve_prompt(user_id: uuid.UUID) -> uuid.UUID:
+# A long document is written in parts and counts as one prompt: its first part counts, later parts with the
+# same document id don't (their tokens and cost still count, and the token and cost limits still stop them).
+# The id only works for the person who started the document, for an hour, and for 10 parts at most.
+DOC_WINDOW = timedelta(hours=1)
+DOC_MAX_PARTS = 10
+
+
+def _later_part(user_id: uuid.UUID, doc_id: uuid.UUID) -> bool:
+    cutoff = datetime.now(timezone.utc) - DOC_WINDOW
+    with SessionLocal() as db:
+        parts, started = db.execute(
+            select(func.count(), func.count().filter(Usage.extra_part.is_(False), Usage.created_at >= cutoff))
+            .where(Usage.user_id == user_id, Usage.doc_id == doc_id, Usage.mode == "platform")).one()
+    return 0 < parts < DOC_MAX_PARTS and started > 0
+
+
+def reserve_prompt(user_id: uuid.UUID, doc_id: uuid.UUID | None = None) -> uuid.UUID:
     """Count one Forge Cloud prompt now (so parallel requests can't slip past the limits).
 
     Token limits are checked before the answer starts; an answer already running may finish past them.
+    With doc_id, a later part of a long document doesn't count as a prompt (see _later_part).
     """
     with _quota_lock:
+        extra = doc_id is not None and _later_part(user_id, doc_id)
         q = quota_status(user_id)
-        if q["left"] is not None and q["left"] <= 0:
+        if not extra and q["left"] is not None and q["left"] <= 0:
             raise GatewayError("quota_exceeded", f"You've used today's {q['limit']} Forge Cloud prompts. {KEEP_GOING}",
                                next_utc_midnight())
         if q["tokens_day"]["left"] is not None and q["tokens_day"]["left"] <= 0:
@@ -255,7 +273,8 @@ def reserve_prompt(user_id: uuid.UUID) -> uuid.UUID:
                                next_month_start())
         row_id = uuid.uuid4()
         with SessionLocal() as db:
-            db.add(Usage(id=row_id, user_id=user_id, mode="platform", provider="pending", model="pending"))
+            db.add(Usage(id=row_id, user_id=user_id, mode="platform", provider="pending", model="pending",
+                         doc_id=doc_id, extra_part=extra))
             db.commit()
     return row_id
 

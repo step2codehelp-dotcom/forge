@@ -22,7 +22,7 @@ test('the format the person asked for wins', () => {
 });
 
 test('nothing asked: the model chooses, as before', () => {
-  assert.deepEqual(askedFormat('what is the capital of france?'), { kind: null, file: null, pages: null, words: null, slides: null });
+  assert.deepEqual(askedFormat('what is the capital of france?'), { kind: null, file: null, pages: null, words: null, slides: null, short: false });
   assert.equal(askedFormat('hello').kind, null);
 });
 
@@ -48,4 +48,19 @@ test('the contents of a long document, and how far it got', () => {
   assert.equal(sectionsWritten(doc, parseContents(doc)), 2);
   assert.equal(frontMatter(doc), '# AI\n\n## Contents\n1. Executive summary\n2. **History of AI**\n   1. Early days\n3. Machine learning\n4. Conclusion');
   assert.equal(parseContents('# Title\n\nNo contents here.'), null);
+});
+
+test('a document with no length named is about 7 pages, unless it is short by nature', () => {
+  assert.equal(targetWords(askedFormat('make a pdf on machine learning')), 2800);
+  assert.equal(targetWords(askedFormat('give me notes on cloud computing')), 2800);
+  assert.equal(longPlan(askedFormat('make a pdf on machine learning')).parts, 2);
+  assert.equal(targetWords(askedFormat('write a cover letter for a data analyst job as pdf')), null);
+  assert.equal(targetWords(askedFormat('my resume in word format')), null);
+  assert.equal(targetWords(askedFormat('a short report on solar energy')), null);
+  assert.equal(targetWords(askedFormat('a summary of this article as a pdf')), null);
+  assert.equal(targetWords(askedFormat('a python cheat sheet')), null);
+  assert.equal(targetWords(askedFormat('a 3 page report on solar energy')), 1200);
+  assert.equal(targetWords(askedFormat('two page summary of the french revolution')), 800);
+  assert.equal(targetWords(askedFormat('make slides on ai')), null);
+  assert.equal(targetWords(askedFormat('what is the capital of france?')), null);
 });

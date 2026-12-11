@@ -14,11 +14,13 @@ const DOC = new RegExp('\\b(pdf|docx?|word (?:file|doc|document|format)|ms word|
   'research paper|white ?paper|e-?book|handbook|brochure|cover letter|letter|resume|cv|chapter|guide (?:to|on|for)|' +
   '(?:a|an|the|full|complete|detailed|short|quick|study) guide|' + NUM + '[\\s-]*(?:to|-|–)?[\\s-]*(?:\\d{1,3})?[\\s-]*pages?)\\b', 'i');
 const TABLE = /\btable\b(?!\s+of\s+contents)/i;
+// Documents that are short by nature: no default length for these.
+const SHORT = /\b(short|brief|quick|concise|one[\s-]?pager|summary|summari[sz]e|abstract|outline|cover letter|letter|resume|cv|memo|e-?mail|invoice|receipt|flyer|certificate|cheat ?sheets?)\b/i;
 
-/** {kind: 'slides'|'document'|'sheet'|null, file: 'pdf'|'word'|'pptx'|'excel'|'csv'|null, pages, words, slides} */
+/** {kind: 'slides'|'document'|'sheet'|null, file: 'pdf'|'word'|'pptx'|'excel'|'csv'|null, pages, words, slides, short} */
 export function askedFormat(text) {
   const t = String(text || '').replace(/\s+/g, ' ');
-  const out = { kind: null, file: null, pages: null, words: null, slides: null };
+  const out = { kind: null, file: null, pages: null, words: null, slides: null, short: false };
   if (SLIDES.test(t)) out.kind = 'slides';
   else if (SHEET.test(t) && !CHEAT_SHEET.test(t)) out.kind = 'sheet';
   else if (DOC.test(t) || CHEAT_SHEET.test(t)) out.kind = 'document';
@@ -31,6 +33,7 @@ export function askedFormat(text) {
   if (/\bcsv\b/i.test(t)) files.push('csv');
   if (files.length === 1) out.file = files[0];
   if (!out.kind && out.file) out.kind = { pdf: 'document', word: 'document', pptx: 'slides', excel: 'sheet', csv: 'sheet' }[out.file];
+  out.short = out.kind === 'document' && SHORT.test(t);
   const pages = new RegExp(NUM + '\\s*(?:\\+|-|–|to)?\\s*(\\d{1,3})?[\\s-]*pages?\\b', 'i').exec(t);
   if (pages) out.pages = Math.min(60, Math.max(1, num(pages[2] || pages[1])));
   const words = /\b(\d{1,2}[,.]\d{3}|\d{3,5})\s*-?\s*words?\b/i.exec(t);
@@ -42,10 +45,14 @@ export function askedFormat(text) {
 }
 
 export const WORDS_PER_PAGE = 400;
-/** The length asked for, in words (null: the usual length). */
+// A document with no length named is about this many pages (a letter, a CV or a summary is not).
+export const DEFAULT_PAGES = 7;
+/** The length asked for, in words (null: the model chooses, for short documents and for anything not a document). */
 export function targetWords(ask) {
   if (!ask || ask.kind !== 'document') return null;
-  return ask.words || (ask.pages ? ask.pages * WORDS_PER_PAGE : null);
+  if (ask.words) return ask.words;
+  if (ask.pages) return ask.pages * WORDS_PER_PAGE;
+  return ask.short ? null : DEFAULT_PAGES * WORDS_PER_PAGE;
 }
 
 /** A long document is written in parts: the first part names every section, later parts write the rest. */
