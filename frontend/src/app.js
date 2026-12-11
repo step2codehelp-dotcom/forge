@@ -113,12 +113,17 @@ function quotaText() {
   else if (tm && tm.left != null) parts.push(fmtTok(tm.left) + ' tokens left this month');
   return parts.join(' · ');
 }
+// Auto uses the admin's Forge Cloud models in their order and moves on when one is busy.
+function autoText() {
+  const first = (catalog.platform.models || [])[0];
+  return first ? 'Starts with ' + first.name + ', then the next if it is busy · ' : 'Uses the Forge Cloud models in order · ';
+}
 const quotaShort = () => { const q = catalog.platform.quota; return q && q.left != null ? q.left + ' left' : ''; };
 const allowKeys = () => catalog.allow_byok !== false;
 const allowLocal = () => catalog.allow_local !== false;
 function modelList() {
   const out = [{ id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: 'Forge Cloud', menuName: 'Auto', tag: 'Recommended', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
-    desc: catalog.noAccount ? 'Needs a Forge account · sign in to use it' : catalog.loaded && !catalog.platform.available ? 'Not set up on this server yet' : 'Picks a free model for you · ' + quotaText() }];
+    desc: catalog.noAccount ? 'Needs a Forge account · sign in to use it' : catalog.loaded && !catalog.platform.available ? 'Not set up on this server yet' : autoText() + quotaText() }];
   // Each Forge Cloud model the admin turned on: the chosen one is tried first, then the rest in order.
   if (catalog.platform.available) (catalog.platform.models || []).forEach(x => out.push({ id: 'forge:' + x.id, mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: x.name, model: x.id,
     tag: x.provider || 'Forge Cloud', color: SOURCE_COLORS.forge, speed: 1.4, live: true, desc: '' }));
@@ -971,7 +976,7 @@ async function runLive(ctx) {
     }
   }
   const system = SYS_AGENT + '\n' + (msg.sources && msg.sources.length ? sourcesBlock(msg.sources) : SYS_NO_SEARCH);
-  const s1 = addStep(ctx, { label: (resume ? 'Continuing with ' : 'Connecting to ') + sourceName(model), detail: model.mode === 'platform' ? 'free models' : apiId });
+  const s1 = addStep(ctx, { label: (resume ? 'Continuing with ' : 'Connecting to ') + sourceName(model), detail: model.mode === 'platform' ? (model.model || 'Auto') : apiId });
   let sThink = null, sGen = null;
   const opts = {
     model: model, apiId: apiId, system: system, purpose: 'agent', messages: history, signal: ctx.ac.signal,
