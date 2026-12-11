@@ -14,7 +14,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, select, text, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -102,6 +102,62 @@ def overview(db: Session = Depends(get_db)):
         "gateway_loaded": gateway.is_loaded(),
         "queue": limits.gate.waiting(),
     }
+
+
+
+@router.get("/overview/trends")
+def overview_trends(days: int = Query(default=30, ge=7, le=90), db: Session = Depends(get_db)):
+    """The Overview page's charts: everyone's use by day (UTC) for the last N days, the same numbers for the N days
+    before (to compare), how many people were active and signed up each day, where answers came from, the most
+    used models and the people with the most Forge Cloud use. Numbers and emails only, never prompts or titles."""
+    now = _now()
+    per = _usage_period("days", days, None, None, now)
+    first, end = per["start"], per["end"]
+    before = dict(per, start=first - timedelta(days=days), end=first)
+    rep, prev = usage_report(db, true(), per), usage_report(db, true(), before)
+    series = {b["t"]: b for b in rep["buckets"]}
+    for b in series.values():
+        b.update({"active": 0, "signups": 0, "answers": 0})
+
+    def day_of(at: datetime) -> str:
+        return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).date().isoformat()
+
+    # Active people (anyone with an answer that day) and answers from every source: Forge Cloud, own keys, the test model.
+    who: dict[str, set] = {}
+    active_now, active_before = set(), set()
+    sources = {"platform": 0, "byok": 0, "mock": 0}
+    rows = db.execute(select(Usage.created_at, Usage.user_id, Usage.mode, Usage.extra_part)
+                      .where(Usage.created_at >= before["start"], Usage.created_at < end).limit(400_000)).all()
+    for at, uid, mode, extra in rows:
+        key = day_of(at)
+        if key not in series:
+            active_before.add(uid)
+            continue
+        active_now.add(uid)
+        who.setdefault(key, set()).add(uid)
+        if not extra:
+            series[key]["answers"] += 1
+            sources[mode if mode in sources else "mock"] += 1
+    for key, people in who.items():
+        series[key]["active"] = len(people)
+    signups_before = 0
+    for (at,) in db.execute(select(User.created_at).where(User.created_at >= before["start"], User.created_at < end)).all():
+        key = day_of(at)
+        if key in series:
+            series[key]["signups"] += 1
+        else:
+            signups_before += 1
+
+    # The people with the most Forge Cloud use in the period (cost, then prompts).
+    top = sorted(rep["people"].items(), key=lambda kv: (-kv[1]["cost"], -kv[1]["prompts"], -kv[1]["own_answers"]))[:6]
+    emails = dict(db.execute(select(User.id, User.email).where(User.id.in_([uid for uid, _ in top]))).all()) if top else {}
+    buckets = list(series.values())
+    totals = dict(rep["totals"], active=len(active_now), signups=sum(b["signups"] for b in buckets),
+                  answers=sum(b["answers"] for b in buckets))
+    previous = dict(prev["totals"], active=len(active_before), signups=signups_before)
+    return {"period": period_json(per, now), "buckets": buckets, "totals": totals, "previous": previous,
+            "sources": sources, "models": rep["models"], "own_keys": rep["own_keys"],
+            "top_people": [{"id": str(uid), "email": emails.get(uid), **x} for uid, x in top if uid in emails]}
 
 
 def _database_health() -> dict:

@@ -282,3 +282,33 @@ def test_health_and_overview(client, admin):
     o = client.get("/api/admin/overview", headers=admin).json()
     assert o["users"]["total"] >= 1 and o["users"]["admins"] >= 1
     assert client.post("/api/admin/health/clear-cooldowns", headers=admin).json() == {"ok": True}
+
+
+def test_overview_trends(client, admin):
+    """The Overview charts: use by day for everyone, the period before to compare, and who used the most."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.db import SessionLocal
+    from app.models import Usage
+    h, data = register(client)
+    uid = uuid.UUID(data["user"]["id"])
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        db.add(Usage(user_id=uid, mode="platform", provider="groq", model="m", tokens_in=1000, tokens_out=500))
+        db.add(Usage(user_id=uid, mode="platform", provider="groq", model="m", tokens_in=10, tokens_out=5, extra_part=True))
+        db.add(Usage(user_id=uid, mode="byok", provider="openai", model="x", tokens_in=20, tokens_out=10))
+        db.add(Usage(user_id=uid, mode="mock", provider="forge", model="test", tokens_in=1, tokens_out=1))
+        db.add(Usage(user_id=uid, mode="platform", provider="groq", model="m", tokens_in=7, tokens_out=3,
+                     created_at=now - timedelta(days=10)))   # the 7 days before
+        db.commit()
+    assert client.get("/api/admin/overview/trends", headers=h).status_code == 403
+    t = client.get("/api/admin/overview/trends?days=7", headers=admin).json()
+    assert len(t["buckets"]) == 7 and t["period"]["days"] == 7 and t["buckets"][-1]["t"] == now.date().isoformat()
+    today = t["buckets"][-1]
+    assert today["prompts"] >= 1 and today["active"] >= 1 and today["signups"] >= 1 and today["answers"] >= 3
+    assert t["totals"]["prompts"] == sum(b["prompts"] for b in t["buckets"]) and t["totals"]["active"] >= 1
+    assert t["previous"]["prompts"] >= 1 and t["previous"]["active"] >= 1
+    assert t["sources"]["platform"] >= 1 and t["sources"]["byok"] >= 1 and t["sources"]["mock"] >= 1
+    me = next(p for p in t["top_people"] if p["id"] == str(uid))
+    assert me["email"] == data["user"]["email"] and me["prompts"] == 1 and me["tokens_in"] == 1010 and me["own_answers"] == 1
+    assert client.get("/api/admin/overview/trends?days=3", headers=admin).status_code == 422

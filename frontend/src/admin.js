@@ -403,23 +403,102 @@ const SOURCE_TEXT = {
   env: 'Forge Cloud uses the models in the server\'s settings (PLATFORM_MODELS) until you turn on a model here.',
   none: 'Forge Cloud isn\'t set up yet: add a provider key and pick models.'
 };
+// Right now (today's numbers and live checks), then the last 7, 30 or 90 days: cost, prompts, tokens, active people
+// and sign-ups by day, compared with the same number of days before; who used the most, which models, and where
+// answers came from. Numbers and emails only.
+let ov = null;
+const ovDays = () => S.ovDays || 30;
+const OV = { active: '#9887ef', signups: '#d28e05' };   // the next hues in the model order, after cost, tokens and prompts
 async function loadOverview() {
-  const [o, h, al] = await Promise.all([api.admin('GET', '/overview'), api.admin('GET', '/health'), api.admin('GET', '/alerts').catch(() => null)]);
+  const [o, h, al, t] = await Promise.all([api.admin('GET', '/overview'), api.admin('GET', '/health'), api.admin('GET', '/alerts').catch(() => null),
+    api.admin('GET', '/overview/trends?days=' + ovDays())]);
   if (S.view !== 'overview') return;
   if (al) { S.alerts = al; paintAlerts(); }
-  const du = al && al.database;
-  const db = h.database, fc = h.forge_cloud;
-  const stat = (k, v, s) => '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="s">' + s + '</div></div>';
-  view(head('Overview', 'How Forge is doing right now.', '<button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
-    '<div class="stats">' +
-    stat('Users', fmtNum(o.users.total), (o.users.new_7d ? '<b>+' + o.users.new_7d + '</b> this week' : 'No new users this week')) +
-    stat('Active in the last 24 h', fmtNum(o.users.active_24h), o.users.disabled ? o.users.disabled + ' turned off' : 'Signed in or used Forge') +
-    stat('Forge Cloud prompts today', fmtNum(o.forge_cloud.prompts_today), fmtNum(o.answers_today_all_sources) + ' answers from all sources') +
-    stat('Forge Cloud tokens today', fmtNum(o.forge_cloud.tokens_today), 'Input and output') +
-    stat('Tokens this month', fmtNum(o.forge_cloud.tokens_month), 'Forge Cloud only') +
-    (du ? stat('Database', du.percent != null ? '<a href="#database" class="' + (du.level === 'ok' ? '' : du.level === 'critical' ? 'txt-err' : 'txt-warn') + '">' + Math.round(du.percent) + '%</a>' : fmtBytes(du.size_bytes), du.percent != null ? usageText(du) + ' used' : 'Size of all data') : '') +
-    stat('Password requests', o.password_requests_open ? '<a href="#users" class="txt-warn">' + o.password_requests_open + '</a>' : '0', o.password_requests_open ? 'Waiting for a temporary password' : 'Nobody is waiting') + '</div>' +
-    '<div class="grid two">' +
+  ov = { o, h, t, du: al && al.database };
+  renderOverview();
+}
+// A small line under a number: the shape of the last days, no axes. The chart cards below have the values.
+function spark(vals, color) {
+  const W = 160, H = 40, n = vals.length, max = Math.max(...vals, 0);
+  if (n < 2 || !max) return '<svg class="spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" aria-hidden="true"><path d="M0,' + (H - 2) + 'H' + W + '" stroke="' + color + '" stroke-opacity=".35" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>';
+  const x = i => (i / (n - 1)) * W, y = v => H - 2 - (v / max) * (H - 6);
+  const line = vals.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(v).toFixed(1)).join('');
+  const id = 'sp' + (spark.n = (spark.n || 0) + 1);
+  return '<svg class="spark" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="' + id + '" x1="0" y1="0" x2="0" y2="1">' +
+    '<stop offset="0" stop-color="' + color + '" stop-opacity=".3"/><stop offset="1" stop-color="' + color + '" stop-opacity="0"/></linearGradient></defs>' +
+    '<path d="' + line + 'L' + W + ',' + H + 'L0,' + H + 'Z" fill="url(#' + id + ')"/>' +
+    '<path d="' + line + '" fill="none" stroke="' + color + '" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>';
+}
+// Up or down against the same number of days before. Neutral colors: more use isn't good or bad by itself.
+function delta(now, before, days, fmt) {
+  const was = 'The ' + days + ' days before: ' + (fmt || fmtNum)(before || 0);
+  if (!before) return now ? '<span class="delta up" title="' + esc(was) + '">' + ic('up') + 'New</span>' : '<span class="delta" title="' + esc(was) + '">No change</span>';
+  const pct = Math.round((now - before) / before * 100);
+  return '<span class="delta ' + (pct > 0 ? 'up' : pct < 0 ? 'down' : '') + '" title="' + esc(was) + '">' + (pct > 0 ? ic('up') : pct < 0 ? ic('down') : '') + Math.abs(pct) + '%</span>';
+}
+function renderOverview() {
+  const { o, h, t, du } = ov, db = h.database, fc = h.forge_cloud, per = t.period, b = t.buckets, tot = t.totals, prev = t.previous;
+  const days = per.days, when = 'in the last ' + days + ' days', tokens = tot.tokens_in + tot.tokens_out;
+  const vs = '<span class="vs">vs the ' + days + ' days before</span>';
+  const seg = [7, 30, 90].map(d => '<button data-days="' + d + '" class="' + (d === days ? 'on' : '') + '" aria-pressed="' + (d === days) + '">' + d + ' days</button>').join('');
+  // Right now: today's numbers and the live checks, in one strip.
+  const dbCell = du ? (du.percent != null
+    ? '<a href="#database" class="' + (du.level === 'ok' ? '' : du.level === 'critical' ? 'txt-err' : 'txt-warn') + '">' + Math.round(du.percent) + '%</a>'
+    : fmtBytes(du.size_bytes)) : '—';
+  const now = [
+    ['users', 'People', fmtNum(o.users.total), o.users.new_7d ? '<b>+' + o.users.new_7d + '</b> this week' : 'No one new this week'],
+    ['activity', 'Active, last 24 h', fmtNum(o.users.active_24h), o.users.disabled ? o.users.disabled + ' turned off' : 'Signed in or used Forge'],
+    ['chart', 'Prompts today', fmtNum(o.forge_cloud.prompts_today), fmtNum(o.answers_today_all_sources) + ' answers, all sources'],
+    ['zap', 'Tokens today', fmtTokens(o.forge_cloud.tokens_today), fmtTokens(o.forge_cloud.tokens_month) + ' this month'],
+    ['db', 'Database', dbCell, du && du.percent != null ? usageText(du) : 'Size of all data', du && du.percent != null ? '<div class="meter ' + (du.level === 'ok' ? '' : du.level === 'critical' ? 'err' : 'warn') + '"><i style="width:' + Math.min(100, Math.max(2, Math.round(du.percent))) + '%"></i></div>' : ''],
+    ['key', 'Password requests', o.password_requests_open ? '<a href="#users" class="txt-warn">' + o.password_requests_open + '</a>' : '0', o.password_requests_open ? 'Waiting for you' : 'Nobody waiting']
+  ];
+  const live = (db.ok ? 'ok' : 'err');
+  const nowHTML = '<div class="ov-now card"><div class="ov-now-head"><span class="pulse ' + live + '" aria-hidden="true"></span><b>Right now</b><span>' +
+    (db.ok ? 'Everything is answering' : 'The database isn\'t answering') + ' · today, UTC</span></div><div class="ov-now-grid">' +
+    now.map(c => '<div class="ov-cell"><div class="k">' + ic(c[0]) + esc(c[1]) + '</div><div class="v">' + c[2] + '</div><div class="s">' + c[3] + '</div>' + (c[4] || '') + '</div>').join('') + '</div></div>';
+  // The four numbers beside the big chart, each with its shape over the period.
+  const kpi = (label, value, sub, d, vals, color) => '<div class="stat vz kpi" style="--c:' + color + '"><div class="k"><i class="dot"></i>' + label + '</div>' +
+    '<div class="kpi-row"><div class="v">' + value + '</div>' + d + '</div><div class="s">' + sub + '</div>' + spark(vals, color) + '</div>';
+  const col = k => b.map(x => typeof k === 'function' ? k(x) : x[k]);
+  const kpis = '<div class="ov-kpis">' +
+    kpi('Prompts', fmtNum(tot.prompts), 'Forge Cloud · about ' + fmtNum(Math.round(tot.prompts / days)) + ' a day', delta(tot.prompts, prev.prompts, days), col('prompts'), VIZ.prompts) +
+    kpi('Tokens', fmtTokens(tokens), 'in ' + fmtTokens(tot.tokens_in) + ' · out ' + fmtTokens(tot.tokens_out), delta(tokens, prev.tokens_in + prev.tokens_out, days, fmtTokens), col(x => x.tokens_in + x.tokens_out), VIZ.tokens) +
+    kpi('Active people', fmtNum(tot.active), 'had at least one answer', delta(tot.active, prev.active, days), col('active'), OV.active) +
+    kpi('New accounts', fmtNum(tot.signups), o.signup === 'open' ? 'Anyone can sign up' : 'Only you create accounts', delta(tot.signups, prev.signups, days), col('signups'), OV.signups) + '</div>';
+  const hero = '<div class="ov-hero"><div class="card chart-card vz ov-main" style="--c:' + VIZ.cost + '"><div class="chart-head vz-head"><div><h2><i class="dot"></i>Estimated Forge Cloud cost <span class="unit">per day</span></h2>' +
+    '<p>Everyone\'s Forge Cloud answers, at your estimated prices. Own keys and local models cost you nothing.</p></div></div>' +
+    '<div class="ov-big"><b>' + fmtUsd(tot.cost) + '</b><span>' + delta(tot.cost, prev.cost, days, fmtUsd) + vs + '</span><em>' + esc(when) + ' · about ' + fmtUsd(tot.cost / days) + ' a day</em></div>' +
+    '<div class="chart-box tall" data-chart="ov-cost"></div></div>' + kpis + '</div>';
+  // Two charts: how much people asked, and how many people.
+  const charts = usageCharts(b, false, when, [
+    ['ov-prompts', 'Prompts', 'Forge Cloud answers. A long document counts once.', 'prompts', null, null, VIZ.prompts, fmtNum(tot.prompts)],
+    ['ov-active', 'Active people', 'People with at least one answer that day, from any source.', 'active', null, null, OV.active, fmtNum(tot.active)]
+  ]);
+  // Who used the most, which models, and where answers came from.
+  const maxP = Math.max(0, ...t.top_people.map(x => x.cost)), allCost = tot.cost;
+  const people = '<div class="card"><div class="card-head"><div><h2>Who used the most</h2><p>Forge Cloud cost ' + esc(when) + '. Click someone for their page.</p></div><a class="btn sm" href="#users">All users</a></div>' +
+    (t.top_people.length ? '<div class="ov-list">' + t.top_people.map((x, i) => '<a class="ov-item" href="#users/' + encodeURIComponent(x.id) + '">' +
+      '<span class="ov-rank">' + (i + 1) + '</span><span class="ov-ava" aria-hidden="true">' + esc((x.email || '?').charAt(0).toUpperCase()) + '</span>' +
+      '<span class="ov-who"><span class="ov-name">' + esc(x.email) + '</span><span class="ov-sub">' + plural(x.prompts, 'prompt') + ' · ' + fmtTokens(x.tokens_in + x.tokens_out) + ' tokens' + (x.own_answers ? ' · ' + fmtNum(x.own_answers) + ' own-key' : '') + '</span>' +
+      '<span class="ov-bar"><i style="width:' + (maxP ? Math.max(2, Math.round(x.cost / maxP * 100)) : 0) + '%"></i></span></span>' +
+      '<span class="ov-amt"><b>' + fmtUsd(x.cost) + '</b><em>' + (allCost ? Math.round(x.cost / allCost * 100) : 0) + '%</em></span></a>').join('') + '</div>'
+      : '<div class="empty"><b>No one yet</b>Nobody used Forge Cloud ' + esc(when) + '.</div>') + '</div>';
+  const mCost = t.models.reduce((a, m) => a + m.cost, 0), mMax = Math.max(0, ...t.models.map(m => m.cost));
+  const models = '<div class="card"><div class="card-head"><div><h2>Models</h2><p>Forge Cloud models by estimated cost, ' + esc(when) + '.</p></div><a class="btn sm" href="#cloud">Manage</a></div>' +
+    (t.models.length ? (mCost > 0 ? '<div class="split" role="img" aria-label="Estimated cost split by model; every value is in the list below">' + t.models.map((m, i) => m.cost > 0 ? '<i style="flex:' + m.cost + ' 1 0;background:' + modelHue(i) + '" title="' + esc(m.name + ': ' + fmtUsd(m.cost)) + '"></i>' : '').join('') + '</div>' : '') +
+      '<div class="ov-list">' + t.models.slice(0, 6).map((m, i) => '<div class="ov-item" style="--c:' + modelHue(i) + '"><i class="mdot"></i><span class="ov-who"><span class="ov-name">' + esc(m.name) + '</span>' +
+        '<span class="ov-sub">' + plural(m.prompts, 'prompt') + ' · ' + fmtTokens(m.tokens_in + m.tokens_out) + ' tokens</span><span class="ov-bar"><i style="width:' + (mMax ? Math.max(2, Math.round(m.cost / mMax * 100)) : 0) + '%"></i></span></span>' +
+        '<span class="ov-amt"><b>' + fmtUsd(m.cost) + '</b><em>' + (mCost ? Math.round(m.cost / mCost * 100) : 0) + '%</em></span></div>').join('') + '</div>'
+      : '<div class="empty"><b>No Forge Cloud use</b>Nothing ' + esc(when) + '.</div>') + '</div>';
+  const src = [['Forge Cloud', t.sources.platform, VIZ.prompts, 'Your models; you pay'], ['Their own keys', t.sources.byok, VIZ.own, 'They pay their provider'], ['Test model', t.sources.mock, OV.signups, 'Practice answers, no AI']];
+  const allSrc = src.reduce((a, x) => a + x[1], 0);
+  const sources = '<div class="card"><div class="card-head"><div><h2>Where answers came from</h2><p>' + fmtNum(allSrc) + ' answers ' + esc(when) + '. Local models run on people\'s own computers and aren\'t counted.</p></div></div>' +
+    (allSrc ? '<div class="split big" role="img" aria-label="Answers by source; every value is in the list below">' + src.map(x => x[1] ? '<i style="flex:' + x[1] + ' 1 0;background:' + x[2] + '" title="' + esc(x[0] + ': ' + fmtNum(x[1])) + '"></i>' : '').join('') + '</div>' : '') +
+    '<div class="ov-list">' + src.map(x => '<div class="ov-item" style="--c:' + x[2] + '"><i class="mdot"></i><span class="ov-who"><span class="ov-name">' + x[0] + '</span><span class="ov-sub">' + x[3] + '</span></span>' +
+      '<span class="ov-amt"><b>' + fmtNum(x[1]) + '</b><em>' + (allSrc ? Math.round(x[1] / allSrc * 100) : 0) + '%</em></span></div>').join('') + '</div></div>';
+  // What's set up: the Forge Cloud models and the live checks.
+  const setup = '<div class="grid two">' +
     '<div class="card"><div class="card-head"><div><h2>Forge Cloud</h2><p>' + esc(SOURCE_TEXT[fc.source]) + '</p></div><a class="btn sm" href="#cloud">Manage</a></div>' +
     (fc.models.length ? '<div class="rows">' + fc.models.slice(0, 6).map((m, i) => '<div class="row"><span class="num">' + (i + 1) + '</span><div class="grow"><div class="t">' + esc(m.name) + '</div><div class="sub mono">' + esc(m.id) + '</div></div><span class="chip">' + esc(m.provider) + '</span></div>').join('') +
       (fc.models.length > 6 ? '<div class="row"><span class="sub">and ' + (fc.models.length - 6) + ' more</span></div>' : '') + '</div>'
@@ -432,8 +511,16 @@ async function loadOverview() {
     '<dt>Sign-up</dt><dd>' + (o.signup === 'open' ? 'Anyone can create an account' : 'Only you create accounts') + '</dd>' +
     '<dt>Maintenance</dt><dd>' + (o.maintenance ? '<span class="chip warn"><span class="dot"></span>On</span>' : 'Off') + '</dd>' +
     '<dt>Memory</dt><dd>' + (h.server.memory_mb != null ? h.server.memory_mb + ' MB' : '—') + ' · up ' + uptime(h.server.uptime_s) + '</dd>' +
-    '</dl></div></div>');
+    '</dl></div></div>';
+  view(head('Overview', 'How Forge is doing right now, and over the last ' + days + ' days. Days and times are UTC.',
+    '<div class="seg" role="group" aria-label="Period">' + seg + '</div><button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
+    nowHTML + hero + charts.html +
+    '<div class="grid three ov-insights">' + people + models + sources + '</div>' + setup +
+    numbersCard(b, false));
+  drawChart($('[data-chart="ov-cost"]'), { kind: 'line', color: VIZ.cost, label: 'Estimated Forge Cloud cost per day', unit: '', points: b.map(x => ({ t: x.t, v: x.cost })), fmt: fmtUsd, xLabel: dayLabel, h: 230 });
+  charts.draw();
   $('#refresh').addEventListener('click', e => busy(e.currentTarget, loadOverview));
+  $$('[data-days]').forEach(x => x.addEventListener('click', e => { S.ovDays = +x.dataset.days; busy(e.currentTarget, loadOverview); }));
 }
 
 // ---------------------------------------------------------------- Forge Cloud: keys and models
@@ -1629,7 +1716,7 @@ const tickText = v => v >= 10000 ? Math.round(v / 1000) + 'K' : fmtNum(Math.roun
 
 /** One chart into `box`. o: { kind: 'line'|'column', color, label, unit, points: [{t, v}], ref: { v, label } } */
 function drawChart(box, o) {
-  const W = Math.max(260, box.clientWidth || 480), H = 150, L = 40, R = 12, T = 12, B = 22;
+  const W = Math.max(260, box.clientWidth || 480), H = o.h || 150, L = 40, R = 12, T = 12, B = 22;
   const pw = W - L - R, ph = H - T - B, n = o.points.length;
   const vals = o.points.map(p => p.v).filter(v => v != null);
   let top = niceMax(Math.max(o.ref ? o.ref.v : 0, ...vals, 0));
