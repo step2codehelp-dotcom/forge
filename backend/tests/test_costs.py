@@ -232,7 +232,8 @@ def test_a_long_document_counts_as_one_prompt(client, admin, monkeypatch):
     # A document started longer ago than the window (an hour; none here): its next part counts.
     old = uuid.uuid4()
     part(old)
-    monkeypatch.setitem(limits.GROUPS["agent"], "window", timedelta(0))
+    # Every part so far is "too old". A window below zero, not zero: on Windows two quick clock reads can be equal.
+    monkeypatch.setitem(limits.GROUPS["agent"], "window", timedelta(seconds=-5))
     part(old)
     monkeypatch.undo()
     assert client.get("/api/ai/quota", headers=headers).json()["used"] == 6
