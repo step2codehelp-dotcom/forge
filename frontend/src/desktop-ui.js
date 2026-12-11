@@ -783,9 +783,10 @@ export function createDesktopUI(app) {
       if (so && so.lastChild && so.lastChild.nodeType === 3) so.lastChild.textContent = 'Sign in';
       if (so) so.title = 'Sign in or create an account. Chats made without one stay on this computer.';
     }
+    // Open folder: its own row under New chat / New project and Search, lined up with them.
     const nb = document.querySelector('.sidebar [data-act="new-chat"]');
     if (nb && !document.querySelector('[data-act="dk-open-folder"]')) {
-      nb.insertAdjacentHTML('afterend', '<button class="newchat dk-open" data-act="dk-open-folder" title="Open a project folder from this computer">' + ic('folder') + 'Open folder</button>');
+      (nb.closest('.side-new') || nb).insertAdjacentHTML('afterend', '<button class="side-folder" data-act="dk-open-folder" title="Open a project folder from this computer">' + ic('folder') + '<span>Open folder</span></button>');
     }
     document.addEventListener('keydown', e => {
       if (e.key === 'Enter' && !e.isComposing && e.target && e.target.id === 'dkCmd') {

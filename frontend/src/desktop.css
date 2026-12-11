@@ -1,6 +1,9 @@
 /* Forge for Windows only (desktop-ui.js). Uses the app's colour variables from styles.css. */
-.newchat.dk-open{margin-top:-8px;font-weight:500;color:var(--text-2)}
-.newchat.dk-open svg.i{width:15px;height:15px}
+.side-folder{display:flex;align-items:center;justify-content:center;gap:8px;margin:-6px 12px 14px;height:36px;padding:0 12px;border-radius:999px;
+  border:1px solid var(--line);background:none;color:var(--text-2);font-size:13.5px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+.side-folder:hover{background:var(--hover);color:var(--text);border-color:var(--line-2)}
+.side-folder svg.i{width:15px;height:15px;flex:none}
+.side-folder span{overflow:hidden;text-overflow:ellipsis}
 
 .rp-card.dk .dk-path{word-break:break-all}
 .dk-cmds{margin-top:12px;display:grid;gap:6px}

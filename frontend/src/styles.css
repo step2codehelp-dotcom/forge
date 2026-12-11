@@ -1000,7 +1000,7 @@ button.tm-row{width:100%;border:0;background:none;text-align:left;color:inherit;
 
 /* ---------------------------------------------------------------- search (Ctrl+K) */
 .side-new{display:flex;gap:8px;margin:2px 12px 14px}
-.side-new .newchat{flex:1;margin:0;min-width:0}
+.side-new .newchat{flex:1;margin:0;min-width:0;white-space:nowrap;overflow:hidden}
 .side-search{flex:none;width:40px;display:grid;place-items:center;border-radius:999px;border:1px solid var(--line-2);background:var(--panel);color:var(--text-2);transition:background .15s,color .15s,border-color .15s}
 .side-search:hover{background:var(--hover);color:var(--text)}
 .side-search .i{width:16px;height:16px}
