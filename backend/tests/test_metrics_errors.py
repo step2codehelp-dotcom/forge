@@ -144,6 +144,12 @@ def test_client_errors_are_masked_and_counted_once(client, admin):
     assert client.get("/api/admin/errors", headers=admin).json()["errors"] == []
 
 
+def test_empty_error_reports_are_refused(client, admin):
+    assert client.post("/api/errors", json={}).status_code == 422
+    assert client.post("/api/errors", json={"kind": "TypeError", "message": "  ", "stack": ""}).status_code == 422
+    assert client.get("/api/admin/errors", headers=admin).json()["errors"] == []
+
+
 def test_error_reports_are_rate_limited(client):
     codes = [client.post("/api/errors", json={"message": f"failure {i}"}).status_code for i in range(12)]
     assert codes[:10] == [204] * 10 and codes[10:] == [429, 429]

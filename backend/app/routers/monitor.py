@@ -45,6 +45,8 @@ class ClientError(BaseModel):
 def client_error(body: ClientError, request: Request):
     """An error in the website or the Windows app. No sign-in needed (errors on the sign-in screen count
     too), so it is rate limited and everything is masked before it is stored."""
+    if not body.message.strip() and not body.stack.strip():
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "An error report needs a message or a stack trace.")
     ip = client_ip(request)
     if per_ip.blocked(ip) or everyone.blocked("all"):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many error reports.")
