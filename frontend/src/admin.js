@@ -3,6 +3,7 @@
 import { api, reportError } from './api.js';
 import { initErrorLog } from './monitoring.js';
 import { markSVG } from './brand.js';
+import { keyHelpHTML } from './keyhelp.js';
 import { sparks } from './sparks.js';
 
 initErrorLog(reportError);   // errors in the console go to its own error log
@@ -480,7 +481,7 @@ function keyForm(p) {
   }).join('');
   modal({
     title: (k ? 'Edit ' : 'Add ') + p.name, sub: esc(p.note || 'The key is encrypted on the Forge server and never sent to anyone\'s browser.'),
-    body: '<form id="kf" autocomplete="off">' + fields + '</form>',
+    body: keyHelpHTML(p, { open: !k, esc, icon: ic }) + '<form id="kf" autocomplete="off">' + fields + '</form>',
     foot: '<span class="grow">Saved keys are tested right away.</span><button class="btn" data-close>Cancel</button><button class="btn primary" id="ks">' + (k ? 'Save' : 'Save and test') + '</button>',
     onMount: (el, close) => {
       const submit = () => busy($('#ks', el), async () => {

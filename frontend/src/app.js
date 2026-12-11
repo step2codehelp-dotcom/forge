@@ -1,6 +1,7 @@
 // Forge app UI (moved from the v1 single file). startApp() is called after sign-in.
 import { SAMPLES } from './samples.js';
 import { markSVG } from './brand.js';
+import { keyHelpHTML, startsFree } from './keyhelp.js';
 import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK } from './engine/blocks.js';
 import { runChecks } from './engine/checks.js';
 import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest } from './engine/preview.js';
@@ -2513,10 +2514,11 @@ function keysPaneHTML(saved) {
   }
   const isSaved = p => p.saved || (DK.enabled && DK.pcSaved(p.id));
   const chip = p => '<button class="kd-chip' + (p.id === keyForm.provider ? ' on' : '') + '" data-act="pick-provider" data-id="' + esc(p.id) + '"' + (isSaved(p) ? ' title="Key saved"' : '') + '>' +
-    (isSaved(p) ? '<span class="dot"></span>' : '') + esc(p.name) + '</button>';
+    (isSaved(p) ? '<span class="dot"></span>' : '') + esc(p.name) + (startsFree(p.id) ? '<small class="kd-free">free</small>' : '') + '</button>';
   const more = provs.filter(p => p.section === 'more');
   const inMore = more.some(p => p.id === keyForm.provider);
   h += '<div class="kd-sec">' + (saved.length || pcRows ? 'Add or update a key' : 'Add a key') + '</div>' +
+    (saved.length || pcRows ? '' : '<p class="kd-hint">New to API keys? Pick a provider and follow its steps. The ones marked free let you start without paying.</p>') +
     '<div class="kd-chips">' + provs.filter(p => p.section !== 'more').map(chip).join('') +
     (more.length ? '<span class="kd-more"><select id="kMore" aria-label="More providers"' + (inMore ? ' class="on"' : '') + '><option value="">More providers (' + more.length + ')</option>' +
       more.map(p => '<option value="' + esc(p.id) + '"' + (p.id === keyForm.provider ? ' selected' : '') + '>' + esc(p.name) + (p.saved ? ' · saved' : '') + '</option>').join('') + '</select></span>' : '') +
@@ -2526,6 +2528,7 @@ function keysPaneHTML(saved) {
     const onPc = DK.enabled && DK.keyWhere(prov) === 'pc';
     const here = onPc ? DK.pcSaved(prov.id) : prov.saved;
     h += '<div class="kd-form"><div class="kd-form-head"><b>' + esc(prov.name) + '</b>' + (isSaved(prov) ? '<span class="pill live">Key saved</span>' : '') + '</div>' +
+      keyHelpHTML(prov, { open: !isSaved(prov), esc, icon: ic, desktop: DK.enabled }) +
       (onPc ? prov.fields.filter(f => f.name === 'api_key') : prov.fields).map(fieldHTML).join('') +
       '<div class="field"><label for="kModel">Model</label><input type="text" id="kModel" list="dl-new" value="' + esc(byokModelFor(prov)) + '" placeholder="' + esc(prov.model_placeholder) + '" spellcheck="false">' +
       '<datalist id="dl-new">' + modelOptions(prov) + '</datalist>' +
