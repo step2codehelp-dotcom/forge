@@ -78,6 +78,7 @@ const ICONS = {
   chevR: '<path d="m9 18 6-6-6-6"/>',
   chevL: '<path d="m15 18-6-6 6-6"/>',
   chevD: '<path d="m6 9 6 6 6-6"/>',
+  gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   max: '<path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
@@ -2609,6 +2610,24 @@ function guardStopHTML(message, kept) {
     '<div class="p-tip">Your admin set this. ' + esc(kept) + ' Change your message and send it again.</div>' +
     '<div class="p-actions"><button class="mini" data-act="guardrails">' + ic('shield') + ' See guardrails</button></div></div>';
 }
+// Settings and account: the menu above your name at the bottom of the sidebar. Arrow keys move through it;
+// Esc or a click anywhere else closes it.
+const acctOpen = () => !$('#acctMenu').hidden;
+function openAcct(show) {
+  const menu = $('#acctMenu'), btn = $('#acctBtn');
+  show = show == null ? menu.hidden : show;
+  menu.hidden = !show;
+  btn.setAttribute('aria-expanded', String(show));
+  if (show) { const first = acctItems()[0]; if (first) first.focus(); }
+}
+const acctItems = () => $$('#acctMenu .acct-item').filter(el => !el.hidden);
+function acctKey(e) {
+  const items = acctItems(), i = items.indexOf(document.activeElement);
+  const to = e.key === 'ArrowDown' ? items[(i + 1) % items.length] : e.key === 'ArrowUp' ? items[(i - 1 + items.length) % items.length]
+    : e.key === 'Home' ? items[0] : e.key === 'End' ? items[items.length - 1] : null;
+  if (to) { e.preventDefault(); to.focus(); }
+  else if (e.key === 'Tab') openAcct(false);
+}
 function ensureMenu() {
   const menu = $('#menu');
   if (menu.dataset.ready) return;
@@ -3667,6 +3686,7 @@ function autosize() {
 
 function onClick(e) {
   if (!e.target.closest('#picker') && $('#menu').classList.contains('open')) openModelMenu(false);
+  if (!e.target.closest('#acctBtn') && acctOpen()) openAcct(false);
   if (e.target.id === 'shareModal') { closeShare(); return; }
   const t = e.target.closest('[data-act]');
   if (window.innerWidth < 760 && !$('#app').classList.contains('nosb')) {
@@ -3687,6 +3707,7 @@ function onClick(e) {
     case 'shared': $('#content').classList.remove('wsfocus'); openShared(t.dataset.id); break;
     case 'share': openShare(); break;
     case 'share-team': shareTeamToggle(t.dataset.id); break;
+    case 'acct': openAcct(); break;
     case 'teams': openTeams({ kind: 'list' }); break;
     case 'team-open': e.stopPropagation(); openTeams({ kind: 'team', id: t.dataset.id }); break;
     case 'team-copy': copyText(t.dataset.link); break;
@@ -3797,6 +3818,7 @@ function onClick(e) {
 function onKey(e) {
   const presentOpen = $('#present').classList.contains('open');
   if (e.key === 'Escape' && $('#guardPop')) { closeGuardPop(true); return; }
+  if (e.key === 'Escape' && acctOpen()) { openAcct(false); $('#acctBtn').focus(); return; }
   if (e.key === 'Escape') {
     if (presentOpen) $('#present').classList.remove('open');
     else if ($('#settingsModal').classList.contains('open')) closeSettings();
@@ -3931,6 +3953,8 @@ async function init() {
   if (!loadState()) { await seed(); S.modelId = 'forge:auto'; fixModelChoice(); saveState(); }
   $('#sideUser').textContent = hooks.user.email;
   $('#sideUser').title = hooks.user.email;
+  $('#acctBtn').setAttribute('aria-label', 'Settings and account: ' + hooks.user.email);
+  $('#acctMenu').addEventListener('keydown', acctKey);
   // The account at the bottom of the sidebar: an initial, the email, and badges for the role and saving.
   const who = hooks.user;
   const role = who.local ? ['local', 'This PC'] : who.role === 'admin' ? ['admin', 'Admin'] : ['plan', who.plan === 'pro' ? 'Pro' : 'Free'];

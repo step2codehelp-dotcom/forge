@@ -24,6 +24,9 @@ const ICONS = {
   user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
   key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
@@ -210,6 +213,7 @@ window.addEventListener('hashchange', () => { if (S.me) route(); });
 let stopSparks = () => {};
 function setRoot(html) { stopSparks(); stopSparks = () => {}; root.innerHTML = html; }
 function signinPage(inner) {
+  document.documentElement.dataset.theme = 'dark';   // the sign-in page is always dark
   setRoot('<div class="signin"><div class="signin-halo" aria-hidden="true"><i></i><i></i><i></i></div>' +
     '<canvas class="signin-sparks" aria-hidden="true"></canvas><div class="signin-card">' + inner + '</div></div>');
   stopSparks = sparks($('.signin-sparks'), { from: [0.1, 0.9], density: 0.8 });
@@ -262,6 +266,39 @@ async function start() {
 api.onSignedOut(() => { S.me = null; showSignIn('Your session ended. Please sign in again.'); });
 
 // ---------------------------------------------------------------- shell
+// Light or dark: the same saved choice as the app, so switching in either one switches both.
+const themeNow = () => { try { return JSON.parse(localStorage.getItem('forge.theme')) === 'light' ? 'light' : 'dark'; } catch (e) { return 'dark'; } };
+const themeItemHTML = () => themeNow() === 'dark' ? ic('sun') + 'Light mode' : ic('moon') + 'Dark mode';
+function applyTheme() { document.documentElement.dataset.theme = themeNow(); }
+function setTheme(t) {
+  try { localStorage.setItem('forge.theme', JSON.stringify(t)); } catch (e) { document.documentElement.dataset.theme = t; return; }   // storage blocked: this page only
+  applyTheme();
+  const item = $('#themeItem'); if (item) item.innerHTML = themeItemHTML();
+}
+// Switched in the app, in another tab.
+window.addEventListener('storage', e => { if (e.key === 'forge.theme' && $('#acctBtn')) setTheme(themeNow()); });
+// Settings and account: the menu above your name. Arrow keys move through it; Esc or a click elsewhere closes it.
+const acctItems = () => $$('#acctMenu .acct-item');
+function openAcct(show) {
+  const menu = $('#acctMenu'), btn = $('#acctBtn');
+  if (!menu) return;
+  show = show == null ? menu.hidden : show;
+  menu.hidden = !show;
+  btn.setAttribute('aria-expanded', String(show));
+  if (show) acctItems()[0].focus();
+}
+function acctKey(e) {
+  const items = acctItems(), i = items.indexOf(document.activeElement);
+  const to = e.key === 'ArrowDown' ? items[(i + 1) % items.length] : e.key === 'ArrowUp' ? items[(i - 1 + items.length) % items.length]
+    : e.key === 'Home' ? items[0] : e.key === 'End' ? items[items.length - 1] : null;
+  if (to) { e.preventDefault(); to.focus(); }
+  else if (e.key === 'Tab') openAcct(false);
+}
+document.addEventListener('click', e => { if (!e.target.closest('#acctBtn')) openAcct(false); });
+document.addEventListener('keydown', e => {
+  const menu = $('#acctMenu');
+  if (e.key === 'Escape' && menu && !menu.hidden) { openAcct(false); $('#acctBtn').focus(); }
+});
 function renderShell() {
   const m = S.settings && S.settings.maintenance;
   setRoot('<div class="shell"><aside class="side">' +
@@ -270,16 +307,25 @@ function renderShell() {
       const on = S.view === v[0] || (v[0] === 'system' && inSystem(S.view));
       return '<a class="nav ' + (on ? 'on' : '') + '" href="#' + v[0] + '" data-nav="' + v[0] + '">' + ic(v[1]) + '<span class="label">' + v[2] + '</span></a>';
     }).join('') +
-    '<div class="side-sep"></div>' +
-    '<div class="side-foot">' +
-    '<a class="nav ' + (S.view === 'account' ? 'on' : '') + '" href="#account">' + ic('user') + '<span class="label">Account</span></a>' +
-    '<a class="nav" href="/app/">' + ic('external') + '<span class="label">Open the app</span></a>' +
-    '<a class="nav" href="#" id="signOut">' + ic('logout') + '<span class="label">Sign out</span></a>' +
-    '<div class="side-user" title="' + esc(S.me.email) + '">' + esc(S.me.email) + '</div></div></aside>' +
+    '<div class="side-foot"><div class="acct">' +
+    '<div class="acct-menu" id="acctMenu" role="menu" aria-label="Settings and account" hidden>' +
+      '<a class="acct-item' + (S.view === 'account' ? ' on' : '') + '" role="menuitem" href="#account">' + ic('user') + 'Account</a>' +
+      '<a class="acct-item" role="menuitem" href="/app/">' + ic('external') + 'Open the app</a>' +
+      '<button class="acct-item" role="menuitem" id="themeItem">' + themeItemHTML() + '</button>' +
+      '<div class="acct-sep" role="separator"></div>' +
+      '<button class="acct-item" role="menuitem" id="signOut">' + ic('logout') + 'Sign out</button></div>' +
+    '<button class="acct-btn' + (S.view === 'account' ? ' on' : '') + '" id="acctBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="acctMenu" title="Settings and account" aria-label="Settings and account: ' + esc(S.me.email) + '">' +
+      '<span class="acct-ava" aria-hidden="true">' + esc((S.me.email || '?').trim().charAt(0).toUpperCase()) + '</span>' +
+      '<span class="acct-who"><span class="acct-email">' + esc(S.me.email) + '</span><span class="acct-role">Admin</span></span>' + ic('gear') + '</button>' +
+    '</div></div></aside>' +
     '<main class="main"><div class="page">' +
     (m ? '<div class="banner warn">' + ic('alert') + '<span class="grow"><b>Maintenance mode is on.</b> People can open their chats but can\'t start new answers.</span><button class="btn sm" id="mOff">Turn off</button></div>' : '') +
     '<div id="alertBox"></div><div id="view"><div class="boot" style="min-height:40vh">Loading…</div></div></div></main></div>');
+  applyTheme();
   $('#signOut').addEventListener('click', async e => { e.preventDefault(); await api.logout(); S.me = null; showSignIn(); });
+  $('#acctBtn').addEventListener('click', () => openAcct());
+  $('#acctMenu').addEventListener('keydown', acctKey);
+  $('#themeItem').addEventListener('click', () => { setTheme(themeNow() === 'dark' ? 'light' : 'dark'); openAcct(false); });
   const off = $('#mOff');
   if (off) off.addEventListener('click', () => busy(off, () => saveSettings({ maintenance: false }, 'Maintenance mode is off')));
   paintAlerts();

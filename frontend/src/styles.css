@@ -479,7 +479,22 @@ button.pill{cursor:pointer}
 @media (prefers-reduced-motion:reduce){
   .st-body>div,.side-copy h2 em,.boot .mark{animation:none}
 }
-.side-user{display:flex;align-items:center;gap:10px;min-width:0;margin-top:4px;padding:10px 6px 2px;border-top:1px solid var(--line);font-size:12.5px;color:var(--text-2)}
+/* Settings and account: your name at the bottom of the sidebar opens a menu above it. */
+.acct{position:relative;margin-top:4px;padding-top:6px;border-top:1px solid var(--line)}
+.side-user{display:flex;align-items:center;gap:10px;width:100%;min-width:0;padding:8px 8px 8px 6px;border:0;border-radius:10px;background:none;text-align:left;font-size:12.5px;color:var(--text-2);cursor:pointer}
+.side-user:hover,.side-user[aria-expanded="true"]{background:var(--hover)}
+.side-user>.i{flex:none;width:16px;height:16px;color:var(--text-3);transition:transform .25s ease,color .15s}
+.side-user:hover>.i,.side-user[aria-expanded="true"]>.i{color:var(--text)}
+.side-user[aria-expanded="true"]>.i{transform:rotate(60deg)}
+.acct-menu{position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:40;display:flex;flex-direction:column;gap:2px;padding:6px;
+  background:var(--panel);border:1px solid var(--line-2);border-radius:12px;box-shadow:var(--shadow);animation:acctIn .14s ease-out}
+.acct-menu[hidden]{display:none}
+@keyframes acctIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.acct-item{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:8px;background:none;color:var(--text-2);text-align:left;text-decoration:none;font-size:13.5px;cursor:pointer}
+.acct-item:hover,.acct-item:focus-visible{background:var(--hover);color:var(--text);outline:none}
+.acct-item[hidden]{display:none}
+.acct-sep{height:1px;margin:4px 6px;background:var(--line)}
+@media (prefers-reduced-motion:reduce){.acct-menu{animation:none}.side-user>.i{transition:none}}
 .side-avatar{flex:none;width:32px;height:32px;border-radius:10px;display:grid;place-items:center;font-weight:650;font-size:14px;color:var(--on-accent);
   background:var(--gold);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 16px -8px var(--gold-glow)}
 .side-avatar[data-kind="local"]{background:var(--accent-bg);color:var(--accent-text);box-shadow:none}
@@ -487,6 +502,7 @@ button.pill{cursor:pointer}
 .side-who{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1}
 #sideUser{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text);font-weight:520}
 .side-badges{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.side-who>#sideUser{display:block}
 .ubadge,.sync-status{display:inline-flex;align-items:center;gap:5px;height:19px;padding:0 8px;border-radius:999px;font-size:10.5px;font-weight:600;letter-spacing:.02em;white-space:nowrap}
 .ubadge[hidden],.sync-status:empty{display:none}
 .ubadge{color:var(--accent-text);background:var(--accent-bg);border:1px solid color-mix(in srgb,var(--accent) 38%,transparent)}
