@@ -513,7 +513,6 @@ export function createDesktopUI(app) {
       }
       case 'dk-open-url': D.app.openExternal(t.dataset.url).catch(e => app.toast(e.message)); break;
       case 'dk-update': installUpdate(); break;
-      case 'dk-update-later': { const b = document.getElementById('dkUpdate'); if (b) b.remove(); break; }
       default: return false;
     }
     return true;
@@ -751,20 +750,28 @@ export function createDesktopUI(app) {
   }
 
   // ------------------------------------------------------------------ updates
+  // A new version: a green "Update" button in the top bar, just before the light/dark button.
+  let updateTo = '';
   async function checkUpdate() {
     try {
       const u = await D.updates.check();
       if (!u.available || document.getElementById('dkUpdate')) return;
-      document.body.insertAdjacentHTML('beforeend', '<div class="dk-update" id="dkUpdate" role="status">' + ic('download') +
-        '<span>Forge ' + esc(u.version) + ' is ready to install.</span>' +
-        '<button class="mini primary" data-act="dk-update">Restart and update</button><button class="mini ghost" data-act="dk-update-later">Later</button></div>');
+      const theme = document.getElementById('themeBtn');
+      if (!theme) return;
+      updateTo = String(u.version || '');
+      const tip = 'Forge ' + updateTo + ' is ready. Click to restart and update.';
+      theme.insertAdjacentHTML('beforebegin', '<button class="pill live dk-upd" id="dkUpdate" data-act="dk-update" title="' + esc(tip) + '" aria-label="' + esc(tip) + '">' +
+        ic('download') + '<span>Update</span></button>');
     } catch (e) { /* offline or no updates set up */ }
   }
   async function installUpdate() {
     const b = document.getElementById('dkUpdate');
-    if (b) b.querySelectorAll('button').forEach(x => { x.disabled = true; });
+    if (!b || b.disabled) return;
+    if (!confirm('Restart Forge now to update to ' + (updateTo || 'the new version') + '?\n\nYour chats and project files are saved. Anything still running stops.')) return;
+    const label = b.querySelector('span');
+    b.disabled = true; if (label) label.textContent = 'Updating…';
     app.toast('Downloading the update…');
-    try { await D.updates.install(); } catch (e) { app.toast(e.message); if (b) b.querySelectorAll('button').forEach(x => { x.disabled = false; }); }
+    try { await D.updates.install(); } catch (e) { app.toast(e.message); b.disabled = false; if (label) label.textContent = 'Update'; }
   }
 
   function init() {
@@ -786,7 +793,8 @@ export function createDesktopUI(app) {
     // Open folder: its own row under New chat / New project and Search, lined up with them.
     const nb = document.querySelector('.sidebar [data-act="new-chat"]');
     if (nb && !document.querySelector('[data-act="dk-open-folder"]')) {
-      (nb.closest('.side-new') || nb).insertAdjacentHTML('afterend', '<button class="side-folder" data-act="dk-open-folder" title="Open a project folder from this computer">' + ic('folder') + '<span>Open folder</span></button>');
+      const code = app.cur() && app.cur().mode === 'code';   // Code projects only; app.js shows or hides it as the mode changes
+      (nb.closest('.side-new') || nb).insertAdjacentHTML('afterend', '<button class="side-folder" data-act="dk-open-folder" title="Open a project folder from this computer"' + (code ? '' : ' hidden') + '>' + ic('folder') + '<span>Open folder</span></button>');
     }
     document.addEventListener('keydown', e => {
       if (e.key === 'Enter' && !e.isComposing && e.target && e.target.id === 'dkCmd') {

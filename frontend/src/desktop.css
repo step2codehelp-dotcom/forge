@@ -2,6 +2,7 @@
 .side-folder{display:flex;align-items:center;justify-content:center;gap:8px;margin:-6px 12px 14px;height:36px;padding:0 12px;border-radius:999px;
   border:1px solid var(--line);background:none;color:var(--text-2);font-size:13.5px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
 .side-folder:hover{background:var(--hover);color:var(--text);border-color:var(--line-2)}
+.side-folder[hidden]{display:none}
 .side-folder svg.i{width:15px;height:15px;flex:none}
 .side-folder span{overflow:hidden;text-overflow:ellipsis}
 
@@ -70,8 +71,11 @@
 @keyframes dk-pulse{50%{opacity:.45}}
 @media (prefers-reduced-motion:reduce){.dk-dot.on{animation:none}}
 
-.dk-update{position:fixed;right:18px;bottom:18px;z-index:150;display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line-2);border-radius:12px;padding:10px 12px;box-shadow:var(--shadow);font-size:13px;color:var(--text)}
-.dk-update svg.i{width:16px;height:16px;color:var(--accent)}
+.pill.dk-upd{height:30px;padding:0 12px;margin-right:2px;font-size:12.5px;font-weight:600}
+.pill.dk-upd svg.i{width:14px;height:14px;flex:none}
+.pill.dk-upd:hover:not(:disabled){background:color-mix(in srgb,var(--ok) 18%,var(--ok-bg))}
+.pill.dk-upd:disabled{opacity:.7;cursor:progress}
+@media (max-width:900px){.pill.dk-upd span{display:none}.pill.dk-upd{padding:0 9px}}
 
 /* Sign-in screen in the desktop app: "Use Forge without an account" (no-account.js).
    The sign-in screen is always dark, so this uses its own colours (--a-*, styles.css), not the app theme's. */

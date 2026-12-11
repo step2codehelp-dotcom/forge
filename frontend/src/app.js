@@ -2540,6 +2540,7 @@ function renderHistory() {
     (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') +
     (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + (code ? 'Projects' : 'Chats') + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>';
   const nb = $('.newchat'); if (nb) nb.innerHTML = ic('plus') + (code ? 'New project' : 'New chat');
+  const of = $('.side-folder'); if (of) of.hidden = !code;   // Windows app: Open folder is for Code projects only
 }
 function renderTop() {
   const chat = cur(), m = getModel();
