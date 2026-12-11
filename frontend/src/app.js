@@ -433,7 +433,7 @@ const CODE_SC = {
       '- Tick a task to mark it done, or click ✕ to delete it',
       '- Filter by **All**, **Active** or **Done**, and clear finished tasks',
       '- Shows how many tasks are left', '',
-      '**Files:** `index.html`, `style.css`, `app.js`', '',
+      '**Files:** `frontend/index.html`, `frontend/style.css`, `frontend/app.js`', '',
       '**Try it:** the preview is a real, working app. You can change the code in the Code tab and press **Run**.')
   },
   calc: {
@@ -446,7 +446,7 @@ const CODE_SC = {
       '- Shows the last calculation above the result',
       '- **⌫** deletes the last digit and **C** clears everything',
       '- Works with your keyboard too: numbers, + − * /, Enter and Backspace', '',
-      '**Files:** `index.html`, `style.css`, `app.js`', '',
+      '**Files:** `frontend/index.html`, `frontend/style.css`, `frontend/app.js`', '',
       '**Try it:** click inside the preview and type `12*3` then Enter.')
   },
   landing: {
@@ -459,7 +459,7 @@ const CODE_SC = {
       '- Today\'s menu with **Add** buttons and a working cart counter',
       '- A table booking form that checks for a name and confirms the time',
       '- Smooth scrolling from the top menu links', '',
-      '**Files:** `index.html`, `style.css`, `app.js`', '',
+      '**Files:** `frontend/index.html`, `frontend/style.css`, `frontend/app.js`', '',
       '**Try it:** add a few items, then click **Cart**. Switch the preview to the phone view to check the mobile layout.')
   }
 };
@@ -570,9 +570,10 @@ const BUDGET = {
     '**Edit any number** in the Budget or Actual columns and the totals, status and chart update right away. Use **Excel** to download it with the formulas and chart, or **CSV** for Google Sheets.')
 };
 
+// A sample app's files, in frontend/ like every project Forge builds.
 function sample(name) {
   const out = {};
-  SAMPLES.filter(x => x.s === name).forEach(x => { out[x.f] = x.v; });
+  SAMPLES.filter(x => x.s === name).forEach(x => { out['frontend/' + x.f] = x.v; });
   return out;
 }
 const pickCode = t => ['calc', 'landing', 'todo'].find(k => CODE_SC[k].match.test(t)) || null;
@@ -666,7 +667,7 @@ async function runCodeScenario(ctx, key) {
     const n = files[name].split('\n').length;
     await step(ctx, { label: 'Writing ' + name, detail: n + ' lines' }, 150, () => typeFile(ctx, name, files[name]));
   }
-  await step(ctx, { label: 'Opening the preview', detail: 'index.html' }, 200, () => { ws.previewKey++; setTab(chat, 'preview'); });
+  await step(ctx, { label: 'Opening the preview', detail: 'frontend/index.html' }, 200, () => { ws.previewKey++; setTab(chat, 'preview'); });
   await streamText(ctx, sc.summary);
 }
 
@@ -1994,15 +1995,29 @@ let edMod = null, edLoad = null, ED = null;
 function loadEditorMod() { return edMod ? Promise.resolve(edMod) : (edLoad || (edLoad = import('./engine/editor.js').then(mod => (edMod = mod)))); }
 function destroyEditor() { if (ED) { try { ED.api.destroy(); } catch (e) { /* already gone */ } ED = null; } }
 function treeKey(p) { const parts = p.toLowerCase().split('/'); return parts.map((x, i) => (i < parts.length - 1 ? '0' : '1') + x).join('/'); }
-function treeHTML(ws, paths) {
+// Folders open and close on click (closed ones are kept per project for this visit). A folder
+// with a file the agent is writing stays open, so the user sees it being written.
+const closedDirs = new Map();
+const closedOf = chat => closedDirs.get(chat.id) || closedDirs.set(chat.id, new Set()).get(chat.id);
+function treeHTML(ws, paths, closed) {
   const sorted = paths.slice().sort((a, b) => (treeKey(a) < treeKey(b) ? -1 : 1));
+  const writing = Object.keys(ws.drafts || {});
+  const isClosed = d => closed && closed.has(d) && !writing.some(w => w.startsWith(d + '/'));
   let h = '', open = [];
   sorted.forEach(p => {
     const parts = p.split('/'), dirs = parts.slice(0, -1);
     let k = 0;
     while (k < open.length && k < dirs.length && open[k] === dirs.slice(0, k + 1).join('/')) k++;
     open = open.slice(0, k);
-    for (; k < dirs.length; k++) { open.push(dirs.slice(0, k + 1).join('/')); h += '<div class="ft-dir" style="--d:' + k + '">' + ic('folder') + '<span>' + esc(dirs[k]) + '</span></div>'; }
+    for (; k < dirs.length; k++) {
+      const d = dirs.slice(0, k + 1).join('/');
+      if (open.some(isClosed)) break;
+      open.push(d);
+      const shut = isClosed(d);
+      h += '<button class="ft-dir' + (shut ? ' shut' : '') + '" style="--d:' + k + '" data-act="ftdir" data-d="' + esc(d) + '" aria-expanded="' + !shut + '" title="' + (shut ? 'Show' : 'Hide') + ' the files in ' + esc(d) + '">' +
+        '<span class="ft-chev">' + ic('chevR') + '</span>' + ic('folder') + '<span>' + esc(dirs[k]) + '</span></button>';
+    }
+    if (open.some(isClosed) || open.length < dirs.length) return;
     const badge = ws.drafts[p] != null ? '<span class="ft-badge live">writing</span>' : (ws.changed || []).includes(p) ? '<span class="ft-dot" title="Changed by the agent"></span>' : '';
     h += '<button class="ft-file ' + (p === ws.active ? 'on' : '') + '" style="--d:' + dirs.length + '" data-act="file" data-f="' + esc(p) + '" title="' + esc(p) + '">' + ic('file') + '<span class="ft-n">' + esc(parts[parts.length - 1]) + '</span>' + badge + '</button>';
   });
@@ -2021,7 +2036,7 @@ function renderEditor(body, chat) {
     '<span class="spacer"></span><button class="mini" data-act="copy-file" title="Copy this file" aria-label="Copy this file">' + ic('copy') + '</button>' +
     '<button class="mini" data-act="dl-zip" title="Download the project as a ZIP">' + ic('download') + ' ZIP</button>' +
     '<button class="mini primary" data-act="run" title="Show it in the preview (Ctrl+Enter)">' + ic('play') + ' Run</button></div>' +
-    '<div class="code-split"><nav class="ftree" id="ftree" aria-label="Files">' + treeHTML(ws, paths) + '</nav><div class="cm-host" id="cmHost"><div class="cm-loading">Loading the editor…</div></div></div>';
+    '<div class="code-split"><nav class="ftree" id="ftree" aria-label="Files">' + treeHTML(ws, paths, closedOf(chat)) + '</nav><div class="cm-host" id="cmHost"><div class="cm-loading">Loading the editor…</div></div></div>';
   const host = $('#cmHost');
   loadEditorMod().then(mod => {
     if (!host.isConnected || ED) return;
@@ -2047,7 +2062,7 @@ function liveEditor(chat) {
     if (ws.tab !== 'editor') { renderTabs(); return; }
     const paths = allPaths(ws);
     if (body.dataset.files !== paths.join('|') || body.dataset.file !== ws.active || !$('#cmHost')) { renderWorkspace(); return; }
-    const tree = $('#ftree'); if (tree) tree.innerHTML = treeHTML(ws, paths);
+    const tree = $('#ftree'); if (tree) tree.innerHTML = treeHTML(ws, paths, closedOf(chat));
     const ep = $('.ed-path'); if (ep) ep.innerHTML = edPathHTML(ws);
     if (ED && ED.host.isConnected) {
       const draft = ws.drafts[ws.active] != null;
@@ -2801,6 +2816,12 @@ function onClick(e) {
       setTab(chat, 'editor'); break;
     case 'tab': setTab(chat, t.dataset.tab); scheduleSave(); break;
     case 'file': ws.active = t.dataset.f; renderWorkspace(); break;
+    case 'ftdir': {
+      const set = closedOf(chat), d = t.dataset.d;
+      if (set.has(d)) set.delete(d); else set.add(d);
+      const tree = $('#ftree'); if (tree) tree.innerHTML = treeHTML(ws, allPaths(ws), set);
+      break;
+    }
     case 'run': runPreview(chat); break;
     case 'copy-file': copyText(fileText(ws, ws.active)); break;
     case 'pv-refresh': ws.previewKey++; renderWorkspace(); break;

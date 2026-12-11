@@ -15,7 +15,7 @@ py -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 copy .env.example .env
-python -m app.seed
+python -m backend.seed
 python run.py
 ```
 
@@ -28,7 +28,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-python -m app.seed
+python -m backend.seed
 python run.py
 ```
 
@@ -39,4 +39,4 @@ Then open http://localhost:8000. The API is under http://localhost:8000/api.
 | Command | What it does |
 |---|---|
 | `python -m pytest` | Runs the smoke tests |
-| `python -m app.seed` | Adds sample data |
+| `python -m backend.seed` | Adds sample data |

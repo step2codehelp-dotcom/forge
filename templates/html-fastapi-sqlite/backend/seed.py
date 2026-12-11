@@ -1,4 +1,4 @@
-"""Add sample data:  python -m app.seed"""
+"""Add sample data:  python -m backend.seed"""
 from .db import connect
 
 db = connect()
