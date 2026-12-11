@@ -182,8 +182,8 @@ class Usage(Base):
     tokens_in: Mapped[int] = mapped_column(Integer, default=0)
     tokens_out: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    # Agent writes a long document in parts, and the document counts as one prompt: every part has the
-    # document's id, and the later parts are extra_part (their tokens and cost count, not as a prompt).
+    # A long document (Agent) or a build (Code) takes several answers and counts as one prompt: every answer has
+    # its id, and the later ones are extra_part (their tokens and cost count, not as a prompt).
     doc_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     extra_part: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     __table_args__ = (Index("ix_usage_user_created", "user_id", "created_at"),)

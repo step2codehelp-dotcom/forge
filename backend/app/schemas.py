@@ -160,7 +160,7 @@ class StreamIn(BaseModel):
     purpose: Literal["agent", "code"] | None = None
     run_id: uuid.UUID | None = None
     step: int | None = None
-    doc_id: uuid.UUID | None = None   # Agent: the long document this part belongs to (one prompt for all of it)
+    doc_id: uuid.UUID | None = None   # the long document or the build this answer belongs to (one prompt for all of it)
 
 
 class KeyIn(BaseModel):

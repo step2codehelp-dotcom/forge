@@ -232,7 +232,7 @@ def test_a_long_document_counts_as_one_prompt(client, admin, monkeypatch):
     # A document started longer ago than the window (an hour; none here): its next part counts.
     old = uuid.uuid4()
     part(old)
-    monkeypatch.setattr(limits, "DOC_WINDOW", timedelta(0))
+    monkeypatch.setitem(limits.GROUPS["agent"], "window", timedelta(0))
     part(old)
     monkeypatch.undo()
     assert client.get("/api/ai/quota", headers=headers).json()["used"] == 6
@@ -249,3 +249,33 @@ def test_a_long_document_counts_as_one_prompt(client, admin, monkeypatch):
     assert client.get("/api/admin/overview", headers=admin).status_code == 200
     with SessionLocal() as db:
         assert db.query(Usage).filter(Usage.user_id == uid, Usage.extra_part.is_(True)).count() == 11
+
+
+def test_a_code_build_counts_as_one_prompt(client, admin):
+    """Code builds an app as a plan, steps, retries and fixes: one prompt for up to 30 answers in 3 hours."""
+    from app.ai import limits
+    from app.ai.errors import GatewayError
+
+    headers, data = register(client)
+    uid = uuid.UUID(data["user"]["id"])
+    assert client.patch(f"/api/admin/users/{uid}", headers=admin, json={"limit_prompts_day": 1}).status_code == 200
+
+    def answer(build, purpose="code"):
+        row = limits.reserve_prompt(uid, build, purpose)
+        limits.finish_usage(row, user_id=uid, mode="platform", provider="p", model="m", tokens_in=100, tokens_out=100)
+
+    build = uuid.uuid4()
+    for _ in range(30):            # the plan, 7 steps and many fixes: still the one prompt of today
+        answer(build)
+    q = client.get("/api/ai/quota", headers=headers).json()
+    assert (q["used"], q["left"]) == (1, 0) and q["tokens_day"]["used"] == 6000
+    with pytest.raises(GatewayError) as e:
+        answer(build)              # the 31st answer is a new prompt, and there is none left
+    assert e.value.code == "quota_exceeded"
+
+    # A long document keeps its own, smaller allowance: 10 answers.
+    client.patch(f"/api/admin/users/{uid}", headers=admin, json={"limit_prompts_day": 100})
+    doc = uuid.uuid4()
+    for _ in range(11):
+        answer(doc, "agent")
+    assert client.get("/api/ai/quota", headers=headers).json()["used"] == 3

@@ -1379,7 +1379,7 @@ async function streamModel(ctx, o) {
   let text = '', usage = null;
   ctx.stopReason = null;
   const gen = (model.mode === 'local' || model.onPc ? localStream : gatewayStream)({
-    model: model, apiId: apiId, system: o.system, purpose: 'code', runId: o.runId, step: o.step,
+    model: model, apiId: apiId, system: o.system, purpose: 'code', runId: o.runId, step: o.step, docId: ctx.groupId,
     messages: [{ role: 'user', content: o.prompt }], signal: ctx.ac.signal,
     onStop: r => { ctx.stopReason = r; },
     onUsage: u => { usage = u; },
@@ -1508,6 +1508,8 @@ async function turnWithRetries(ctx, o) {
 async function runPlan(ctx) {
   const chat = ctx.chat, m = ctx.msg, ws = chat.ws;
   m.kind = 'run'; m.run = null; m.text = '';
+  // The plan and the whole build share one id, so on Forge Cloud the build counts as one prompt.
+  const runId = ctx.groupId = uid();
   const s1 = addStep(ctx, { label: 'Making a plan', detail: 'Waiting for ' + sourceName(ctx.model) });
   m.streaming = true;
   const res = await streamModel(ctx, {
@@ -1532,7 +1534,7 @@ async function runPlan(ctx) {
   if (!steps.length) steps = [{ title: m.request.replace(/\s+/g, ' ').slice(0, 200), status: 'todo' }];
   const template = TEMPLATE_IDS.includes(b.template) ? b.template : 'react-express-sqlite';
   s1.detail = plural(steps.length, 'step') + ' · ' + TEMPLATE_NAMES[template]; endStep(ctx, s1);
-  const r = m.run = { id: uid(), goal: m.request, template: template, status: 'planning', steps: steps, current: 0, server: false };
+  const r = m.run = { id: runId, goal: m.request, template: template, status: 'planning', steps: steps, current: 0, server: false };
   renderMsg(chat, m); scheduleSave();
   createServerRun(chat, r);   // in the background, so Approve shows at once
 }
@@ -1555,6 +1557,7 @@ async function doCreateServerRun(chat, r) {
 // Build an approved plan, or continue a paused one at its current step.
 async function runBuild(ctx) {
   const chat = ctx.chat, ws = chat.ws, m = ctx.msg, r = m.run;
+  ctx.groupId = r.id;   // every answer of the build: one Forge Cloud prompt
   const resumedAt = r.status === 'planning' ? -1 : r.current;
   r.status = 'running'; r.paused = null; r.editing = false; m.error = null; m.paused = null; m.summary = ''; m.note = null;
   ws.changed = []; ctx.recent = [];
@@ -1745,6 +1748,7 @@ function runSummary(r, fin) {
 // A change to an existing project: one request, then the same checks.
 async function runEdit(ctx) {
   const chat = ctx.chat, ws = chat.ws, m = ctx.msg;
+  ctx.groupId = uid();   // a change, with its retries and fixes, is one Forge Cloud prompt
   m.kind = 'edit'; m.text = ''; m.checked = null; ws.drafts = {}; ws.changed = [];
   if (DK.enabled) { await DK.beforeChange(chat, (m.fix ? 'Fix: ' : 'Change: ') + String(m.request || '').split(/\r?\n/)[0].slice(0, 80)); ctx.check(); }
   const snapshot = { files: Object.assign({}, ws.files), order: ws.order.slice() };
