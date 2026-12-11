@@ -182,6 +182,9 @@ export const api = {
   sharedChat: chatId => request('/api/shared/' + chatId),
   // Teams
   teams: () => request('/api/teams'),
+  /** The bell: {items, unread}, and marking some (ids) or all of them read. */
+  notifications: () => request('/api/notifications'),
+  notificationsRead: ids => request('/api/notifications/read', { method: 'POST', body: ids ? { ids: ids } : {} }),
   teamCreate: name => request('/api/teams', { method: 'POST', body: { name: name } }),
   team: id => request('/api/teams/' + id),
   teamUpdate: (id, body) => request('/api/teams/' + id, { method: 'PATCH', body: body }),

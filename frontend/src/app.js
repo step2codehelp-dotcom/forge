@@ -35,6 +35,8 @@ function writeJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } c
 
 const ICONS = {
   share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
   thumbUp: '<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>',
   thumbDown: '<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>',
@@ -2001,7 +2003,7 @@ const HISTORY_GROUPS = [
 // Agent chats can be read and their documents, slides and sheets opened and downloaded; Code projects show
 // their files and preview only. A shared chat on screen is `sharedOpen`: never in S.chats, never saved.
 const RO_BLOCKED = new Set(['send', 'sug', 'resume', 'rate', 'rate-why', 'run-approve', 'run-edit', 'run-save-plan', 'run-cancel-edit',
-  'run-checks', 'fix-checks', 'fix-pasted', 'pv-fix', 'add-row', 'keep-chat', 'del-chat', 'share']);
+  'run-checks', 'fix-checks', 'fix-pasted', 'pv-fix', 'add-row', 'keep-chat', 'del-chat', 'share', 'row-menu', 'row-rename', 'row-share', 'row-delete']);
 const RO_CODE_BLOCKED = new Set(['dl-zip', 'copy-file', 'pv-open']);
 const canShare = () => catalog.allow_share !== false && !!(hooks.api && hooks.api.sharePeople) && !hooks.user.local;
 const WEB_ORIGIN = /^https?:$/.test(location.protocol) ? location.origin : (import.meta.env.VITE_WEB_URL || 'https://forge-web-2u4i.onrender.com');
@@ -2077,8 +2079,12 @@ function noAccess(message) {
 }
 let sharePeople = [], shareBusy = false;
 let shareTeams = null;
-async function openShare() {
-  const chat = cur();
+// The chat being shared: the one on screen, or one picked from its ⋯ menu in the sidebar.
+let shareFor = null;
+const shareChat = () => (shareFor && S.chats.find(c => c.id === shareFor)) || cur();
+async function openShare(id) {
+  shareFor = id || null;
+  const chat = shareChat();
   if (!chat || chat.readOnly || !mineChat(chat) || !(canShare() || canTeams())) return;
   const code = chat.mode === 'code';
   modalKind = 'share';
@@ -2098,7 +2104,7 @@ async function openShare() {
   const inp = $('#shareEmail'); if (inp && !shareTeams) inp.focus();
 }
 let modalKind = '';   // what the dialog shows: share, teams or a message
-function closeShare() { $('#shareModal').classList.remove('open'); modalKind = ''; }
+function closeShare() { $('#shareModal').classList.remove('open'); modalKind = ''; shareFor = null; }
 function shareError(e) { const el = $('#shareErr'); if (el) el.textContent = (e && e.message) || String(e); else toast((e && e.message) || String(e)); }
 function shareTeamsHTML() {
   if (!canTeams()) return '';
@@ -2111,7 +2117,7 @@ function shareTeamsHTML() {
     (canShare() ? '<div class="share-sec"><b>' + ic('eye') + 'Or let one person view it</b><small>View only, by email.</small></div>' : '');
 }
 async function shareTeamToggle(teamId) {
-  const chat = cur(), t = (shareTeams || []).find(x => x.id === teamId);
+  const chat = shareChat(), t = (shareTeams || []).find(x => x.id === teamId);
   if (!chat || !t || !mineChat(chat)) return;
   try {
     if (t.shared) await hooks.api.chatTeamRemove(chat.id, teamId); else await hooks.api.chatTeamAdd(chat.id, teamId);
@@ -2123,7 +2129,7 @@ async function shareTeamToggle(teamId) {
   } catch (e) { shareError(e); }
 }
 function renderShare() {
-  const chat = cur(); if (!chat || chat.readOnly || modalKind !== 'share') return;
+  const chat = shareChat(); if (!chat || chat.readOnly || modalKind !== 'share') return;
   const code = chat.mode === 'code', people = sharePeople;
   $('#shareBody').innerHTML = shareTeamsHTML() + (!canShare() ? '<div class="share-err" id="shareErr" role="alert"></div>' :
     '<form class="share-add" id="shareForm"><input class="input" type="email" id="shareEmail" placeholder="friend@example.com" aria-label="Email of the person to add" autocomplete="off" required>' +
@@ -2138,7 +2144,7 @@ function renderShare() {
     (code ? ' They can\'t change or download the project, but anyone who can see code can still copy it by hand.' : ' They can\'t change anything.') + '</p>');
 }
 async function shareAdd(email) {
-  const chat = cur(); if (!chat || chat.readOnly || shareBusy) return;
+  const chat = shareChat(); if (!chat || chat.readOnly || shareBusy) return;
   email = String(email || '').trim();
   if (!email) return;
   shareBusy = true; renderShare(); $('#shareEmail').value = email;
@@ -2149,14 +2155,14 @@ async function shareAdd(email) {
   finally { shareBusy = false; const b = $('#shareForm button'); if (b) b.disabled = false; const inp = $('#shareEmail'); if (inp) inp.focus(); }
 }
 async function shareRemove(email) {
-  const chat = cur(); if (!chat || chat.readOnly || !email) return;
+  const chat = shareChat(); if (!chat || chat.readOnly || !email) return;
   try {
     await hooks.api.shareRemove(chat.id, email);
     sharePeople = (sharePeople || []).filter(p => p.email !== email);
     renderShare(); toast(email + ' can\'t see it any more');
   } catch (e) { shareError(e); }
 }
-function copyShareLink() { const chat = cur(); if (chat && !chat.readOnly) copyText(shareLink(chat)); }
+function copyShareLink() { const chat = shareChat(); if (chat && !chat.readOnly) copyText(shareLink(chat)); }
 
 // ---------------------------------------------------------------- teams
 // People make teams themselves and invite others with a code or link. Chats and projects stay private until
@@ -2507,12 +2513,13 @@ async function keepChat(id) {
   } catch (e) { toast(e && e.offline ? 'You\'re offline. Try again when you\'re back online.' : 'Couldn\'t keep it: ' + ((e && e.message) || e)); }
 }
 function renderHistory() {
+  if (renaming && document.contains(renaming)) return;   // redrawn when the rename ends
   const item = c => {
     const title = c.mode === 'code' && c.title === 'New chat' ? 'New project' : c.title, mine = mineChat(c);
     return '<div class="hitem ' + (c.id === S.cur ? 'on' : '') + (mine ? '' : ' shared') + '" data-act="chat" data-id="' + c.id + '" title="' + esc(title + (mine ? '' : ' · ' + c.owner)) + '">' +
       (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : 'sparkles')) +
       '<span class="t">' + esc(title) + (mine ? '' : '<small>' + esc(c.owner || '') + (c.readOnly ? ' · view only' : '') + '</small>') + '</span>' + (mine ? soonHTML(c) +
-      '<button class="del" data-act="del-chat" data-id="' + c.id + '" title="Delete" aria-label="Delete ' + esc(title) + '">' + ic('trash') + '</button>' : '') + '</div>';
+      '<button class="hmore" data-act="row-menu" data-id="' + c.id + '" title="Rename, share or delete" aria-label="More for ' + esc(title) + '" aria-haspopup="menu" aria-expanded="false">' + ic('more') + '</button>' : '') + '</div>';
   };
   const code = cur().mode === 'code', g = HISTORY_GROUPS[code ? 0 : 1];
   const known = new Set(S.teams.map(t => t.id));
@@ -2619,6 +2626,144 @@ function guardStopHTML(message, kept) {
     '<div class="p-tip">Your admin set this. ' + esc(kept) + ' Change your message and send it again.</div>' +
     '<div class="p-actions"><button class="mini" data-act="guardrails">' + ic('shield') + ' See guardrails</button></div></div>';
 }
+// The ⋯ menu on one of your chats or projects in the sidebar: Rename, Share, Delete.
+let rowMenuFor = null, renaming = null;
+function closeRowMenu(focusBack) {
+  const menu = $('#rowMenu'); if (menu.hidden) return;
+  menu.hidden = true;
+  const btn = $('#history .hmore[data-id="' + rowMenuFor + '"]');
+  if (btn) { btn.setAttribute('aria-expanded', 'false'); btn.closest('.hitem').classList.remove('menu-on'); if (focusBack) btn.focus(); }
+  rowMenuFor = null;
+}
+function openRowMenu(btn, id) {
+  const menu = $('#rowMenu');
+  if (!menu.hidden && rowMenuFor === id) { closeRowMenu(); return; }
+  closeRowMenu();
+  const c = S.chats.find(x => x.id === id); if (!c || !mineChat(c)) return;
+  openAcct(false); openBell(false);
+  rowMenuFor = id;
+  const what = c.mode === 'code' ? 'project' : 'chat';
+  menu.innerHTML = '<button class="acct-item" role="menuitem" data-act="row-rename" data-id="' + id + '">' + ic('pen') + 'Rename</button>' +
+    (canShare() || canTeams() ? '<button class="acct-item" role="menuitem" data-act="row-share" data-id="' + id + '">' + ic('share') + 'Share</button>' : '') +
+    '<div class="acct-sep" role="separator"></div>' +
+    '<button class="acct-item danger" role="menuitem" data-act="row-delete" data-id="' + id + '">' + ic('trash') + 'Delete ' + what + '</button>';
+  menu.hidden = false;
+  btn.setAttribute('aria-expanded', 'true'); btn.closest('.hitem').classList.add('menu-on');
+  const b = btn.getBoundingClientRect(), w = menu.offsetWidth, h = menu.offsetHeight;
+  menu.style.left = Math.max(8, Math.min(b.left - 6, window.innerWidth - w - 8)) + 'px';
+  menu.style.top = (b.bottom + 4 + h > window.innerHeight - 8 ? Math.max(8, b.top - h - 4) : b.bottom + 4) + 'px';
+  menu.querySelector('button').focus();
+}
+function rowMenuKey(e) {
+  const items = $$('#rowMenu .acct-item'), i = items.indexOf(document.activeElement);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus(); }
+  else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); items[e.key === 'Home' ? 0 : items.length - 1].focus(); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeRowMenu(true); }
+  else if (e.key === 'Tab') closeRowMenu();
+}
+// Rename in place: Enter (or clicking away) saves, Esc keeps the old name. The new name syncs like any change.
+function renameRow(id) {
+  const c = S.chats.find(x => x.id === id), row = $('#history .hitem[data-id="' + id + '"]');
+  if (!c || !row || !mineChat(c)) return;
+  const old = c.mode === 'code' && c.title === 'New chat' ? 'New project' : c.title, span = row.querySelector('.t');
+  row.classList.add('editing');
+  span.innerHTML = '<input class="hrename" maxlength="200" aria-label="New name for ' + esc(old) + '">';
+  const inp = span.querySelector('input');
+  inp.value = old; renaming = inp; inp.focus(); inp.select();
+  let done = false;
+  const finish = save => {
+    if (done) return; done = true; renaming = null;
+    const v = inp.value.replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (save && v && v !== old) { c.title = v; renderAll(); scheduleSave(); toast('Renamed'); } else renderHistory();
+  };
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+  });
+  inp.addEventListener('blur', () => finish(true));
+  inp.addEventListener('click', e => e.stopPropagation());
+}
+
+// The bell: what other people did that concerns you. Checked when the app opens, every minute while it's in
+// front, and when you come back to it. Opening the panel marks everything read; new ones stay marked until it closes.
+const BELL = { items: [], unread: -1, fresh: new Set(), timer: 0 };
+const canBell = () => canTeams() && !!hooks.api.notifications;
+function bellText(n) {
+  const who = '<b>' + esc(n.actor || 'Someone') + '</b>', what = '<b>' + esc(n.mode === 'code' && n.title === 'New chat' ? 'New project' : n.title || 'a chat') + '</b>', team = '<b>' + esc(n.team || 'a team') + '</b>';
+  switch (n.kind) {
+    case 'shared': return [who + ' shared ' + what + ' with you', n.mode === 'code' ? 'Project · view only' : 'Chat · view only', 'share'];
+    case 'team_shared': return [who + ' shared ' + what + ' with ' + team, n.mode === 'code' ? 'Project' : 'Chat', n.mode === 'code' ? 'code' : 'sparkles'];
+    case 'joined': return [who + ' joined ' + team, ROLE_NAME[n.role] || '', 'users'];
+    case 'role': return [who + ' changed your role in ' + team, 'Now: ' + (ROLE_NAME[n.role] || n.role), 'shield'];
+    case 'removed': return [who + ' removed you from ' + team, 'What you shared with it is private again', 'logout'];
+    case 'team_deleted': return [who + ' deleted the team ' + team, 'Your own chats and projects are still yours', 'trash'];
+    default: return [who, '', 'bell'];
+  }
+}
+function bellAgo(iso) {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : s < 86400 ? Math.floor(s / 3600) + ' h ago' : agoDate(iso);
+}
+function renderBell() {
+  const btn = $('#bellBtn'); if (!btn) return;
+  btn.hidden = !canBell();
+  const n = Math.max(0, BELL.unread);
+  $('#bellN').hidden = !n; $('#bellN').textContent = n > 9 ? '9+' : String(n);
+  btn.setAttribute('aria-label', n ? 'Notifications, ' + n + ' new' : 'Notifications');
+  if ($('#bellPop').hidden) return;
+  $('#bellList').innerHTML = BELL.items.length ? BELL.items.map(x => {
+    const t = bellText(x), go = x.kind === 'shared' || x.kind === 'team_shared' || ((x.kind === 'joined' || x.kind === 'role') && x.team_id);
+    return '<' + (go ? 'button' : 'div') + ' class="bell-item' + (!x.read || BELL.fresh.has(x.id) ? ' new' : '') + '"' + (go ? ' data-act="bell-open" data-id="' + x.id + '"' : '') + '>' +
+      '<span class="bell-ic">' + ic(t[2]) + '</span><span class="bell-t"><span>' + t[0] + '</span><small>' + esc(t[1] ? t[1] + ' · ' : '') + esc(bellAgo(x.created_at)) + '</small></span>' +
+      '</' + (go ? 'button' : 'div') + '>';
+  }).join('') : '<p class="bell-empty">' + ic('bell') + '<span>Nothing yet. When someone shares something with you or joins your team, it shows here.</span></p>';
+}
+async function pollBell(quiet) {
+  if (!canBell()) { renderBell(); return; }
+  let r; try { r = await hooks.api.notifications(); } catch (e) { return; }
+  const before = BELL.unread, seen = new Set(BELL.items.map(x => x.id));
+  BELL.items = r.items || []; BELL.unread = $('#bellPop').hidden ? r.unread : 0;
+  renderBell();
+  const news = BELL.items.filter(x => !x.read && !seen.has(x.id));
+  if (before >= 0 && news.length) {   // something new since the last look: bring the lists up to date
+    if (news.some(x => x.kind === 'shared')) loadShared();
+    if (news.some(x => x.kind !== 'shared')) loadTeams().then(teamPull);
+    if (!quiet && $('#bellPop').hidden) toast(bellText(news[0])[0].replace(/<[^>]+>/g, ''));
+  }
+}
+function placeBell() {
+  const b = $('#bellBtn').getBoundingClientRect(), pop = $('#bellPop'), w = Math.min(360, window.innerWidth - 16);
+  pop.style.width = w + 'px';
+  pop.style.left = Math.max(8, Math.min(b.left, window.innerWidth - w - 8)) + 'px';
+  pop.style.top = (b.bottom + 6) + 'px';
+}
+function openBell(show) {
+  const pop = $('#bellPop'), btn = $('#bellBtn');
+  if (show === undefined) show = pop.hidden;
+  if (!show) { if (pop.hidden) return; pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); BELL.fresh.clear(); renderBell(); return; }
+  openAcct(false);
+  BELL.fresh = new Set(BELL.items.filter(x => !x.read).map(x => x.id));
+  pop.hidden = false; btn.setAttribute('aria-expanded', 'true');
+  placeBell(); renderBell();
+  const first = pop.querySelector('button'); if (first) first.focus();
+  if (BELL.unread > 0 || BELL.fresh.size) {
+    BELL.items.forEach(x => { x.read = true; }); BELL.unread = 0; renderBell();
+    hooks.api.notificationsRead().then(() => pollBell(true), () => { /* offline: they show again next time */ });
+  } else pollBell(true);
+}
+async function bellOpen(id) {
+  const n = BELL.items.find(x => x.id === id); if (!n) return;
+  openBell(false);
+  if (n.kind === 'joined' || n.kind === 'role') { openTeams({ kind: 'team', id: n.team_id }); return; }
+  if (n.kind === 'shared') { openShared(n.chat_id); return; }
+  if (!S.chats.some(c => c.id === n.chat_id)) await loadTeams().then(teamPull);
+  if (S.chats.some(c => c.id === n.chat_id)) {
+    $('#content').classList.remove('wsfocus');
+    if (window.innerWidth < 760) $('#app').classList.add('nosb');
+    switchChat(n.chat_id);
+  } else toast('You can\'t open that any more: it was taken out of the team, or you left it.');
+}
+
 // Search: any project or chat, yours, your teams' or shared with you, by its name or by the words in its messages.
 // Ctrl+K (⌘K on a Mac) or the search button opens it; with nothing typed it shows the most recent ones.
 const PAL = { hits: [], sel: 0, back: null };
@@ -3344,9 +3489,9 @@ function deleteChat(id) {
   const c = S.chats[i];
   if (c.running) c.running.cancel();
   S.chats.splice(i, 1);
-  if (!S.chats.length) createChat('code');
-  if (S.cur === id) S.cur = S.chats[0].id;
-  renderAll(); scheduleSave(); toast('Chat deleted');
+  // Deleting the one on screen opens the next one of the same kind (or a new one), so you stay in Agent or Code.
+  if (S.cur === id) { const next = S.chats.find(x => x.mode === c.mode && mineChat(x)) || createChat(c.mode); S.cur = next.id; }
+  renderAll(); scheduleSave(); toast(c.mode === 'code' ? 'Project deleted' : 'Chat deleted');
 }
 // Switching mode goes to an empty chat of that mode if there is one (and drops the empty one you
 // leave), so going back and forth doesn't pile up empty chats.
@@ -3785,11 +3930,13 @@ function autosize() {
 function onClick(e) {
   if (!e.target.closest('#picker') && $('#menu').classList.contains('open')) openModelMenu(false);
   if (!e.target.closest('#acctBtn') && acctOpen()) openAcct(false);
+  if (!e.target.closest('#bellBtn') && !e.target.closest('#bellPop') && !$('#bellPop').hidden) openBell(false);
+  if (!e.target.closest('#rowMenu') && !e.target.closest('[data-act="row-menu"]')) closeRowMenu();
   if (e.target.id === 'shareModal') { closeShare(); return; }
   const t = e.target.closest('[data-act]');
   if (window.innerWidth < 760 && !$('#app').classList.contains('nosb')) {
     const a = t ? t.dataset.act : '';
-    if ((!e.target.closest('.sidebar') && a !== 'sb-toggle') || a === 'chat' || a === 'new-chat') $('#app').classList.add('nosb');
+    if ((!e.target.closest('.sidebar') && a !== 'sb-toggle' && a !== 'row-rename' && a !== 'row-delete') || a === 'chat' || a === 'new-chat') $('#app').classList.add('nosb');
   }
   if (!t) { if (e.target.id === 'settingsModal') closeSettings(); return; }
   const act = t.dataset.act, chat = cur(), ws = chat.ws;
@@ -3807,6 +3954,12 @@ function onClick(e) {
     case 'share-team': shareTeamToggle(t.dataset.id); break;
     case 'acct': openAcct(); break;
     case 'search': openPalette(); break;
+    case 'bell': openBell(); break;
+    case 'row-menu': openRowMenu(t, t.dataset.id); break;
+    case 'row-rename': closeRowMenu(); renameRow(t.dataset.id); break;
+    case 'row-share': closeRowMenu(); openShare(t.dataset.id); break;
+    case 'row-delete': closeRowMenu(); deleteChat(t.dataset.id); break;
+    case 'bell-open': bellOpen(t.dataset.id); break;
     case 'teams': openTeams({ kind: 'list' }); break;
     case 'team-open': e.stopPropagation(); openTeams({ kind: 'team', id: t.dataset.id }); break;
     case 'team-copy': copyText(t.dataset.link); break;
@@ -3918,6 +4071,7 @@ function onKey(e) {
   const presentOpen = $('#present').classList.contains('open');
   if (e.key === 'Escape' && $('#guardPop')) { closeGuardPop(true); return; }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); openPalette(); return; }
+  if (e.key === 'Escape' && !$('#bellPop').hidden) { openBell(false); $('#bellBtn').focus(); return; }
   if (e.key === 'Escape' && acctOpen()) { openAcct(false); $('#acctBtn').focus(); return; }
   if (e.key === 'Escape') {
     if (presentOpen) $('#present').classList.remove('open');
@@ -4060,6 +4214,12 @@ async function init() {
   $('#palList').addEventListener('mousemove', e => { const it = e.target.closest('.pal-item'); if (it && +it.dataset.i !== PAL.sel) { PAL.sel = +it.dataset.i; $$('#palList .pal-item').forEach(x => { const on = +x.dataset.i === PAL.sel; x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); }); } });
   $('#palList').addEventListener('click', e => { const it = e.target.closest('.pal-item'); if (it) palOpen(+it.dataset.i); });
   $('#palette').addEventListener('mousedown', e => { if (e.target.id === 'palette') closePalette(); });
+  $('#rowMenu').addEventListener('keydown', rowMenuKey);
+  $('#history').addEventListener('scroll', () => closeRowMenu());
+  window.addEventListener('resize', () => closeRowMenu());
+  pollBell(true);
+  BELL.timer = setInterval(() => { if (!document.hidden) pollBell(); }, 60000);
+  window.addEventListener('resize', () => { if (!$('#bellPop').hidden) placeBell(); });
   if (isMac) { $('#sideSearch').title = 'Search (⌘K)'; $('#sideSearch').setAttribute('aria-keyshortcuts', 'Meta+K'); }
   // The account at the bottom of the sidebar: an initial, the email, and badges for the role and saving.
   const who = hooks.user;
@@ -4073,6 +4233,7 @@ async function init() {
   if (hooks.user.role === 'admin' && !DK.enabled && $('#sideAdmin')) $('#sideAdmin').hidden = false;
   if (canTeams() && $('#sideTeams')) $('#sideTeams').hidden = false;
   document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') pollBell(true);
     if (document.visibilityState !== 'visible' || !catalog.loaded || Date.now() - (catalog.loadedAt || 0) <= 60000) return;
     loadCatalog().then(() => { loadShared(); loadTeams().then(teamPull); if (sharedOpen && S.cur === sharedOpen.id) openShared(sharedOpen.id); });
   });

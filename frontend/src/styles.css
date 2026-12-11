@@ -62,9 +62,17 @@ svg.i{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 .hitem.on::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--accent)}
 .hitem.on>svg.i{color:var(--accent)}
 .hitem .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13.5px}
-.hitem .del{opacity:0;border:0;background:none;padding:2px;color:var(--text-3);display:grid;place-items:center}
-.hitem:hover .del{opacity:1}
-.hitem .del:hover{color:var(--err)}
+.hitem .hmore{opacity:0;flex:none;width:24px;height:24px;border:0;border-radius:6px;background:none;padding:0;color:var(--text-3);display:grid;place-items:center;cursor:pointer;transition:background .12s,color .12s}
+.hitem .hmore .i{width:16px;height:16px}
+.hitem:hover .hmore,.hitem.on .hmore,.hitem.menu-on .hmore,.hitem .hmore:focus-visible{opacity:1}
+.hitem .hmore:hover,.hitem.menu-on .hmore{background:var(--hover);color:var(--text)}
+@media (hover:none){.hitem .hmore{opacity:1}}
+.hitem.editing{cursor:default}
+.hrename{width:100%;min-width:0;height:26px;margin:-3px 0;padding:0 7px;border:1px solid var(--accent);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;font-size:13.5px;outline:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+.row-menu{position:fixed;z-index:115;width:184px;display:flex;flex-direction:column;gap:2px;padding:6px;background:var(--panel);border:1px solid var(--line-2);border-radius:12px;box-shadow:var(--shadow);animation:acctIn .12s ease-out}
+.row-menu[hidden]{display:none}
+.acct-item.danger{color:var(--err)}
+.acct-item.danger:hover,.acct-item.danger:focus-visible{background:var(--err-bg);color:var(--err)}
 .side-foot{border-top:1px solid var(--line);padding:8px;display:flex;flex-direction:column;gap:2px}
 .side-btn{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;border:0;background:none;color:var(--text-2);text-align:left;text-decoration:none;font-size:13.5px}
 .side-btn:hover{background:var(--hover);color:var(--text)}
@@ -1039,3 +1047,35 @@ button.tm-row{width:100%;border:0;background:none;text-align:left;color:inherit;
 .tm-limit.stop{border-color:color-mix(in srgb,var(--err) 45%,var(--line-2));background:var(--err-bg)}
 .tm-limit.stop .tm-meter i{background:var(--err)}
 
+
+/* ---------------------------------------------------------------- the bell (notifications) */
+.side-top{display:flex;align-items:center;gap:6px;padding-right:12px}
+.side-top .brand{flex:1;min-width:0}
+.side-bell{position:relative;flex:none;width:34px;height:34px;display:grid;place-items:center;border-radius:10px;border:1px solid transparent;background:none;color:var(--text-2);transition:background .15s,color .15s,border-color .15s}
+.side-bell:hover,.side-bell[aria-expanded="true"]{background:var(--hover);color:var(--text);border-color:var(--line-2)}
+.side-bell[hidden]{display:none}
+.side-bell .i{width:17px;height:17px}
+.bell-n{position:absolute;top:2px;right:1px;min-width:17px;height:17px;padding:0 4px;border-radius:999px;display:grid;place-items:center;
+  background:var(--accent);color:var(--on-accent);font:650 10px/1 var(--sans,inherit);box-shadow:0 0 0 2px var(--panel-2)}
+.bell-n[hidden]{display:none}
+.bell-pop{position:fixed;z-index:110;display:flex;flex-direction:column;max-height:min(70vh,560px);background:var(--panel);border:1px solid var(--line-2);
+  border-radius:14px;box-shadow:var(--shadow);overflow:hidden;animation:acctIn .14s ease-out}
+.bell-pop[hidden]{display:none}
+.bell-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px 10px;border-bottom:1px solid var(--line)}
+.bell-head b{font-size:14px;font-weight:620}
+.bell-head small{font-size:11.5px;color:var(--text-3)}
+.bell-list{overflow-y:auto;padding:6px}
+.bell-item{display:flex;align-items:flex-start;gap:11px;width:100%;padding:10px;border:0;border-radius:10px;background:none;color:var(--text-2);text-align:left;font:inherit;font-size:13px;line-height:1.45}
+button.bell-item{cursor:pointer}
+button.bell-item:hover,button.bell-item:focus-visible{background:var(--hover);color:var(--text);outline:none}
+.bell-item b{color:var(--text);font-weight:600;word-break:break-word}
+.bell-item.new{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.bell-item.new .bell-ic{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+.bell-ic{flex:none;position:relative;width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:var(--panel-2);border:1px solid var(--line);color:var(--accent-text)}
+.bell-ic .i{width:15px;height:15px}
+.bell-item.new .bell-ic::after{content:"";position:absolute;top:-3px;right:-3px;width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--panel)}
+.bell-t{display:flex;flex-direction:column;gap:2px;min-width:0}
+.bell-t small{font-size:11.5px;color:var(--text-3)}
+.bell-empty{display:flex;flex-direction:column;align-items:center;gap:10px;margin:0;padding:26px 18px;text-align:center;font-size:13px;color:var(--text-3)}
+.bell-empty .i{width:22px;height:22px;opacity:.6}
+@media (prefers-reduced-motion:reduce){.bell-pop{animation:none}}
