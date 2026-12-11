@@ -32,6 +32,8 @@ const ICONS = {
   refresh: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/>',
   up: '<path d="m18 15-6-6-6 6"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
+  fwd: '<path d="m9 18 6-6-6-6"/>',
+  cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
@@ -669,7 +671,7 @@ function renderUsers() {
     '<div class="card"><div class="toolbar"><div class="search">' + ic('search') + '<input class="input" id="uq" placeholder="Search by email" value="' + esc(u.q) + '"></div>' +
     '<div class="seg" role="tablist">' + filters.map(f => '<button data-show="' + f[0] + '" class="' + (u.show === f[0] ? 'on' : '') + '">' + f[1] + '</button>').join('') + '</div>' +
     '<select class="select" id="usort" style="width:auto;height:36px"><option value="created">Newest first</option><option value="last_seen">Recently active</option><option value="email">Email A–Z</option></select></div>' +
-    (d.items.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Last active</th><th>Joined</th><th class="r">Prompts today</th><th class="r">Tokens today</th><th class="r">Cost today</th><th class="r">Tokens this month</th><th>Limits</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+    (d.items.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Last active</th><th>Joined</th><th class="r">Prompts today' + todayTag() + '</th><th class="r">Tokens today' + todayTag() + '</th><th class="r">Cost today' + todayTag() + '</th><th class="r">Tokens this month' + '<span class="th-date">' + esc(monthName(todayUTC().slice(0, 7))) + '</span></th><th>Limits</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
       : '<div class="empty"><b>No users found</b>' + (u.q || u.show !== 'all' ? 'Try another search or filter.' : 'Add the first one with “Add a user”.') + '</div>') +
     '<div class="pager"><span>' + (d.total ? 'Showing ' + (u.offset + 1) + '–' + (u.offset + d.items.length) + ' of ' + d.total : '') + '</span><span style="display:flex;gap:8px">' +
     '<button class="btn sm" id="prev" ' + (u.offset ? '' : 'disabled') + '>Previous</button><button class="btn sm" id="next" ' + (u.offset + d.items.length < d.total ? '' : 'disabled') + '>Next</button></span></div></div>');
@@ -713,8 +715,12 @@ function userActions(x) {
 }
 // ---------------------------------------------------------------- one person's usage and estimated cost (#users/<id>)
 let ud = null;
+// The time the page shows, kept while you move between people: a day (by hour), a month, or the last N days.
+const udPer = () => S.udPer || (S.udPer = { kind: 'days', days: 30 });
 async function loadUserDetail(id) {
-  const d = await api.admin('GET', '/users/' + encodeURIComponent(id) + '/usage?days=' + (S.udDays || 30));
+  const p = udPer();
+  const q = p.kind === 'day' ? 'period=day' + (p.date ? '&date=' + p.date : '') : p.kind === 'month' ? 'period=month' + (p.month ? '&month=' + p.month : '') : 'days=' + p.days;
+  const d = await api.admin('GET', '/users/' + encodeURIComponent(id) + '/usage?' + q);
   if (S.view !== 'users' || S.userId !== id) return;
   ud = d;
   renderUserDetail();
@@ -725,55 +731,182 @@ const VIZ = { cost: '#e76624', tokens: '#338ced', prompts: '#00a888', own: '#9a9
 // Models, in a fixed order (the first model always gets blue); past eight, the rest share a gray.
 const MODEL_HUES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
 const modelHue = i => i < MODEL_HUES.length ? MODEL_HUES[i] : '#6f685f';
-const dayLabel = d => new Date(d + 'T00:00:00Z').toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' });
+// Dates are UTC, like the server's days.
+const utcOf = s => new Date(s.length === 7 ? s + '-01T00:00:00Z' : s.length === 10 ? s + 'T00:00:00Z' : s);
+const dayLabel = d => utcOf(d).toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const longDay = d => utcOf(d).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const monthName = m => utcOf(m).toLocaleDateString([], { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const hourLabel = t => String(t).slice(11, 16);
+const addDays = (d, n) => new Date(utcOf(d).getTime() + n * 864e5).toISOString().slice(0, 10);
+const addMonths = (m, n) => { const x = utcOf(m); x.setUTCMonth(x.getUTCMonth() + n); return x.toISOString().slice(0, 7); };
+const todayUTC = () => new Date().toISOString().slice(0, 10);
+// "Today · Fri, 11 Dec 2026", "December 2026 · so far", "Last 30 days"; and the same as a phrase in a sentence.
+function periodName(p) {
+  if (p.kind === 'day') return (p.date === p.today ? 'Today · ' : p.date === addDays(p.today, -1) ? 'Yesterday · ' : '') + longDay(p.date);
+  if (p.kind === 'month') return monthName(p.month) + (p.current ? ' · so far' : '');
+  return 'Last ' + p.days + ' days';
+}
+function periodPhrase(p) {
+  if (p.kind === 'day') return 'on ' + dayLabel(p.date) + (p.date === p.today ? ' (today)' : '');
+  if (p.kind === 'month') return 'in ' + monthName(p.month);
+  return 'in the last ' + p.days + ' days';
+}
+// A calendar under the date: any day (Day view, a month of days) or any month (Month view, a year of months),
+// from the day the person joined up to today. Arrows move the calendar; Esc or a click outside closes it.
+let pickerClose = null;
+function closePicker() { if (pickerClose) pickerClose(); }
+function openPicker(anchor, per, joined, pick) {
+  closePicker();
+  const isDay = per.kind === 'day', min = joined > per.today ? per.today : joined;
+  const pop = document.createElement('div');
+  pop.className = 'cal-pop'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', isDay ? 'Pick a day' : 'Pick a month');
+  document.body.appendChild(pop);
+  let at = isDay ? per.date.slice(0, 7) : per.month.slice(0, 4);   // the month (days) or year (months) on show
+  const draw = () => {
+    let head, body, prevOk, nextOk, foot;
+    if (isDay) {
+      const first = utcOf(at), lead = (first.getUTCDay() + 6) % 7;   // weeks start on Monday
+      const n = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+      let cells = '';
+      for (let i = 0; i < lead; i++) cells += '<span></span>';
+      for (let k = 1; k <= n; k++) {
+        const iso = at + '-' + String(k).padStart(2, '0'), off = iso > per.today || iso < min;
+        cells += '<button data-v="' + iso + '" class="' + (iso === per.date ? 'on' : '') + (iso === per.today ? ' now' : '') + '"' + (off ? ' disabled' : '') +
+          ' aria-label="' + esc(longDay(iso)) + '"' + (iso === per.date ? ' aria-current="date"' : '') + '>' + k + '</button>';
+      }
+      head = monthName(at); prevOk = at > min.slice(0, 7); nextOk = at < per.today.slice(0, 7);
+      body = '<div class="cal-dow">' + ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(w => '<span>' + w + '</span>').join('') + '</div><div class="cal-days">' + cells + '</div>';
+      foot = per.date !== per.today ? '<button class="cal-link" data-v="' + per.today + '">Today</button>' : '<span></span>';
+    } else {
+      body = '<div class="cal-months">' + Array.from({ length: 12 }, (_, i) => {
+        const iso = at + '-' + String(i + 1).padStart(2, '0'), off = iso > per.this_month || iso < min.slice(0, 7);
+        const name = utcOf(iso).toLocaleDateString([], { month: 'short', timeZone: 'UTC' });
+        return '<button data-v="' + iso + '" class="' + (iso === per.month ? 'on' : '') + (iso === per.this_month ? ' now' : '') + '"' + (off ? ' disabled' : '') + ' aria-label="' + esc(monthName(iso)) + '">' + esc(name) + '</button>';
+      }).join('') + '</div>';
+      head = at; prevOk = at > min.slice(0, 4); nextOk = at < per.this_month.slice(0, 4);
+      foot = per.month !== per.this_month ? '<button class="cal-link" data-v="' + per.this_month + '">This month</button>' : '<span></span>';
+    }
+    pop.innerHTML = '<div class="cal-head"><button class="cal-nav" data-nav="-1" aria-label="' + (isDay ? 'Month before' : 'Year before') + '"' + (prevOk ? '' : ' disabled') + '>' + ic('back') + '</button>' +
+      '<b>' + esc(head) + '</b><button class="cal-nav" data-nav="1" aria-label="' + (isDay ? 'Next month' : 'Next year') + '"' + (nextOk ? '' : ' disabled') + '>' + ic('fwd') + '</button></div>' +
+      body + '<div class="cal-foot">' + foot + '<span>UTC</span></div>';
+  };
+  const place = () => {
+    const r = anchor.getBoundingClientRect(), w = pop.offsetWidth;
+    pop.style.top = Math.round(r.bottom + 8) + 'px';
+    pop.style.left = Math.round(Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8)) + 'px';
+  };
+  draw(); place();
+  pop.addEventListener('click', e => {
+    const nav = e.target.closest('[data-nav]');
+    if (nav && !nav.disabled) { at = isDay ? addMonths(at, +nav.dataset.nav) : String(+at + +nav.dataset.nav); draw(); return; }
+    const v = e.target.closest('[data-v]');
+    if (v && !v.disabled) { closePicker(); pick(v.dataset.v); }
+  });
+  const outside = e => { if (!pop.contains(e.target) && !anchor.contains(e.target)) closePicker(); };
+  const key = e => { if (e.key === 'Escape') { closePicker(); anchor.focus(); } };
+  setTimeout(() => document.addEventListener('mousedown', outside), 0);
+  document.addEventListener('keydown', key);
+  window.addEventListener('resize', closePicker);
+  window.addEventListener('hashchange', closePicker);
+  anchor.setAttribute('aria-expanded', 'true');
+  pickerClose = () => {
+    pickerClose = null; pop.remove(); anchor.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('mousedown', outside); document.removeEventListener('keydown', key);
+    window.removeEventListener('resize', closePicker); window.removeEventListener('hashchange', closePicker);
+  };
+  const focus = pop.querySelector('[data-v].on') || pop.querySelector('[data-v]:not([disabled])');
+  if (focus) focus.focus();
+}
+// "15 h ago", "just now", or "on Jun 1, 2025" for older dates.
+const agoText = t => { const v = ago(t); return /ago$|^just now$|^never$/i.test(v) ? v.toLowerCase() : 'on ' + v; };
+const todayTag = () => '<span class="th-date">' + esc(dayLabel(todayUTC())) + '</span>';
 function renderUserDetail() {
-  const d = ud, x = d.user, u = x.usage, lim = d.limits, days = d.days, n = days.length;
-  const cl = lim.limit_cost_day, pl = lim.limit_prompts_day;
-  const pct = cl ? u.cost_day / cl : null;
-  const level = pct == null ? '' : pct >= 0.97 ? 'err' : pct >= 0.8 ? 'warn' : '';
-  const sum = k => days.reduce((a, b) => a + b[k], 0);
+  closePicker();
+  const d = ud, x = d.user, u = x.usage, lim = d.limits, per = d.period, b = d.buckets, tot = d.totals;
+  const hourly = per.unit === 'hour', isDay = per.kind === 'day', nDays = hourly ? 1 : b.length;
+  const cl = lim.limit_cost_day, pl = lim.limit_prompts_day, tdl = lim.limit_tokens_day, tml = lim.limit_tokens_month;
+  // Today's state (the warning and stop), whatever period is shown.
+  const todayPct = cl ? u.cost_day / cl : null;
+  const level = todayPct == null ? '' : todayPct >= 0.97 ? 'err' : todayPct >= 0.8 ? 'warn' : '';
+  const lv = (v, l) => !l ? '' : v / l >= 0.97 ? 'err' : v / l >= 0.8 ? 'warn' : '';
+  const tokens = tot.tokens_in + tot.tokens_out;
   const stat = (k, v, sub, c) => '<div class="stat vz" style="--c:' + c + '"><div class="k"><i class="dot"></i>' + k + '</div><div class="v">' + v + '</div><div class="s">' + sub + '</div></div>';
-  const meter = (used, limit, lv) => '<div class="meter ' + (lv || '') + '"><i style="width:' + Math.min(100, Math.round(used / limit * 100)) + '%"></i></div>';
+  const meter = (used, limit, l) => '<div class="meter ' + (l || '') + '"><i style="width:' + Math.min(100, Math.round(used / limit * 100)) + '%"></i></div>';
+  const perDay = (v, f) => nDays > 1 ? 'about ' + f(v / nDays) + ' a day' : '';
+  const inOut = 'in ' + fmtTokens(tot.tokens_in) + ' · out ' + fmtTokens(tot.tokens_out);
+  // The four numbers, for the period shown.
+  const costSub = isDay ? (cl != null ? 'of ' + fmtUsd(cl) + ' daily limit · ' + Math.round(tot.cost / cl * 100) + '%' + meter(tot.cost, cl, lv(tot.cost, cl)) : 'No daily cost limit') : perDay(tot.cost, fmtUsd);
+  const promptSub = isDay ? (pl != null ? 'of ' + fmtNum(pl) + ' a day' + meter(tot.prompts, pl, tot.prompts >= pl ? 'err' : '') : 'No daily limit') : perDay(tot.prompts, v => fmtNum(Math.round(v)));
+  const tokenSub = isDay && tdl != null ? 'of ' + fmtTokens(tdl) + ' a day' + meter(tokens, tdl, lv(tokens, tdl))
+    : per.kind === 'month' && tml != null ? 'of ' + fmtTokens(tml) + ' a month' + meter(tokens, tml, lv(tokens, tml)) : inOut;
   const maxCost = Math.max(0, ...d.models.map(m => m.cost)), allCost = d.models.reduce((a, m) => a + m.cost, 0);
+  const pts = k => b.map(p => ({ t: p.t, v: typeof k === 'function' ? k(p) : p[k] }));
+  const ref = (v, label) => !hourly && v != null ? { v: v, label: label } : null;
+  const unit = hourly ? 'per hour' : 'per day', when = periodPhrase(per);
   const charts = [
-    ['cost', 'Estimated cost', cl != null ? 'Forge Cloud, at your prices. The line is the daily limit; Forge Cloud stops at 97% of it.' : 'Forge Cloud, at your estimated prices.', days.map(p => ({ t: p.date, v: p.cost })), fmtUsd, cl != null ? { v: cl, label: fmtUsd(cl) + ' a day' } : null, VIZ.cost, fmtUsd(sum('cost'))],
-    ['tokens', 'Tokens', 'Forge Cloud input and output tokens.', days.map(p => ({ t: p.date, v: p.tokens_in + p.tokens_out })), null, lim.limit_tokens_day != null ? { v: lim.limit_tokens_day, label: 'daily limit' } : null, VIZ.tokens, fmtTokens(sum('tokens_in') + sum('tokens_out'))],
-    ['prompts', 'Prompts', 'Forge Cloud answers.', days.map(p => ({ t: p.date, v: p.prompts })), null, pl != null ? { v: pl, label: fmtNum(pl) + ' a day' } : null, VIZ.prompts, fmtNum(sum('prompts'))],
-    ['own', 'Answers with their own keys', 'They pay their provider, so these cost you nothing.', days.map(p => ({ t: p.date, v: p.own_answers })), null, null, VIZ.own, fmtNum(sum('own_answers'))]
+    ['cost', 'Estimated cost', hourly ? 'Forge Cloud by hour (UTC), at your estimated prices.' : cl != null ? 'Forge Cloud, at your prices. The line is the daily limit; Forge Cloud stops at 97% of it.' : 'Forge Cloud, at your estimated prices.', pts('cost'), fmtUsd, ref(cl, fmtUsd(cl) + ' a day'), VIZ.cost, fmtUsd(tot.cost)],
+    ['tokens', 'Tokens', 'Forge Cloud input and output tokens' + (hourly ? ', by hour (UTC).' : '.'), pts(p => p.tokens_in + p.tokens_out), null, ref(tdl, 'daily limit'), VIZ.tokens, fmtTokens(tokens)],
+    ['prompts', 'Prompts', 'Forge Cloud answers' + (hourly ? ', by hour (UTC).' : '.'), pts('prompts'), null, ref(pl, fmtNum(pl) + ' a day'), VIZ.prompts, fmtNum(tot.prompts)],
+    ['own', 'Answers with their own keys', 'They pay their provider, so these cost you nothing.', pts('own_answers'), null, null, VIZ.own, fmtNum(tot.own_answers)]
   ];
   const roleText = x.role === 'admin' ? 'Admin' : 'User';
+  const atLatest = per.current;
+  const range = per.kind === 'days' ? dayLabel(per.start) + ' – ' + dayLabel(per.end) : '';
+  const seg = [['day', 'Day'], ['month', 'Month'], ['d7', '7 days'], ['d30', '30 days'], ['d90', '90 days']].map(([k, label]) => {
+    const on = k === per.kind || (per.kind === 'days' && k === 'd' + per.days);
+    return '<button data-per="' + k + '" class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '">' + label + '</button>';
+  }).join('');
+  const nav = per.kind === 'days' ? '<span class="pname">' + esc(periodName(per)) + '</span><span class="hint">' + esc(range) + '</span>'
+    : '<div class="pnav"><button class="btn sm ghost icon-btn" data-step="-1" aria-label="' + (isDay ? 'Day before' : 'Month before') + '">' + ic('back') + '</button>' +
+      '<button class="pname-btn" id="udPick" aria-haspopup="dialog" title="' + (isDay ? 'Pick a day' : 'Pick a month') + '">' + ic('cal') + '<span>' + esc(periodName(per)) + '</span>' + ic('down') + '</button>' +
+      '<button class="btn sm ghost icon-btn" data-step="1" aria-label="' + (isDay ? 'Next day' : 'Next month') + '"' + (atLatest ? ' disabled' : '') + '>' + ic('fwd') + '</button>' +
+      (atLatest ? '' : '<button class="btn sm ghost" data-step="now">' + (isDay ? 'Today' : 'This month') + '</button>') + '</div>';
+  const rowLabel = p => hourly ? hourLabel(p.t) + '–' + (hourLabel(p.t) === '23:00' ? '24:00' : String(+hourLabel(p.t).slice(0, 2) + 1).padStart(2, '0') + ':00') : dayLabel(p.t);
   view('<a class="back-link" href="#users">' + ic('back') + 'All users</a>' +
     '<div class="page-head ud-head"><div class="ud-ava" aria-hidden="true">' + esc((x.email[0] || '?').toUpperCase()) + '</div><div class="grow"><h1>' + esc(x.email) + '</h1>' +
       '<div class="ud-meta"><span class="chip' + (x.role === 'admin' ? ' accent' : '') + '">' + roleText + '</span><span class="chip ' + (x.disabled ? 'err' : 'ok') + '">' + (x.disabled ? 'Turned off' : 'Active') + '</span>' +
-      '<span>Joined ' + esc(ago(x.created_at).toLowerCase()) + '</span><span>Last active ' + esc(ago(x.last_seen_at).toLowerCase()) + '</span></div></div>' +
+      '<span>Joined ' + esc(agoText(x.created_at)) + '</span><span>Last active ' + esc(agoText(x.last_seen_at)) + '</span></div></div>' +
       '<div class="actions"><button class="btn" id="udLimits">' + ic('sliders') + 'Set limits</button></div></div>' +
-    (level === 'err' ? '<div class="banner err">' + ic('alert') + '<span class="grow">They have used ' + Math.round(pct * 100) + '% of today\'s cost limit, so Forge Cloud is stopped for them until tomorrow (UTC). Raise their limit with Set limits to let them go on.</span></div>'
-      : level === 'warn' ? '<div class="banner warn">' + ic('alert') + '<span class="grow">They have used ' + Math.round(pct * 100) + '% of today\'s cost limit and have been warned. Forge Cloud stops for them at 97%.</span></div>' : '') +
+    (level === 'err' ? '<div class="banner err">' + ic('alert') + '<span class="grow">Today (' + esc(longDay(per.today)) + ') they have used ' + Math.round(todayPct * 100) + '% of the daily cost limit, so Forge Cloud is stopped for them until tomorrow (UTC). Raise their limit with Set limits to let them go on.</span></div>'
+      : level === 'warn' ? '<div class="banner warn">' + ic('alert') + '<span class="grow">Today (' + esc(longDay(per.today)) + ') they have used ' + Math.round(todayPct * 100) + '% of the daily cost limit and have been warned. Forge Cloud stops for them at 97%.</span></div>' : '') +
+    '<div class="mon-filters ud-period"><div class="seg" role="group" aria-label="Period">' + seg + '</div>' + nav + '<span class="hint grow-r">Times are UTC.</span></div>' +
     '<div class="stats">' +
-    stat('Cost today', fmtUsd(u.cost_day), cl != null ? 'of ' + fmtUsd(cl) + ' · ' + Math.round(pct * 100) + '%' + meter(u.cost_day, cl, level) : 'No daily cost limit', VIZ.cost) +
-    stat('Prompts today', fmtNum(u.prompts_day), pl != null ? 'of ' + fmtNum(pl) + meter(u.prompts_day, pl, u.prompts_day >= pl ? 'err' : '') : 'No daily limit', VIZ.prompts) +
-    stat('Tokens today', fmtTokens(u.tokens_day), lim.limit_tokens_day != null ? 'of ' + fmtTokens(lim.limit_tokens_day) + meter(u.tokens_day, lim.limit_tokens_day, u.tokens_day >= lim.limit_tokens_day ? 'err' : '') : 'Forge Cloud', VIZ.tokens) +
-    stat('Cost this month', fmtUsd(u.cost_month), fmtTokens(u.tokens_month) + ' tokens this month', VIZ.cost) + '</div>' +
-    '<div class="mon-filters"><div class="seg" role="group" aria-label="Time range">' + [7, 30, 90].map(k => '<button data-days="' + k + '" class="' + (k === n ? 'on' : '') + '" aria-pressed="' + (k === n) + '">' + k + ' days</button>').join('') + '</div>' +
-    '<span class="hint">Days are UTC. In these ' + n + ' days: ' + fmtNum(sum('prompts')) + ' prompts, ' + fmtTokens(sum('tokens_in') + sum('tokens_out')) + ' tokens, ' + fmtUsd(sum('cost')) + ' estimated.</span></div>' +
-    '<div class="mon-grid">' + charts.map(c => '<div class="card chart-card vz" style="--c:' + c[6] + '"><div class="chart-head vz-head"><div><h2><i class="dot"></i>' + esc(c[1]) + ' <span class="unit">per day</span></h2><p>' + esc(c[2]) + '</p></div>' +
-      '<div class="vz-total"><b>' + esc(c[7]) + '</b><span>in ' + n + ' days</span></div></div><div class="chart-box" data-chart="' + c[0] + '"></div></div>').join('') + '</div>' +
-    '<div class="card"><div class="card-head"><div><h2>Forge Cloud models they used</h2><p>The last ' + n + ' days, at your estimated prices (US dollars per million tokens).</p></div></div>' +
+    stat('Estimated cost', fmtUsd(tot.cost), costSub, VIZ.cost) +
+    stat('Prompts', fmtNum(tot.prompts), promptSub, VIZ.prompts) +
+    stat('Tokens', fmtTokens(tokens), tokenSub, VIZ.tokens) +
+    stat('Own-key answers', fmtNum(tot.own_answers), fmtTokens(tot.own_tokens) + ' tokens · no cost to you', VIZ.own) + '</div>' +
+    '<div class="mon-grid">' + charts.map(c => '<div class="card chart-card vz" style="--c:' + c[6] + '"><div class="chart-head vz-head"><div><h2><i class="dot"></i>' + esc(c[1]) + ' <span class="unit">' + unit + '</span></h2><p>' + esc(c[2]) + '</p></div>' +
+      '<div class="vz-total"><b>' + esc(c[7]) + '</b><span>' + esc(when) + '</span></div></div><div class="chart-box" data-chart="' + c[0] + '"></div></div>').join('') + '</div>' +
+    '<div class="card"><div class="card-head"><div><h2>Forge Cloud models they used</h2><p>' + esc(when.charAt(0).toUpperCase() + when.slice(1)) + ', at your estimated prices (US dollars per million tokens).</p></div></div>' +
     (d.models.length && allCost > 0 ? '<div class="split" role="img" aria-label="Estimated cost split by model; every value is in the table below">' + d.models.map((m, i) => m.cost > 0 ? '<i style="flex:' + m.cost + ' 1 0;background:' + modelHue(i) + '" title="' + esc(m.name + ': ' + fmtUsd(m.cost) + ' (' + Math.round(m.cost / allCost * 100) + '%)') + '"></i>' : '').join('') + '</div>' : '') +
     (d.models.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Model</th><th class="r">Prompts</th><th class="r">Tokens in</th><th class="r">Tokens out</th><th class="r">Price in · out</th><th>Estimated cost</th></tr></thead><tbody>' +
       d.models.map((m, i) => '<tr style="--c:' + modelHue(i) + '"><td><div class="email"><i class="mdot"></i>' + esc(m.name) + '</div><div class="sub mono">' + esc(m.model) + '</div></td><td class="r">' + fmtNum(m.prompts) + '</td><td class="r">' + fmtTokens(m.tokens_in) + '</td><td class="r">' + fmtTokens(m.tokens_out) + '</td>' +
         '<td class="r">' + fmtPrice(m.price_in) + ' · ' + fmtPrice(m.price_out) + '</td><td><div class="share"><span><i style="width:' + (maxCost ? Math.max(2, Math.round(m.cost / maxCost * 100)) : 0) + '%"></i></span><b>' + fmtUsd(m.cost) + '</b><em>' + (allCost ? Math.round(m.cost / allCost * 100) : 0) + '%</em></div></td></tr>').join('') +
-      '</tbody></table></div>' : '<div class="empty"><b>No Forge Cloud use</b>Nothing in these ' + n + ' days.</div>') + '</div>' +
-    '<div class="card"><div class="card-head"><div><h2>Their own keys</h2><p>Answers through Forge with keys they added under My keys, in the last ' + n + ' days. They pay their provider; it costs you nothing.</p></div></div>' +
+      '</tbody></table></div>' : '<div class="empty"><b>No Forge Cloud use</b>Nothing ' + esc(when) + '.</div>') + '</div>' +
+    '<div class="card"><div class="card-head"><div><h2>Their own keys</h2><p>Answers through Forge with keys they added under My keys, ' + esc(when) + '. They pay their provider; it costs you nothing.</p></div></div>' +
     (d.own_keys.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Provider</th><th class="r">Answers</th><th class="r">Tokens</th></tr></thead><tbody>' +
       d.own_keys.map(o => '<tr><td>' + esc(o.name) + '</td><td class="r">' + fmtNum(o.answers) + '</td><td class="r">' + fmtTokens(o.tokens) + '</td></tr>').join('') + '</tbody></table></div>'
-      : '<div class="empty"><b>None</b>They haven\'t used their own keys in these ' + n + ' days.</div>') + '</div>' +
-    '<details class="card mon-table"><summary>Numbers <span class="hint">every day above, as a table</span></summary><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Day (UTC)</th><th class="r">Prompts</th><th class="r">Tokens in</th><th class="r">Tokens out</th><th class="r">Estimated cost</th><th class="r">Own-key answers</th></tr></thead><tbody>' +
-      days.slice().reverse().map(p => '<tr><td>' + esc(dayLabel(p.date)) + '</td><td class="r">' + fmtNum(p.prompts) + '</td><td class="r">' + fmtNum(p.tokens_in) + '</td><td class="r">' + fmtNum(p.tokens_out) + '</td><td class="r">' + fmtUsd(p.cost) + '</td><td class="r">' + fmtNum(p.own_answers) + '</td></tr>').join('') +
+      : '<div class="empty"><b>None</b>They didn\'t use their own keys ' + esc(when) + '.</div>') + '</div>' +
+    '<details class="card mon-table"><summary>Numbers <span class="hint">every ' + (hourly ? 'hour' : 'day') + ' above, as a table</span></summary><div class="tbl-wrap"><table class="tbl"><thead><tr><th>' + (hourly ? 'Hour' : 'Day') + ' (UTC)</th><th class="r">Prompts</th><th class="r">Tokens in</th><th class="r">Tokens out</th><th class="r">Estimated cost</th><th class="r">Own-key answers</th></tr></thead><tbody>' +
+      b.slice().reverse().map(p => '<tr><td>' + esc(rowLabel(p)) + '</td><td class="r">' + fmtNum(p.prompts) + '</td><td class="r">' + fmtNum(p.tokens_in) + '</td><td class="r">' + fmtNum(p.tokens_out) + '</td><td class="r">' + fmtUsd(p.cost) + '</td><td class="r">' + fmtNum(p.own_answers) + '</td></tr>').join('') +
       '</tbody></table></div></details>');
-  charts.forEach(c => drawChart($('[data-chart="' + c[0] + '"]'), { kind: 'column', color: c[6], label: c[1], unit: '', points: c[3], ref: c[5], fmt: c[4] || undefined, whole: !c[4], xLabel: dayLabel }));
+  charts.forEach(c => drawChart($('[data-chart="' + c[0] + '"]'), { kind: 'column', color: c[6], label: c[1], unit: '', points: c[3], ref: c[5], fmt: c[4] || undefined, whole: !c[4], xLabel: hourly ? hourLabel : dayLabel }));
   $('#udLimits').addEventListener('click', () => editLimits(x, d.defaults, () => loadUserDetail(x.id)));
-  $$('[data-days]').forEach(b => b.addEventListener('click', e => { S.udDays = +b.dataset.days; busy(e.currentTarget, () => loadUserDetail(x.id)); }));
+  const go = (e, p) => { S.udPer = p; busy(e.currentTarget, () => loadUserDetail(x.id)); };
+  $$('[data-per]').forEach(btn => btn.addEventListener('click', e => {
+    const k = btn.dataset.per;
+    go(e, k === 'day' ? { kind: 'day', date: per.kind === 'day' ? per.date : per.today } : k === 'month' ? { kind: 'month', month: per.kind === 'month' ? per.month : per.this_month } : { kind: 'days', days: +k.slice(1) });
+  }));
+  const pickBtn = $('#udPick');
+  if (pickBtn) pickBtn.addEventListener('click', () => openPicker(pickBtn, per, new Date(x.created_at || per.start).toISOString().slice(0, 10), v => {
+    S.udPer = isDay ? { kind: 'day', date: v } : { kind: 'month', month: v };
+    busy(pickBtn, () => loadUserDetail(x.id));
+  }));
+  $$('[data-step]').forEach(btn => btn.addEventListener('click', e => {
+    const st = btn.dataset.step;
+    if (isDay) go(e, { kind: 'day', date: st === 'now' ? per.today : addDays(per.date, +st) });
+    else go(e, { kind: 'month', month: st === 'now' ? per.this_month : addMonths(per.month, +st) });
+  }));
 }
 function editLimits(x, defaults, after) {
   const d = defaults || S.users.data.defaults;

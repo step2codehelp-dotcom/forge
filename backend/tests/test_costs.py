@@ -138,6 +138,46 @@ def test_a_persons_usage_history(client, admin):
     assert d["own_keys"] == [{"provider": "groq", "name": "Groq", "answers": 1, "tokens": 500}]
     assert d["price_default"] == {"in": 0.5, "out": 1.5} and d["limits"]["limit_cost_day"] is None
     assert len(client.get(f"/api/admin/users/{uid}/usage?days=7", headers=admin).json()["days"]) == 7
+    assert d["period"]["kind"] == "days" and d["period"]["days"] == 30 and d["period"]["today"] == now.date().isoformat()
+    assert d["totals"]["prompts"] == 2 and d["totals"]["cost"] == 2.0 and d["totals"]["own_answers"] == 1
     # Only admins.
     assert client.get(f"/api/admin/users/{uid}/usage", headers=headers).status_code == 403
     assert client.get(f"/api/admin/users/{uuid.uuid4()}/usage", headers=admin).status_code == 404
+
+
+def test_a_persons_usage_for_one_day_by_hour_and_for_a_month(client, admin):
+    _, data = register(client)
+    uid = uuid.UUID(data["user"]["id"])
+    now = datetime.now(timezone.utc)
+    day = (now - timedelta(days=40)).replace(hour=0, minute=0, second=0, microsecond=0)
+    add_usage(uid,
+              ("platform", "openrouter", "openrouter/a:free", 1_000_000, 0, day + timedelta(hours=10, minutes=30)),
+              ("platform", "openrouter", "openrouter/a:free", 0, 1_000_000, day + timedelta(hours=14, minutes=5)),
+              ("platform", "openrouter", "openrouter/a:free", 2_000_000, 0, day + timedelta(days=1, hours=9)),  # the next day
+              ("byok", "groq", "groq/llama", 300, 200, day + timedelta(hours=14, minutes=50)))
+    d = client.get(f"/api/admin/users/{uid}/usage?period=day&date={day.date().isoformat()}", headers=admin).json()
+    assert d["period"] == {"kind": "day", "unit": "hour", "date": day.date().isoformat(), "current": False,
+                           "start": day.date().isoformat(), "end": day.date().isoformat(),
+                           "today": now.date().isoformat(), "this_month": now.strftime("%Y-%m")}
+    assert len(d["buckets"]) == 24 and d["days"] == []
+    assert d["buckets"][10]["t"] == day.strftime("%Y-%m-%dT10:00Z") and d["buckets"][10]["cost"] == 0.5
+    assert (d["buckets"][14]["prompts"], d["buckets"][14]["cost"], d["buckets"][14]["own_answers"]) == (1, 1.5, 1)
+    assert d["totals"] == {"prompts": 2, "tokens_in": 1_000_000, "tokens_out": 1_000_000, "own_answers": 1,
+                           "own_tokens": 500, "cost": 2.0}
+    assert d["models"][0]["prompts"] == 2 and d["own_keys"][0]["answers"] == 1
+    # The whole month of that day, by day.
+    m = client.get(f"/api/admin/users/{uid}/usage?period=month&month={day.strftime('%Y-%m')}", headers=admin).json()
+    nxt = (day.replace(day=1) + timedelta(days=32)).replace(day=1)
+    in_month = [x for x in (day, day + timedelta(days=1)) if x < nxt]
+    assert m["period"]["kind"] == "month" and m["period"]["current"] is False
+    assert len(m["buckets"]) == (nxt - day.replace(day=1)).days and m["buckets"][0]["date"] == day.replace(day=1).date().isoformat()
+    assert m["totals"]["prompts"] == 1 + len(in_month)
+    # Today and this month are the defaults; the future is today; bad dates are refused.
+    t = client.get(f"/api/admin/users/{uid}/usage?period=day", headers=admin).json()
+    assert t["period"]["date"] == now.date().isoformat() and t["period"]["current"] is True
+    f = client.get(f"/api/admin/users/{uid}/usage?period=day&date=2999-01-01", headers=admin).json()
+    assert f["period"]["date"] == now.date().isoformat()
+    cm = client.get(f"/api/admin/users/{uid}/usage?period=month", headers=admin).json()
+    assert cm["period"]["month"] == now.strftime("%Y-%m") and cm["buckets"][-1]["date"] == now.date().isoformat()
+    assert client.get(f"/api/admin/users/{uid}/usage?period=day&date=2026-13-40", headers=admin).status_code == 422
+    assert client.get(f"/api/admin/users/{uid}/usage?period=week", headers=admin).status_code == 422

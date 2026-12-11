@@ -586,36 +586,72 @@ def give_temp_password(db: Session, admin: User, u: User, via: str = "users") ->
     return password
 
 
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_MONTH = re.compile(r"^\d{4}-\d{2}$")
+
+
+def _usage_period(period: str, days: int, date: str | None, month: str | None, now: datetime) -> dict:
+    """The time the user page shows (UTC): a day (by hour), a month or the last N days (by day)."""
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        if period == "day":
+            d = datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=timezone.utc) if date and _DATE.match(date) else today
+            d = min(d, today)
+            return {"kind": "day", "start": d, "end": d + timedelta(days=1), "unit": "hour",
+                    "date": d.date().isoformat(), "current": d == today}
+        if period == "month":
+            first_now = today.replace(day=1)
+            m = datetime.strptime(month, "%Y-%m").replace(tzinfo=timezone.utc) if month and _MONTH.match(month) else first_now
+            m = min(m, first_now)
+            nxt = (m + timedelta(days=32)).replace(day=1)
+            return {"kind": "month", "start": m, "end": min(nxt, today + timedelta(days=1)), "unit": "day",
+                    "month": m.strftime("%Y-%m"), "current": m == first_now}
+    except ValueError:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Use a date like 2026-12-11 or a month like 2026-12.")
+    return {"kind": "days", "start": today - timedelta(days=days - 1), "end": today + timedelta(days=1), "unit": "day",
+            "days": days, "current": True}
+
+
 @router.get("/users/{user_id}/usage")
-def user_usage(user_id: uuid.UUID, days: int = Query(default=30, ge=7, le=90), db: Session = Depends(get_db)):
-    """One person's use by day (UTC) for the user page: Forge Cloud prompts, tokens and estimated cost, which
-    Forge Cloud models they used, and answers from their own keys (no cost to the admin)."""
+def user_usage(user_id: uuid.UUID, days: int = Query(default=30, ge=7, le=90),
+               period: Literal["days", "day", "month"] = "days", date: str | None = Query(default=None, max_length=10),
+               month: str | None = Query(default=None, max_length=7), db: Session = Depends(get_db)):
+    """One person's use for the user page, for a day (by hour, UTC), a month or the last N days (by day):
+    Forge Cloud prompts, tokens and estimated cost, which Forge Cloud models they used, and answers from their
+    own keys (no cost to the admin)."""
     u = _user_or_404(db, user_id)
     now = _now()
-    first = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    per = _usage_period(period, days, date, month, now)
+    first, end, hourly = per["start"], per["end"], per["unit"] == "hour"
     price = pricing.prices()
     names = {m.litellm_model: m.label for m in registry.platform_models()}
     series = {}
-    for i in range(days):
-        d = (first + timedelta(days=i)).date().isoformat()
-        series[d] = {"date": d, "prompts": 0, "tokens_in": 0, "tokens_out": 0, "cost": 0.0, "own_answers": 0, "own_tokens": 0}
+    t = first
+    while t < end:
+        key = t.strftime("%Y-%m-%dT%H:00Z") if hourly else t.date().isoformat()
+        b = {"t": key, "prompts": 0, "tokens_in": 0, "tokens_out": 0, "cost": 0.0, "own_answers": 0, "own_tokens": 0}
+        if not hourly:
+            b["date"] = key
+        series[key] = b
+        t += timedelta(hours=1) if hourly else timedelta(days=1)
     by_model: dict[str, dict] = {}
     own: dict[str, dict] = {}
     rows = db.execute(select(Usage.created_at, Usage.mode, Usage.provider, Usage.model, Usage.tokens_in, Usage.tokens_out)
-                      .where(Usage.user_id == u.id, Usage.created_at >= first, Usage.mode.in_(("platform", "byok")))
+                      .where(Usage.user_id == u.id, Usage.created_at >= first, Usage.created_at < end,
+                             Usage.mode.in_(("platform", "byok")))
                       .limit(200_000)).all()
     for at, mode, provider, model, t_in, t_out in rows:
-        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
-        day = series.get(at.astimezone(timezone.utc).date().isoformat())
-        if day is None:
+        at = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+        b = series.get(at.strftime("%Y-%m-%dT%H:00Z") if hourly else at.date().isoformat())
+        if b is None:
             continue
         t_in, t_out = int(t_in or 0), int(t_out or 0)
         if mode == "platform":
             cost = price.cost(model, t_in, t_out)
-            day["prompts"] += 1
-            day["tokens_in"] += t_in
-            day["tokens_out"] += t_out
-            day["cost"] += cost
+            b["prompts"] += 1
+            b["tokens_in"] += t_in
+            b["tokens_out"] += t_out
+            b["cost"] += cost
             if model == "pending":      # an answer still running
                 continue
             p_in, p_out = price.of(model)
@@ -627,21 +663,30 @@ def user_usage(user_id: uuid.UUID, days: int = Query(default=30, ge=7, le=90), d
             m["tokens_out"] += t_out
             m["cost"] += cost
         else:
-            day["own_answers"] += 1
-            day["own_tokens"] += t_in + t_out
+            b["own_answers"] += 1
+            b["own_tokens"] += t_in + t_out
             provider_info = registry.get_provider(provider)
             o = own.setdefault(provider, {"provider": provider, "name": provider_info.name if provider_info else provider,
                                           "answers": 0, "tokens": 0})
             o["answers"] += 1
             o["tokens"] += t_in + t_out
-    for x in list(series.values()) + list(by_model.values()):
+    buckets = list(series.values())
+    for x in buckets + list(by_model.values()):
         x["cost"] = round(x["cost"], 6)
+    totals = {k: sum(b[k] for b in buckets) for k in ("prompts", "tokens_in", "tokens_out", "own_answers", "own_tokens")}
+    totals["cost"] = round(sum(b["cost"] for b in buckets), 6)
     a = appsettings.get_all()
+    out_period = {k: v for k, v in per.items() if k not in ("start", "end")}
+    out_period.update({"start": first.date().isoformat(), "end": (end - timedelta(seconds=1)).date().isoformat(),
+                       "today": now.date().isoformat(), "this_month": now.strftime("%Y-%m")})
     return {"user": _user_json(u, limits.usage_counts(db, [u.id])[u.id]),
             "limits": appsettings.effective_limits(u),
             "defaults": {k: a[k] for k in appsettings.LIMIT_KEYS},
             "price_default": {"in": a["price_in"], "out": a["price_out"]},
-            "days": list(series.values()),
+            "period": out_period,
+            "buckets": buckets,
+            "totals": totals,
+            "days": [] if hourly else buckets,
             "models": sorted(by_model.values(), key=lambda m: (-m["cost"], -m["prompts"])),
             "own_keys": sorted(own.values(), key=lambda o: -o["answers"])}
 
