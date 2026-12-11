@@ -9,6 +9,7 @@ import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, stepSystem, editSystem, fixSys
 import { safeName, downloadZip, exportPptx, exportDocx, exportXlsx, longDate, XLSX_FIRST_ROW } from './engine/exports.js';
 import { layoutAt, isDark, kickerOf, figuresOf, labelOf, density, twoCols, cardBox, figBox, headBox, keyFigure, whenOf, closingLines, plain as plainText } from './engine/deck.js';
 import { createDesktopUI } from './desktop-ui.js';
+import { toLocalChat } from './sync.js';
 import { askedFormat, targetWords, longPlan, chatTitle, shorten, parseContents, sectionsWritten, frontMatter, WORDS_PER_PAGE } from './engine/request.js';
 
 export function startApp(hooks) {
@@ -33,6 +34,8 @@ function readJSON(k, d) { try { const v = localStorage.getItem(k); return v ? JS
 function writeJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage full or blocked */ } }
 
 const ICONS = {
+  share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
   thumbUp: '<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>',
   thumbDown: '<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>',
   bolt: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
@@ -265,8 +268,9 @@ function paintKeyUsage() {
 function refreshQuota() { hooks.api.aiQuota().then(setQuota).catch(() => { /* offline */ }); }
 
 // ---------------------------------------------------------------- app state
-const S = { chats: [], cur: null, modelId: 'forge:auto', theme: 'dark' };
-const cur = () => S.chats.find(c => c.id === S.cur);
+const S = { chats: [], cur: null, modelId: 'forge:auto', theme: 'dark', shared: [] };   // shared: what others shared with you
+let sharedOpen = null;   // the shared chat on screen (view only); never in S.chats, so it is never saved or synced
+const cur = () => S.chats.find(c => c.id === S.cur) || (sharedOpen && sharedOpen.id === S.cur ? sharedOpen : undefined);
 const isCur = chat => !!chat && chat.id === S.cur;
 function newWS(mode) {
   return { tab: mode === 'code' ? 'editor' : 'slides', files: {}, order: [], active: null, term: [], tests: null,
@@ -1882,7 +1886,7 @@ function savePlanEdit(chat, id) {
 function send(text, opts) {
   const chat = cur(), o = opts || {};
   text = (text || '').trim();
-  if (chat.running) return;
+  if (chat.running || chat.readOnly) return;
   if (!text) { showCompErr('Type a message first.'); $('#input').focus(); return; }
   showCompErr('');
   const model = getModel();
@@ -1972,6 +1976,137 @@ const HISTORY_GROUPS = [
   { mode: 'code', label: 'Projects', add: 'New project', empty: 'Apps and sites you build in Code mode, with their files and folders.' },
   { mode: 'agent', label: 'Chats', add: 'New chat', empty: 'Research, slides, documents and spreadsheets from Agent mode.' }
 ];
+// ---------------------------------------------------------------- share (view only, by email)
+// The owner gives people access by email and sends them the link themselves (Forge sends no email). The link
+// opens only for those people, after they sign in with that email; it also shows under "Shared with me".
+// Agent chats can be read and their documents, slides and sheets opened and downloaded; Code projects show
+// their files and preview only. A shared chat on screen is `sharedOpen`: never in S.chats, never saved.
+const RO_BLOCKED = new Set(['send', 'sug', 'resume', 'rate', 'rate-why', 'run-approve', 'run-edit', 'run-save-plan', 'run-cancel-edit',
+  'run-checks', 'fix-checks', 'fix-pasted', 'pv-fix', 'add-row', 'keep-chat', 'del-chat', 'share']);
+const RO_CODE_BLOCKED = new Set(['dl-zip', 'copy-file', 'pv-open']);
+const canShare = () => catalog.allow_share !== false && !!(hooks.api && hooks.api.sharePeople) && !hooks.user.local;
+const WEB_ORIGIN = /^https?:$/.test(location.protocol) ? location.origin : (import.meta.env.VITE_WEB_URL || 'https://forge-web-2u4i.onrender.com');
+const shareLink = chat => WEB_ORIGIN.replace(/\/$/, '') + '/app/#share/' + chat.id;
+function renderShareState(chat) {
+  const ro = !!chat.readOnly;
+  $('#app').classList.toggle('ro', ro);
+  $('#app').classList.toggle('ro-code', ro && chat.mode === 'code');
+  const bar = $('#roBar');
+  if (bar) {
+    bar.hidden = !ro;
+    if (ro) bar.innerHTML = ic('eye') + '<span><b>View only</b> · shared with you by ' + esc(chat.owner || 'someone') + '. ' +
+      (chat.mode === 'code' ? 'You can look at the files and the preview.' : 'You can read it and open or download its documents, slides and sheets.') + '</span>' +
+      '<button class="mini ghost" data-act="shared" data-id="' + chat.id + '" title="Load the latest version">' + ic('refresh') + ' Refresh</button>';
+  }
+  const btn = $('#shareBtn');
+  if (btn) btn.hidden = ro || !canShare() || !chat.messages.length;
+  // Leaving a shared chat: the address bar goes back to the app (on start-up, the link waits for the catalog).
+  if (!ro && sharedOpen && /^#share\//.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
+}
+function sharedGroupHTML(code) {
+  const list = (S.shared || []).filter(x => (x.mode === 'code') === code);
+  if (!list.length) return '';
+  return '<section class="hgroup" aria-label="Shared with me"><div class="side-label hg-head"><span>Shared with me</span><span class="hg-n">' + list.length + '</span></div>' +
+    list.map(x => '<div class="hitem shared ' + (x.id === S.cur ? 'on' : '') + '" data-act="shared" data-id="' + x.id + '" title="' + esc(x.title + ' · shared by ' + x.owner) + '">' +
+      ic('users') + '<span class="t">' + esc(x.title) + '<small>' + esc(x.owner) + '</small></span></div>').join('') + '</section>';
+}
+function loadShared() {
+  if (!canShare() || !hooks.api.sharedList) { if (S.shared.length) { S.shared = []; renderHistory(); } return Promise.resolve(); }
+  return hooks.api.sharedList().then(r => { S.shared = r.items || []; renderHistory(); }).catch(() => { /* offline */ });
+}
+function sharedChat(d, prev) {
+  const c = toLocalChat({ id: d.chat.id, title: d.chat.title, mode: d.chat.mode, created_at: d.chat.created_at, updated_at: d.chat.updated_at, project_id: null },
+    d.messages, { files: d.files }, prev);
+  c.ws = Object.assign(newWS(c.mode), c.ws, { drafts: {}, pvErrors: [], changed: [] });
+  c.messages.forEach(m => { if (m.role === 'ai') m.streaming = false; });
+  c.readOnly = true; c.owner = d.chat.owner;
+  return c;
+}
+async function openShared(id) {
+  if (!hooks.api.sharedChat) return;
+  try {
+    const prev = sharedOpen && sharedOpen.id === id ? sharedOpen : null;
+    sharedOpen = sharedChat(await hooks.api.sharedChat(id), prev);
+    S.cur = id;
+    if (location.hash !== '#share/' + id) history.replaceState(null, '', location.pathname + location.search + '#share/' + id);
+    destroyEditor(); renderAll();
+    if (!S.shared.some(x => x.id === id)) loadShared();
+  } catch (e) {
+    if (e && (e.status === 404 || e.status === 403)) {
+      // Access was removed (or never given): what was on screen goes, and you're back in your own chats.
+      if (sharedOpen && sharedOpen.id === id) {
+        const mode = sharedOpen.mode; sharedOpen = null;
+        if (S.cur === id) { S.cur = (S.chats.find(c => c.mode === mode) || S.chats[0]).id; destroyEditor(); renderAll(); }
+      }
+      if (/^#share\//.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
+      noAccess(e.status === 403 ? e.message : ''); loadShared();
+    }
+    else toast('Couldn\'t open it: ' + ((e && e.message) || e));
+  }
+}
+function noAccess(message) {
+  $('#shareTitle').textContent = message ? 'Sharing is off' : 'Ask the owner for access';
+  $('#shareSub').textContent = '';
+  $('#shareBody').innerHTML = '<div class="share-none">' + ic('lock') + '<p>' + (message ? esc(message) :
+    'This link only opens for people the owner gave access to. You\'re signed in as <b>' + esc(hooks.user.email) + '</b>: ask the owner to give access to this email, then open the link again.') + '</p>' +
+    '<button class="btn primary" data-act="close-share">OK</button></div>';
+  $('#shareModal').classList.add('open');
+}
+let sharePeople = [], shareBusy = false;
+async function openShare() {
+  const chat = cur();
+  if (!chat || chat.readOnly || !canShare()) return;
+  const code = chat.mode === 'code';
+  $('#shareTitle').textContent = 'Share “' + shorten(chat.title === 'New chat' && code ? 'New project' : chat.title, 48) + '”';
+  $('#shareSub').textContent = code ? 'View only: people you add see the files and the preview.' : 'View only: people you add can read this chat and its documents, slides and sheets.';
+  sharePeople = null; renderShare();
+  $('#shareModal').classList.add('open');
+  // The chat must be on the server, with its latest messages and files, before anyone opens it.
+  const ok = (await hooks.ensureChat(chat)) && (!hooks.flush || await hooks.flush());
+  try { sharePeople = (await hooks.api.sharePeople(chat.id)).people; }
+  catch (e) { sharePeople = []; shareError(e); }
+  if (!ok) shareError({ message: 'This chat isn\'t saved to the server yet, so the link won\'t open for anyone. Check your connection and try again.' });
+  renderShare();
+  const inp = $('#shareEmail'); if (inp) inp.focus();
+}
+function closeShare() { $('#shareModal').classList.remove('open'); }
+function shareError(e) { const el = $('#shareErr'); if (el) el.textContent = (e && e.message) || String(e); else toast((e && e.message) || String(e)); }
+function renderShare() {
+  const chat = cur(); if (!chat || chat.readOnly) return;
+  const code = chat.mode === 'code', people = sharePeople;
+  $('#shareBody').innerHTML =
+    '<form class="share-add" id="shareForm"><input class="input" type="email" id="shareEmail" placeholder="friend@example.com" aria-label="Email of the person to add" autocomplete="off" required>' +
+    '<button class="btn primary" type="submit"' + (shareBusy ? ' disabled' : '') + '>' + ic('plus') + ' Give access</button></form>' +
+    '<div class="share-err" id="shareErr" role="alert"></div>' +
+    '<div class="share-people">' + (people == null ? '<p class="share-empty">Loading…</p>' : !people.length ? '<p class="share-empty">Only you can see this. Add someone\'s email to give them access.</p>' :
+      people.map(p => '<div class="share-person"><span class="sp-av">' + esc(p.email.charAt(0).toUpperCase()) + '</span><span class="sp-t"><b>' + esc(p.email) + '</b><small>' +
+        (p.has_account ? 'Can view' : 'Can view once they sign up with this email') + '</small></span>' +
+        '<button class="icon-btn" data-act="share-remove" data-email="' + esc(p.email) + '" title="Remove access" aria-label="Remove access for ' + esc(p.email) + '">' + ic('x') + '</button></div>').join('')) + '</div>' +
+    '<div class="share-link"><input class="input" readonly value="' + esc(shareLink(chat)) + '" aria-label="Link"><button class="btn" data-act="share-copy">' + ic('copy') + ' Copy link</button></div>' +
+    '<p class="share-note">Forge doesn\'t send emails: send this link yourself, on WhatsApp, email or anywhere. It opens only for the people above, after they sign in with that email. Anyone else sees “Ask the owner for access”.' +
+    (code ? ' They can\'t change or download the project, but anyone who can see code can still copy it by hand.' : ' They can\'t change anything.') + '</p>';
+}
+async function shareAdd(email) {
+  const chat = cur(); if (!chat || chat.readOnly || shareBusy) return;
+  email = String(email || '').trim();
+  if (!email) return;
+  shareBusy = true; renderShare(); $('#shareEmail').value = email;
+  try {
+    sharePeople = (await hooks.api.shareAdd(chat.id, email)).people;
+    renderShare(); toast('Access given to ' + email.toLowerCase() + '. Copy the link and send it to them.');
+  } catch (e) { renderShare(); $('#shareEmail').value = email; shareError(e); }
+  finally { shareBusy = false; const b = $('#shareForm button'); if (b) b.disabled = false; const inp = $('#shareEmail'); if (inp) inp.focus(); }
+}
+async function shareRemove(email) {
+  const chat = cur(); if (!chat || chat.readOnly || !email) return;
+  try {
+    await hooks.api.shareRemove(chat.id, email);
+    sharePeople = (sharePeople || []).filter(p => p.email !== email);
+    renderShare(); toast(email + ' can\'t see it any more');
+  } catch (e) { shareError(e); }
+}
+function copyShareLink() { const chat = cur(); if (chat && !chat.readOnly) copyText(shareLink(chat)); }
+
 // Auto-delete (the admin turns it on): chats and projects nobody changes for 30, 60 or 90 days are deleted
 // once a day. The sidebar says so, and a chat with a week or less left shows a countdown; clicking it keeps it.
 const DAY_MS = 86400000;
@@ -2011,7 +2146,8 @@ function renderHistory() {
     (list.length ? '<span class="hg-n">' + list.length + '</span>' : '') +
     '<button class="hg-add" data-act="new-chat" data-mode="' + g.mode + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
     (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') +
-    (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + (code ? 'Projects' : 'Chats') + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>';
+    (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + (code ? 'Projects' : 'Chats') + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>' +
+    sharedGroupHTML(code);
   const nb = $('.newchat'); if (nb) nb.innerHTML = ic('plus') + (code ? 'New project' : 'New chat');
 }
 function renderTop() {
@@ -2028,6 +2164,7 @@ function renderTop() {
   pill.innerHTML = ic(m.mode === 'local' ? 'monitor' : m.mode === 'byok' ? 'key' : 'globe') + sourceName(m) + (left ? ' · ' + esc(left) : '');
   pill.title = (mine && useLong(m.provider)) || 'Models and keys';
   renderGuardBadge(m);
+  renderShareState(chat);
   updateComposer();
 }
 // ---------------------------------------------------------------- guardrails (set by the admin)
@@ -2242,7 +2379,7 @@ function msgHTML(chat, m) {
   if (m.error) h += '<div class="errbox">' + ic('alert') + '<span>' + esc(m.error) + '</span></div>';
   if (m.paused && !running && !(m.kind === 'run' && m.run)) h += pausedHTML(m);
   if (m.guard && !running) h += guardNoteHTML(m.guard);
-  const rate = !running && canRate(m);
+  const rate = !running && !chat.readOnly && canRate(m);
   if (!running && m.text) h += '<div class="msg-actions"><button class="mini ghost" data-act="copy-msg" data-id="' + m.id + '">' + ic('copy') + ' Copy</button>' +
     (m.output ? '' : '<button class="mini ghost only-narrow" data-act="open-ws">' + ic(chat.mode === 'code' ? 'eye' : 'panelR') + (chat.mode === 'code' ? ' Open preview' : ' Open workspace') + '</button>') +
     (rate ? rateHTML(m) : '') + '</div>';
@@ -2341,7 +2478,7 @@ const TABS = {
 // The Sources tab shows only when web search is set up (plan section 11) or a chat has sources.
 // In Agent mode only the kinds of result this chat has made show (all of them before the first one).
 const tabsFor = chat => {
-  const ws = chat.ws, all = TABS[chat.mode].filter(t => t[0] !== 'sources' || catalog.search || ws.sources.length);
+  const ws = chat.ws, all = TABS[chat.mode].filter(t => (t[0] !== 'sources' || catalog.search || ws.sources.length) && !(chat.readOnly && t[0] === 'run'));
   if (chat.mode !== 'agent') return all;
   const has = { slides: ws.slides.length > 0, document: !!ws.doc, sheet: !!ws.sheet, sources: ws.sources.length > 0 };
   const made = all.filter(t => has[t[0]]);
@@ -2360,7 +2497,8 @@ function renderTabs() {
 const emptyPane = (icon, title, text) => '<div class="ws-empty">' + ic(icon) + '<div class="h">' + title + '</div><div>' + text + '</div></div>';
 function renderWorkspace() {
   const chat = cur(), ws = chat.ws;
-  if (!tabsFor(chat).some(t => t[0] === ws.tab)) ws.tab = TABS[chat.mode][0][0];
+  const shown = tabsFor(chat);
+  if (!shown.some(t => t[0] === ws.tab)) ws.tab = (shown[0] || TABS[chat.mode][0])[0];
   renderTabs();
   destroyEditor();
   const body = $('#wsBody');
@@ -2428,8 +2566,8 @@ function renderEditor(body, chat) {
   body.dataset.files = paths.join('|'); body.dataset.file = path;
   body.innerHTML = '<div class="toolbar"><span class="ed-path" title="' + esc(path) + '">' + edPathHTML(ws) + '</span>' +
     '<select class="ft-select" data-change="file" aria-label="File">' + paths.map(p => '<option' + (p === path ? ' selected' : '') + '>' + esc(p) + '</option>').join('') + '</select>' +
-    '<span class="spacer"></span><button class="mini" data-act="copy-file" title="Copy this file" aria-label="Copy this file">' + ic('copy') + '</button>' +
-    '<button class="mini" data-act="dl-zip" title="Download the project as a ZIP">' + ic('download') + ' ZIP</button>' +
+    '<span class="spacer"></span>' + (chat.readOnly ? '<span class="ro-tag">' + ic('eye') + ' View only</span>' : '<button class="mini" data-act="copy-file" title="Copy this file" aria-label="Copy this file">' + ic('copy') + '</button>' +
+    '<button class="mini" data-act="dl-zip" title="Download the project as a ZIP">' + ic('download') + ' ZIP</button>') +
     '<button class="mini primary" data-act="run" title="Show it in the preview (Ctrl+Enter)">' + ic('play') + ' Run</button></div>' +
     '<div class="code-split"><nav class="ftree" id="ftree" aria-label="Files">' + treeHTML(ws, paths, closedOf(chat), projectName(chat)) + '</nav><div class="cm-host" id="cmHost"><div class="cm-loading">Loading the editor…</div></div></div>';
   const host = $('#cmHost');
@@ -2437,8 +2575,8 @@ function renderEditor(body, chat) {
     if (!host.isConnected || ED) return;
     host.innerHTML = '';
     const api = mod.createEditor(host, {
-      doc: fileText(ws, path), path: path, readOnly: !!chat.running || ws.drafts[path] != null,
-      onChange: t => { if (ws.drafts[path] != null || chat.running) return; ws.files[path] = t; scheduleSave(); },
+      doc: fileText(ws, path), path: path, readOnly: !!chat.running || !!chat.readOnly || ws.drafts[path] != null,
+      onChange: t => { if (ws.drafts[path] != null || chat.running || chat.readOnly) return; ws.files[path] = t; scheduleSave(); },
       onRun: () => runPreview(chat),
       onSave: () => { saveState(); toast('Saved'); }
     });
@@ -2462,7 +2600,7 @@ function liveEditor(chat) {
     if (ED && ED.host.isConnected) {
       const draft = ws.drafts[ws.active] != null;
       ED.api.setDoc(fileText(ws, ws.active), draft);
-      ED.api.setReadOnly(!!chat.running || draft);
+      ED.api.setReadOnly(!!chat.running || !!chat.readOnly || draft);
     }
   });
 }
@@ -2478,7 +2616,7 @@ function renderPreview(body, chat) {
   const ws = chat.ws, entry = findEntry(ws.files);
   ws.pvErrors = []; PV.ready = false;
   if (!entry) {
-    body.innerHTML = emptyPane('eye', 'Nothing to preview yet', ws.order.length ? 'This project has no index.html, so there is no page to show here. The Run tab shows how to run it on your computer.' : 'Ask the agent to build an app and its frontend runs here.');
+    body.innerHTML = emptyPane('eye', 'Nothing to preview yet', ws.order.length ? 'This project has no index.html, so there is no page to show here.' + (chat.readOnly ? '' : ' The Run tab shows how to run it on your computer.') : 'Ask the agent to build an app and its frontend runs here.');
     return;
   }
   body.innerHTML = '<div class="browser"><div class="addr">' +
@@ -2617,7 +2755,7 @@ function renderSheet(body, chat) {
   sh.rows.forEach((row, r) => {
     h += '<tr><td class="rowh">' + (r + 2) + '</td>' + sh.cols.map((c, ci) => c.type === 'calc'
       ? '<td class="calc" data-calc="' + r + ',' + ci + '"></td>'
-      : '<td class="' + (c.type === 'num' ? 'num' : '') + '"><input data-cell="' + r + ',' + ci + '" value="' + esc(row[ci] == null ? '' : row[ci]) + '" aria-label="' + esc(c.name) + ' row ' + (r + 2) + '"></td>').join('') + '</tr>';
+      : '<td class="' + (c.type === 'num' ? 'num' : '') + '"><input data-cell="' + r + ',' + ci + '"' + (chat.readOnly ? ' readonly' : '') + ' value="' + esc(row[ci] == null ? '' : row[ci]) + '" aria-label="' + esc(c.name) + ' row ' + (r + 2) + '"></td>').join('') + '</tr>';
   });
   h += '<tr class="total"><td class="rowh">Σ</td>' + sh.cols.map((c, ci) => ci === 0 ? '<td>Total</td>' : (c.type === 'num' || c.fmt === 'money') ? '<td class="calc" data-total="' + ci + '"></td>' : '<td></td>').join('') + '</tr>';
   h += '</tbody></table></div>' + (sh.chart ? '<div class="chart-card" id="sheetChart"></div>' : '') + '</div>';
@@ -3155,6 +3293,7 @@ function autosize() {
 
 function onClick(e) {
   if (!e.target.closest('#picker') && $('#menu').classList.contains('open')) openModelMenu(false);
+  if (e.target.id === 'shareModal') { closeShare(); return; }
   const t = e.target.closest('[data-act]');
   if (window.innerWidth < 760 && !$('#app').classList.contains('nosb')) {
     const a = t ? t.dataset.act : '';
@@ -3162,6 +3301,7 @@ function onClick(e) {
   }
   if (!t) { if (e.target.id === 'settingsModal') closeSettings(); return; }
   const act = t.dataset.act, chat = cur(), ws = chat.ws;
+  if (chat && chat.readOnly && (RO_BLOCKED.has(act) || act.startsWith('dk-') || (chat.mode === 'code' && RO_CODE_BLOCKED.has(act)))) { toast('This is shared with you to view only.'); return; }
   if (DK.enabled && act.startsWith('dk-')) { if (act === 'dk-open-folder') deskOpenFolder(); else DK.onAction(act, t, chat); return; }
   switch (act) {
     case 'send': if (chat.running) chat.running.cancel(); else send($('#input').value); break;
@@ -3170,6 +3310,11 @@ function onClick(e) {
     case 'chat': $('#content').classList.remove('wsfocus'); switchChat(t.dataset.id); break;
     case 'del-chat': e.stopPropagation(); deleteChat(t.dataset.id); break;
     case 'keep-chat': e.stopPropagation(); keepChat(t.dataset.id); break;
+    case 'shared': $('#content').classList.remove('wsfocus'); openShared(t.dataset.id); break;
+    case 'share': openShare(); break;
+    case 'close-share': closeShare(); break;
+    case 'share-remove': shareRemove(t.dataset.email); break;
+    case 'share-copy': copyShareLink(); break;
     case 'mode': setMode(t.dataset.mode); break;
     case 'picker': openModelMenu(); break;
     case 'pick-model': S.modelId = t.dataset.id; openModelMenu(false); renderTop(); renderMessages(); scheduleSave(); break;
@@ -3409,8 +3554,12 @@ async function init() {
   // The admin console is a web page on the Forge server; the desktop app links only to its own settings.
   if (hooks.user.role === 'admin' && !DK.enabled && $('#sideAdmin')) $('#sideAdmin').hidden = false;
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && catalog.loaded && Date.now() - (catalog.loadedAt || 0) > 60000) loadCatalog();
+    if (document.visibilityState !== 'visible' || !catalog.loaded || Date.now() - (catalog.loadedAt || 0) <= 60000) return;
+    loadCatalog().then(() => { loadShared(); if (sharedOpen && S.cur === sharedOpen.id) openShared(sharedOpen.id); });
   });
+  const linked = () => { const m = /^#share\/([0-9a-f-]{36})$/i.exec(location.hash); if (m && S.cur !== m[1]) openShared(m[1]); };
+  window.addEventListener('hashchange', linked);
+  document.addEventListener('submit', e => { if (e.target.id === 'shareForm') { e.preventDefault(); shareAdd($('#shareEmail').value); } });
   if (DK.enabled) DK.init();
   let narrow = window.innerWidth < 760;
   if (narrow) $('#app').classList.add('nosb');
@@ -3428,7 +3577,7 @@ async function init() {
   });
   $('#wsBody').addEventListener('input', e => {
     const inp = e.target.closest('[data-cell]'); if (!inp) return;
-    const chat = cur(), sh = chat.ws.sheet; if (!sh) return;
+    const chat = cur(), sh = chat.ws.sheet; if (!sh || chat.readOnly) return;
     const rc = inp.dataset.cell.split(',').map(Number), col = sh.cols[rc[1]], v = inp.value;
     sh.rows[rc[0]][rc[1]] = col.type === 'num' ? (v.trim() === '' ? '' : numOr0(v)) : v;
     updateSheet(chat); scheduleSave();
@@ -3440,7 +3589,7 @@ async function init() {
   $('#messages').addEventListener('change', e => {
     const sel = e.target.closest('[data-change="run-template"]'); if (!sel) return;
     const chat = cur(), m = chat.messages.find(x => x.id === sel.dataset.id);
-    if (m && m.run && m.run.status === 'planning') { m.run.template = sel.value; scheduleSave(); }
+    if (!chat.readOnly && m && m.run && m.run.status === 'planning') { m.run.template = sel.value; scheduleSave(); }
   });
   window.addEventListener('message', onPreviewMessage);
   window.addEventListener('beforeunload', saveState);
@@ -3448,7 +3597,7 @@ async function init() {
   if (interruptedRuns.length) scheduleSave();
   renderAll();
   input.focus();
-  loadCatalog();
+  loadCatalog().then(() => { loadShared(); linked(); });
   window.addEventListener('online', () => { loadCatalog(); });
 }
 init();

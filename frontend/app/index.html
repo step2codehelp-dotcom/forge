@@ -46,6 +46,7 @@
       <button class="pill sim" id="statusPill" data-act="open-settings" title="Models and keys"></button>
       <button class="pill guard" id="guardBadge" data-act="guardrails" aria-haspopup="dialog" aria-expanded="false" title="What your admin's guardrails check" hidden></button>
       <div class="spacer"></div>
+      <button class="btn share-btn" data-act="share" id="shareBtn" title="Give people view-only access" hidden><i data-i="share"></i><span>Share</span></button>
       <button class="icon-btn" data-act="theme" id="themeBtn" title="Light or dark" aria-label="Light or dark"></button>
       <button class="icon-btn" data-act="open-settings" title="Models and keys" aria-label="Models and keys"><i data-i="key"></i></button>
       <button class="icon-btn" data-act="ws-toggle" title="Show or hide the workspace" aria-label="Show or hide the workspace"><i data-i="panelR"></i></button>
@@ -65,6 +66,7 @@
           </div>
           <div class="comp-err" id="compErr" role="alert"></div>
         </div>
+        <div class="ro-bar" id="roBar" role="status" hidden></div>
       </section>
       <section class="workspace" id="workspace">
         <div class="ws-tabs" id="wsTabs"></div>
@@ -79,6 +81,13 @@
     <div class="dlg-head"><div><h3 id="setTitle">Models and keys</h3><p>Choose where the AI runs. You can switch any time from the model menu.</p></div><button class="icon-btn" data-act="close-settings" aria-label="Close"><i data-i="x"></i></button></div>
     <div class="dlg-body" id="keysBody"></div>
     <div class="dlg-foot"><div class="spacer"></div><button class="btn primary" data-act="close-settings">Done</button></div>
+  </div>
+</div>
+
+<div class="modal" id="shareModal">
+  <div class="dialog share" role="dialog" aria-modal="true" aria-labelledby="shareTitle">
+    <div class="dlg-head"><div><h3 id="shareTitle">Share</h3><p id="shareSub"></p></div><button class="icon-btn" data-act="close-share" aria-label="Close"><i data-i="x"></i></button></div>
+    <div class="dlg-body" id="shareBody"></div>
   </div>
 </div>
 

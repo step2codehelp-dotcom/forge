@@ -51,6 +51,25 @@ async function pool(items, size, fn) {
 // Mistakes the server will repeat every time (bad data, too large): don't retry them forever.
 const isPermanent = e => e && !e.offline && e.status >= 400 && e.status < 500 && ![401, 408, 409, 429].includes(e.status);
 
+/** A chat as the app keeps it, from the server's chat, messages and files (also used for chats shared with you). */
+export function toLocalChat(c, msgs, filesOut, prev) {
+  const files = Object.assign({}, filesOut.files || {});
+  let extra = {};
+  if (files[WS_FILE] != null) { try { extra = JSON.parse(files[WS_FILE]) || {}; } catch (e) { extra = {}; } delete files[WS_FILE]; }
+  const order = (Array.isArray(extra.order) ? extra.order : []).filter(p => p in files);
+  Object.keys(files).forEach(p => { if (order.indexOf(p) < 0) order.push(p); });
+  const ws = Object.assign({}, extra, { files: files, order: order });
+  const pws = prev && prev.ws;
+  if (pws) WS_UI.forEach(k => { if (pws[k] !== undefined) ws[k] = pws[k]; });
+  ws.active = pws && pws.active && pws.active in files ? pws.active : (order.indexOf('index.html') >= 0 ? 'index.html' : (order[0] || null));
+  return {
+    id: c.id, title: c.title, mode: c.mode, created: Date.parse(c.created_at) || Date.now(), projectId: c.project_id,
+    updated: Date.parse(c.changed_at || c.updated_at) || Date.now(),   // auto-delete counts from the last change
+    messages: msgs.map(m => Object.assign({}, m.meta || {}, { id: m.id, role: m.role, text: m.content, model: m.model || undefined })),
+    ws: ws
+  };
+}
+
 export function createSync(api, user) {
   const LOCAL = 'forge.state.' + user.id;
   const SNAP = 'forge.synced.' + user.id;
@@ -178,24 +197,6 @@ export function createSync(api, user) {
   }
 
   // ------------------------------------------------------------ loading
-  function toLocalChat(c, msgs, filesOut, prev) {
-    const files = Object.assign({}, filesOut.files || {});
-    let extra = {};
-    if (files[WS_FILE] != null) { try { extra = JSON.parse(files[WS_FILE]) || {}; } catch (e) { extra = {}; } delete files[WS_FILE]; }
-    const order = (Array.isArray(extra.order) ? extra.order : []).filter(p => p in files);
-    Object.keys(files).forEach(p => { if (order.indexOf(p) < 0) order.push(p); });
-    const ws = Object.assign({}, extra, { files: files, order: order });
-    const pws = prev && prev.ws;
-    if (pws) WS_UI.forEach(k => { if (pws[k] !== undefined) ws[k] = pws[k]; });
-    ws.active = pws && pws.active && pws.active in files ? pws.active : (order.indexOf('index.html') >= 0 ? 'index.html' : (order[0] || null));
-    return {
-      id: c.id, title: c.title, mode: c.mode, created: Date.parse(c.created_at) || Date.now(), projectId: c.project_id,
-      updated: Date.parse(c.changed_at || c.updated_at) || Date.now(),   // auto-delete counts from the last change
-      messages: msgs.map(m => Object.assign({}, m.meta || {}, { id: m.id, role: m.role, text: m.content, model: m.model || undefined })),
-      ws: ws
-    };
-  }
-
   function snapshotOf(chats) {
     const out = { chats: {} };
     chats.forEach(c => {

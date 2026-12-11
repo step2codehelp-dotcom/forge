@@ -72,6 +72,7 @@ def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         },
         "mock": bool(a["test_model"]),
         "allow_byok": bool(a["allow_byok"]),
+        "allow_share": bool(a["allow_share"]),
         # The server can't check Local models, so the admin can hide them while guardrails are on.
         "allow_local": bool(a["allow_local"]) and not (guard["on"] and guard.get("local_hidden")),
         "guardrails": guard,

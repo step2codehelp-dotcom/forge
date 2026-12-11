@@ -1150,7 +1150,8 @@ function renderAccess() {
     '<div class="card"><div class="card-head"><div><h2>What people can use</h2><p>Changes apply at once, to everyone.</p></div></div>' +
     tog('allow_byok', 'Their own provider keys (My key)', 'People can add their own OpenAI, Anthropic or other keys. They pay their provider; Forge limits don\'t apply.') +
     tog('allow_local', 'Local models', 'Shows Ollama and other models running on people\'s own computers. Their browser talks to those models directly, so this hides the option rather than blocking it.') +
-    tog('test_model', 'Forge test model', 'Instant made-up answers for trying Forge out. Costs nothing and uses no quota.') + '</div>' +
+    tog('test_model', 'Forge test model', 'Instant made-up answers for trying Forge out. Costs nothing and uses no quota.') +
+    tog('allow_share', 'Sharing', 'People can give others view-only access to a chat or project by email, then send them the link. Off: nobody can open shared things, and they come back when you turn it on again.') + '</div>' +
     (autoDel ? autoDeleteHTML(a) : ''));
   $('#saveLimits').addEventListener('click', e => busy(e.currentTarget, () => {
     const body = {};

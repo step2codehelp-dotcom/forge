@@ -284,6 +284,18 @@ class Feedback(Base):
     __table_args__ = (UniqueConstraint("user_id", "message_id", name="uq_feedback_user_message"),)
 
 
+class Share(Base):
+    """View-only access to one chat (with its project) for one email address. The owner gives it; the person sees it
+    under "Shared with me" when they sign in with that email, even if they sign up later."""
+    __tablename__ = "shares"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), index=True)
+    owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    email: Mapped[str] = mapped_column(String(320), index=True)   # lower case
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (UniqueConstraint("chat_id", "email", name="uq_shares_chat_email"),)
+
+
 class ErrorReport(Base):
     """An error from the server, the website or the Windows app, for the admin console's error log.
     The same error is one row with a count. Masked before it is stored: no prompts, keys, tokens or emails."""

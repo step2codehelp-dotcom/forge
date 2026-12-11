@@ -176,6 +176,7 @@ class SettingsPatch(BaseModel):
     # Estimated price of Forge Cloud models without their own, in US dollars per million tokens.
     price_in: float | None = Field(default=None, ge=0, le=10_000)
     price_out: float | None = Field(default=None, ge=0, le=10_000)
+    allow_share: bool | None = None
     auto_delete: bool | None = None
     auto_delete_days: Literal[30, 60, 90] | None = None
 

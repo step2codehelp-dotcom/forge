@@ -276,7 +276,7 @@ def test_forge_cloud_keys_and_models_from_the_console(client, admin, user, fake)
 
 def test_health_and_overview(client, admin):
     h = client.get("/api/admin/health", headers=admin).json()
-    assert h["database"]["ok"] is True and h["database"]["latency_ms"] >= 0 and h["database"]["migration"] == "0008"
+    assert h["database"]["ok"] is True and h["database"]["latency_ms"] >= 0 and h["database"]["migration"] == "0009"
     assert h["database"]["rows"]["users"] >= 1 and h["server"]["uptime_s"] >= 0
     assert h["features"]["encryption_key_set"] is True
     o = client.get("/api/admin/overview", headers=admin).json()

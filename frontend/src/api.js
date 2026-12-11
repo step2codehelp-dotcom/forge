@@ -172,6 +172,14 @@ export const api = {
   /** Thumbs up or down on an answer ({rating, reason, source, model}); null takes the rating away. Never the text. */
   rateAnswer: (messageId, body) => request('/api/feedback/' + messageId, body ? { method: 'PUT', body: body } : { method: 'DELETE' }),
 
+  /** Share, view only: who can see this chat ({people}), give access by email, take it away. */
+  sharePeople: chatId => request('/api/chats/' + chatId + '/shares'),
+  shareAdd: (chatId, email) => request('/api/chats/' + chatId + '/shares', { method: 'POST', body: { email: email } }),
+  shareRemove: (chatId, email) => request('/api/chats/' + chatId + '/shares/' + encodeURIComponent(email), { method: 'DELETE' }),
+  /** What other people shared with you ({on, items}), and one of them: {chat, messages, files}. */
+  sharedList: () => request('/api/shared'),
+  sharedChat: chatId => request('/api/shared/' + chatId),
+
   createRun: run => request('/api/runs', { method: 'POST', body: run }),
   getRun: id => request('/api/runs/' + id),
   listRuns: chatId => request('/api/runs' + (chatId ? '?chat_id=' + encodeURIComponent(chatId) : '')),

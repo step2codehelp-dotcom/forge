@@ -41,6 +41,7 @@ def defaults() -> dict:
         "price_out": 1.5,
         # Guardrails page (app/ai/guardrails.py reads it, with defaults for anything missing). None = never set: off.
         "guardrails": None,
+        "allow_share": True,            # people may give others view-only access to a chat or project
         # Auto-delete (app/autodelete.py): chats and projects nobody changed for this many days, once a day.
         "auto_delete": False,
         "auto_delete_days": 90,

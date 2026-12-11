@@ -894,3 +894,48 @@ a.brand{color:inherit;text-decoration:none}
 .hsoon svg.i{width:11px;height:11px}
 .hsoon:hover{border-color:var(--warn)}
 .hsoon:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* Share: the button, the dialog, "Shared with me", and the view-only mode */
+.share-btn{height:32px;padding:0 12px;font-size:13px;gap:6px;margin-right:4px}
+.share-btn svg.i{width:15px;height:15px}
+.dialog.share{max-width:520px}
+.share-add{display:flex;gap:8px}
+.share-add .input{flex:1;min-width:0;height:38px}
+.share-add .btn{height:38px}
+.share-err{font-size:12.5px;color:var(--err);min-height:0}
+.share-err:empty{display:none}
+.share-people{display:flex;flex-direction:column;gap:2px;max-height:240px;overflow:auto}
+.share-empty{margin:0;font-size:13px;color:var(--text-3)}
+.share-person{display:flex;align-items:center;gap:10px;padding:6px 4px;border-radius:10px}
+.share-person:hover{background:var(--hover)}
+.sp-av{width:30px;height:30px;flex:none;border-radius:50%;display:grid;place-items:center;background:var(--accent-bg);color:var(--accent-text);font-weight:650;font-size:13px}
+.sp-t{flex:1;min-width:0;display:flex;flex-direction:column}
+.sp-t b{font-size:13.5px;font-weight:560;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-t small{font-size:12px;color:var(--text-3)}
+.share-link{display:flex;gap:8px;padding-top:12px;border-top:1px solid var(--line)}
+.share-link .input{flex:1;min-width:0;height:36px;font-size:12.5px;color:var(--text-2)}
+.share-note{margin:0;font-size:12.5px;line-height:1.5;color:var(--text-3)}
+.share-none{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:10px 6px 6px}
+.share-none svg.i{width:30px;height:30px;color:var(--text-3)}
+.share-none p{margin:0;font-size:14px;line-height:1.55;color:var(--text-2)}
+.hitem.shared .t{display:flex;flex-direction:column;line-height:1.25}
+.hitem.shared .t small{font-size:11px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis}
+.ro-bar{display:flex;align-items:center;gap:10px;margin:0 16px 14px;padding:10px 12px 10px 14px;border:1px solid var(--line-2);border-radius:14px;background:var(--panel);font-size:13px;line-height:1.45;color:var(--text-2)}
+.ro-bar[hidden]{display:none}
+.ro-bar>svg.i{width:16px;height:16px;flex:none;color:var(--accent)}
+.ro-bar span{flex:1;min-width:0}
+.ro-bar b{color:var(--text)}
+.ro-tag{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-3)}
+.ro-tag svg.i{width:13px;height:13px}
+.ro .composer-wrap{display:none}
+.ro [data-act="resume"],.ro [data-act="switch-model"],.ro .rate,.ro .rate-why,.ro [data-act="run-approve"],.ro [data-act="run-edit"],
+.ro [data-act="run-save-plan"],.ro [data-act="run-cancel-edit"],.ro [data-act="run-checks"],.ro [data-act="fix-checks"],.ro [data-act="fix-pasted"],
+.ro [data-act="pv-fix"],.ro [data-act="add-row"],.ro [data-change="run-template"],.ro [data-act="open-tab"][data-tab="run"],
+.ro-code [data-act="dl-zip"],.ro-code [data-act="copy-file"],.ro-code [data-act="pv-open"]{display:none!important}
+.ro .sheet input{cursor:default}
+@media (max-width:760px){.share-btn span{display:none}.share-btn{width:34px;padding:0}}
+.share-btn[hidden]{display:none}
+.dialog.share .input{border:1px solid var(--line-2);border-radius:9px;padding:0 12px;background:var(--bg);color:var(--text);font:inherit;font-size:13.5px;transition:border-color .15s,box-shadow .15s}
+.dialog.share .input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 15%,transparent)}
+.dialog.share .share-link .input{font-family:var(--mono);font-size:12px;color:var(--text-2)}
+@media (max-width:520px){.share-add,.share-link{flex-direction:column}.share-add .btn,.share-link .btn{width:100%}.share-add .input,.share-link .input{height:38px;flex:none}}
