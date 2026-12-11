@@ -273,6 +273,53 @@ def team_cost_status(team_id: uuid.UUID) -> dict | None:
                 "left": _cost_left(team.limit_cost_day, used), "warn_at": COST_WARN_AT, "stop_at": COST_STOP_AT}
 
 
+# All Forge Cloud use together, for the monthly budget: kept a few seconds so each answer doesn't add up the month.
+TOTALS_SECONDS = 15.0
+_totals: tuple[float, dict] | None = None
+
+
+def clear_totals() -> None:
+    global _totals
+    _totals = None
+
+
+def cost_totals(fresh: bool = False) -> dict:
+    """Estimated Forge Cloud cost of everyone today and this month (UTC), in US dollars."""
+    global _totals
+    t = time.monotonic()
+    kept = _totals
+    if not fresh and kept and t - kept[0] < TOTALS_SECONDS:
+        return dict(kept[1])
+    now = datetime.now(timezone.utc)
+    today = Usage.created_at >= _day_start(now)
+    with SessionLocal() as db:
+        rows = db.execute(
+            select(Usage.model,
+                   func.coalesce(func.sum(case((today, Usage.tokens_in), else_=0)), 0),
+                   func.coalesce(func.sum(case((today, Usage.tokens_out), else_=0)), 0),
+                   func.coalesce(func.sum(Usage.tokens_in), 0), func.coalesce(func.sum(Usage.tokens_out), 0))
+            .where(Usage.mode == "platform", Usage.created_at >= _month_start(now)).group_by(Usage.model)).all()
+    price = pricing.prices()
+    day = month = 0.0
+    for model, in_day, out_day, in_month, out_month in rows:
+        day += price.cost(model, int(in_day), int(out_day))
+        month += price.cost(model, int(in_month), int(out_month))
+    out = {"day": round(day, 6), "month": round(month, 6), "day_key": now.date().isoformat(), "month_key": now.strftime("%Y-%m")}
+    _totals = (t, out)
+    return dict(out)
+
+
+def budget_status(fresh: bool = False) -> dict:
+    """The monthly budget for everyone: how much is used, and whether Forge Cloud is paused."""
+    s = appsettings.get_all()
+    tot, budget = cost_totals(fresh), s.get("budget_month")
+    pct = (tot["month"] / float(budget) if budget else 1.0) if budget is not None else None
+    return {"budget_month": budget, "alert_cost_day": s.get("alert_cost_day"), "used_month": tot["month"],
+            "used_day": tot["day"], "pct": round(pct, 4) if pct is not None else None,
+            "warn_at": COST_WARN_AT, "stop_at": COST_STOP_AT, "paused": pct is not None and pct >= COST_STOP_AT,
+            "resets_at": next_month_start().isoformat().replace("+00:00", "Z")}
+
+
 _quota_lock = threading.Lock()  # one server process: makes "check, then count" atomic
 KEEP_GOING = "Switch to My key or Local to keep going."
 
@@ -306,6 +353,9 @@ def reserve_prompt(user_id: uuid.UUID, doc_id: uuid.UUID | None = None, purpose:
     With doc_id, a later answer of a long document or of a build doesn't count as a prompt (see GROUPS).
     """
     with _quota_lock:
+        if appsettings.get("budget_month") is not None and budget_status()["paused"]:
+            raise GatewayError("quota_exceeded", "Forge Cloud has used this month's budget set by your Forge admin, so it's "
+                               f"paused for everyone until the 1st (UTC). {KEEP_GOING}", next_month_start())
         extra = doc_id is not None and _later_part(user_id, doc_id, purpose)
         q = quota_status(user_id)
         if not extra and q["left"] is not None and q["left"] <= 0:

@@ -660,3 +660,20 @@ a.ov-item:hover+.ov-item{border-top-color:transparent}
 .tl-meter i{display:block;height:100%;border-radius:999px;background:currentColor}
 @media (max-width:760px){.tl-meter{display:none}}
 
+/* the monthly budget for everyone (Limits and access) */
+#budgetCard .banner{margin-bottom:16px}
+.bud-meter{margin:2px 0 18px}
+.bud-bar{position:relative;height:10px;border-radius:999px;background:var(--line);overflow:visible}
+.bud-bar i{display:block;height:100%;border-radius:999px;background:var(--ok,#4caf72);transition:width .4s ease}
+.bud-meter.warn .bud-bar i{background:var(--warn,#f0b44c)}
+.bud-meter.stop .bud-bar i{background:var(--err,#ff7a6e)}
+.bud-bar em{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:2px;background:var(--text-3);opacity:.7}
+.bud-bar em.stop{background:var(--err,#ff7a6e);opacity:.9}
+.bud-legend{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 14px;margin-top:8px;font-size:12.5px;color:var(--text-3)}
+.bud-legend b{color:var(--text);font-weight:600}
+.bud-mail{display:flex;align-items:flex-start;gap:8px;margin:4px 0 0;font-size:12.5px;color:var(--text-3)}
+.bud-mail .i{flex:none;width:15px;height:15px;margin-top:1px}
+.bud-mail.ok .i{color:var(--ok,#4caf72)}
+.bud-mail code{font-size:11.5px}
+@media (prefers-reduced-motion:reduce){.bud-bar i{transition:none}}
+

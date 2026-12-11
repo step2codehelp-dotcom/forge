@@ -18,7 +18,7 @@ from sqlalchemy import delete, func, select, text, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .. import __version__, appsettings, dbusage, metrics
+from .. import __version__, appsettings, dbusage, metrics, notify
 from ..ai import catalog, gateway, limits, platform, pricing, registry
 from ..ai.errors import GatewayError
 from ..ai.secrets import KeyStoreUnavailable, decrypt, encrypt, last4
@@ -229,6 +229,9 @@ class SettingsPatch(BaseModel):
     limit_tokens_month: int | None = Field(default=None, ge=0, le=10**13)
     limit_streams: int | None = Field(default=None, ge=1, le=50)
     limit_cost_day: float | None = Field(default=None, ge=0, le=100_000)    # estimated US dollars a day
+    # Everyone together (app/budget.py): a monthly budget that pauses Forge Cloud, and a daily alert amount.
+    budget_month: float | None = Field(default=None, ge=0, le=10_000_000)
+    alert_cost_day: float | None = Field(default=None, ge=0, le=1_000_000)
     # Estimated price of Forge Cloud models without their own, in US dollars per million tokens.
     price_in: float | None = Field(default=None, ge=0, le=10_000)
     price_out: float | None = Field(default=None, ge=0, le=10_000)
@@ -242,13 +245,20 @@ def get_settings_(admin: User = Depends(require_admin)):
     return appsettings.get_all()
 
 
+@router.get("/budget")
+def budget_(admin: User = Depends(require_admin)):
+    """The monthly budget for everyone and the alerts: used today and this month, paused or not, and whether
+    alert emails can be sent (SUPPORT_EMAIL and RESEND_API_KEY on the server)."""
+    return dict(limits.budget_status(fresh=True), email=notify.enabled(), email_to_set=bool(get_settings().support_email.strip()))
+
+
 @router.patch("/settings")
 def patch_settings(body: SettingsPatch, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     before = appsettings.get_all()
     changes = {}
     for key in body.model_fields_set:
         value = getattr(body, key)
-        if value is None and key not in appsettings.LIMIT_KEYS:
+        if value is None and key not in appsettings.NULLABLE_KEYS:
             continue
         if key == "maintenance_message":
             value = value.strip()
@@ -258,6 +268,7 @@ def patch_settings(body: SettingsPatch, admin: User = Depends(require_admin), db
         return before
     after = appsettings.save(changes)
     pricing.clear_cache()
+    limits.clear_totals()
     if "auto_delete" in changes:
         audit(db, admin, "auto_delete.on" if changes["auto_delete"] else "auto_delete.off", days=after["auto_delete_days"])
     if "maintenance" in changes:

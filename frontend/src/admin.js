@@ -348,11 +348,21 @@ function paintAlerts() {
     if (a && a.errors_24h) en.insertAdjacentHTML('beforeend', '<span class="count badge err" title="Errors in the last 24 hours">' + a.errors_24h + '</span>');
   }
   if (!box) return;
-  const d = a && a.database;
-  if (!d || (d.level !== 'warn' && d.level !== 'critical') || S.view === 'database') { box.innerHTML = ''; return; }
-  box.innerHTML = '<div class="banner ' + (d.level === 'critical' ? 'err' : 'warn') + '">' + ic('db') + '<span class="grow"><b>The database is ' + Math.round(d.percent) + '% full</b> (' + usageText(d) + '). ' +
+  const d = a && a.database, b = a && a.budget;
+  const money = budgetBanner(b);
+  if (!d || (d.level !== 'warn' && d.level !== 'critical') || S.view === 'database') { box.innerHTML = money; return; }
+  box.innerHTML = money + '<div class="banner ' + (d.level === 'critical' ? 'err' : 'warn') + '">' + ic('db') + '<span class="grow"><b>The database is ' + Math.round(d.percent) + '% full</b> (' + usageText(d) + '). ' +
     (d.level === 'critical' ? 'When it is full, Forge can\'t save new chats or files. ' : '') + 'Download a backup, then delete data you don\'t need, or move to a bigger plan.</span>' +
     '<a class="btn sm" href="#database">Open Database</a></div>';
+}
+// The monthly budget for everyone, on every page once 80% of it is used (the Limits page has the details).
+function budgetBanner(b) {
+  if (!b || b.budget_month == null || b.pct == null || b.pct < (b.warn_at || 0.8) || S.view === 'access') return '';
+  const until = new Date(b.resets_at).toLocaleDateString([], { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  return '<div class="banner ' + (b.paused ? 'err' : 'warn') + '">' + ic('alert') + '<span class="grow"><b>' +
+    (b.paused ? 'Forge Cloud is paused for everyone until ' + until : Math.round(b.pct * 100) + '% of this month\'s Forge Cloud budget is used') + '</b> (' +
+    fmtUsd(b.used_month) + ' of ' + fmtUsd(b.budget_month) + '). ' + (b.paused ? 'People can keep going with their own keys or Local. Raise the budget to start it again now.' :
+    'At ' + Math.round((b.stop_at || 0.97) * 100) + '% it pauses for everyone until ' + until + '.') + '</span><a class="btn sm" href="#access">Budget</a></div>';
 }
 async function refreshAlerts() {
   try { S.alerts = await api.admin('GET', '/alerts'); } catch (e) { return; }
@@ -1435,8 +1445,9 @@ function clearDialog(t) {
 // ---------------------------------------------------------------- limits and access
 // Auto-delete: how many chats and projects it would delete with the days shown, and its last run.
 let autoDel = null, adDays = null;
+let budgetInfo = null;
 async function loadAccess() {
-  autoDel = await api.admin('GET', '/auto-delete' + (adDays ? '?days=' + adDays : ''));
+  [autoDel, budgetInfo] = await Promise.all([api.admin('GET', '/auto-delete' + (adDays ? '?days=' + adDays : '')), api.admin('GET', '/budget').catch(() => null)]);
   if (S.view === 'access') renderAccess();
 }
 const adCount = w => plural(w.chats, 'chat') + ' and ' + plural(w.projects, 'project');
@@ -1462,12 +1473,43 @@ async function saveAutoDelete(changes, msg) {
   adDays = null;
   await saveSettings(changes, msg);
 }
+// Monthly budget and alerts: for everyone together, on top of each person's limits.
+function budgetHTML(a, b) {
+  const set = a.budget_month != null, pct = b && b.pct != null ? b.pct : null, until = b ? new Date(b.resets_at).toLocaleDateString([], { day: 'numeric', month: 'long', timeZone: 'UTC' }) : 'the 1st';
+  const chip = !set ? '<span class="chip">No budget</span>' : b && b.paused ? '<span class="chip err">Paused</span>' : pct != null && pct >= (b.warn_at || 0.8) ? '<span class="chip warn">' + Math.round(pct * 100) + '% used</span>' : '<span class="chip ok">' + Math.round((pct || 0) * 100) + '% used</span>';
+  const meter = set && b ? '<div class="bud-meter' + (b.paused ? ' stop' : pct >= b.warn_at ? ' warn' : '') + '"><div class="bud-bar" role="meter" aria-label="Monthly budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.min(100, Math.round(pct * 100)) + '">' +
+      '<i style="width:' + Math.min(100, pct * 100) + '%"></i><em style="left:' + b.warn_at * 100 + '%" title="Email at ' + Math.round(b.warn_at * 100) + '%"></em><em class="stop" style="left:' + b.stop_at * 100 + '%" title="Pauses at ' + Math.round(b.stop_at * 100) + '%"></em></div>' +
+      '<div class="bud-legend"><span><b>' + fmtUsd(b.used_month) + '</b> of ' + fmtUsd(b.budget_month) + ' this month</span><span>Email at ' + Math.round(b.warn_at * 100) + '% · pauses at ' + Math.round(b.stop_at * 100) + '% · starts again ' + esc(until) + '</span></div></div>' : '';
+  const email = !b ? '' : b.email ? '<p class="bud-mail ok">' + ic('check') + 'Alert emails go to the support email set on the server.</p>'
+    : '<p class="bud-mail">' + ic('alert') + '<span>Alert emails need <code>RESEND_API_KEY</code> and <code>SUPPORT_EMAIL</code> on the server. Until then, alerts show here, as a banner on every page, and in the Audit log.</span></p>';
+  return '<div class="card" id="budgetCard"><div class="card-head"><div><h2>Monthly budget and alerts</h2><p>For everyone together. The limits below stop one person at a time; the budget caps your whole Forge Cloud bill.</p></div>' + chip + '</div>' +
+    (b && b.paused ? '<div class="banner err">' + ic('alert') + '<span class="grow"><b>Forge Cloud is paused for everyone until ' + esc(until) + '.</b> This month\'s budget is used. People can keep going with their own keys or Local. Raise the budget to start it again now.</span></div>' : '') +
+    meter +
+    '<div class="limits"><div class="field"><label for="b_month">Monthly budget ($)</label><input class="input" id="b_month" type="number" min="0" step="1" placeholder="No budget" value="' + (set ? a.budget_month : '') + '">' +
+      '<span class="hint">Estimated cost of all Forge Cloud use in a month (UTC). You get an email at 80%; at 97% Forge Cloud pauses for everyone until the 1st. Own keys and Local keep working.</span></div>' +
+    '<div class="field"><label for="b_day">Email me when a day passes ($)</label><input class="input" id="b_day" type="number" min="0" step="0.5" placeholder="No daily alert" value="' + (a.alert_cost_day != null ? a.alert_cost_day : '') + '">' +
+      '<span class="hint">At most one email a day, when everyone\'s Forge Cloud cost that day (UTC) passes this.' + (b ? ' Today so far: ' + fmtUsd(b.used_day) + '.' : '') + '</span></div></div>' +
+    email +
+    '<div class="form-foot"><span class="grow hint">Estimates from your prices on the Forge Cloud page. Your providers\' bills are the real amounts.</span><button class="btn primary" id="saveBudget">Save budget</button></div></div>';
+}
+async function saveBudget() {
+  const num = id => { const v = $(id).value.trim(); return v === '' ? null : Number(v); };
+  const body = { budget_month: num('#b_month'), alert_cost_day: num('#b_day') };
+  if ([body.budget_month, body.alert_cost_day].some(v => v != null && (!isFinite(v) || v < 0))) { toast('Use an amount of 0 or more, or leave it empty.'); return; }
+  const used = budgetInfo ? budgetInfo.used_month : 0, stopAt = budgetInfo ? budgetInfo.stop_at : 0.97;
+  if (body.budget_month != null && used >= body.budget_month * stopAt && !(S.settings.budget_month != null && used >= S.settings.budget_month * stopAt)) {
+    if (!await confirmBox('Pause Forge Cloud now?', 'Forge Cloud has already cost about ' + fmtUsd(used) + ' this month, so a ' + fmtUsd(body.budget_month) + ' budget pauses it for everyone at once, until the 1st or until you raise it. Own keys and Local keep working.', 'Save and pause', true)) return;
+  }
+  await saveSettings(body, body.budget_month == null && body.alert_cost_day == null ? 'Budget and alert removed' : 'Budget saved');
+  refreshAlerts();
+}
 function renderAccess() {
   const a = S.settings;
   if (!a) throw new Error('Couldn\'t load the settings. Reload the page.');
   const tog = (key, title, desc) => '<div class="setting"><div class="grow"><div class="t">' + title + '</div><div class="d">' + desc + '</div></div>' +
     '<button class="switch" role="switch" aria-checked="' + !!a[key] + '" data-key="' + key + '" aria-label="' + esc(title) + '"></button></div>';
-  view(head('Limits and access', 'Who can join, what they can use, and how much Forge Cloud each person gets.') +
+  view(head('Limits and access', 'Who can join, what they can use, and how much Forge Cloud costs: for everyone together and for each person.') +
+    budgetHTML(a, budgetInfo) +
     '<div class="card"><div class="card-head"><div><h2>Forge Cloud limits for everyone</h2><p>Leave a box empty for no limit. Limits you set for one person on the Users page win over these.</p></div></div>' +
     '<div class="limits">' + LIMIT_FIELDS.map(f => '<div class="field"><label for="d_' + f[0] + '">' + f[1] + '</label><input class="input" id="d_' + f[0] + '" type="number" min="' + (f[0] === 'limit_streams' ? 1 : 0) + '" step="' + stepOf(f) + '" placeholder="No limit" value="' + (a[f[0]] != null ? a[f[0]] : '') + '"><span class="hint">' + f[2] + '</span></div>').join('') + '</div>' +
     '<div class="form-foot"><span class="grow">Token limits are checked before each answer starts, so an answer already running can finish a little past them.</span><button class="btn primary" id="saveLimits">Save limits</button></div></div>' +
@@ -1480,6 +1522,8 @@ function renderAccess() {
     tog('test_model', 'Forge test model', 'Instant made-up answers for trying Forge out. Costs nothing and uses no quota.') +
     tog('allow_share', 'Sharing', 'People can give others view-only access to a chat or project by email, then send them the link. Off: nobody can open shared things, and they come back when you turn it on again.') + '</div>' +
     (autoDel ? autoDeleteHTML(a) : ''));
+  $('#saveBudget').addEventListener('click', e => busy(e.currentTarget, saveBudget));
+  $$('#b_month, #b_day').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') $('#saveBudget').click(); }));
   $('#saveLimits').addEventListener('click', e => busy(e.currentTarget, () => {
     const body = {};
     LIMIT_FIELDS.forEach(f => { const v = $('#d_' + f[0]).value.trim(); body[f[0]] = v === '' ? null : Number(v); });
@@ -2050,6 +2094,7 @@ const ACTIONS = {
   'model.remove': 'Removed a model', 'model.reorder': 'Reordered models', 'settings.update': 'Changed settings',
   'guardrails.on': 'Turned on guardrails', 'guardrails.off': 'Turned off guardrails', 'guardrails.update': 'Changed guardrails',
   'maintenance.on': 'Turned maintenance on', 'maintenance.off': 'Turned maintenance off',
+  'cost_alert.day': 'Cost alert: today passed the alert amount', 'cost_alert.warn': 'Cost alert: 80% of the monthly budget', 'cost_alert.paused': 'Paused Forge Cloud: monthly budget used',
   'team.delete': 'Deleted a team', 'team.limits': 'Changed a team\'s daily limit', 'export.usage': 'Downloaded a CSV', 'auto_delete.on': 'Turned auto-delete on', 'auto_delete.off': 'Turned auto-delete off', 'auto_delete.run': 'Auto-delete ran', 'auto_delete.run_now': 'Ran auto-delete', 'forge_cloud.clear_resting': 'Retried resting models',
   'data.backup': 'Downloaded a backup', 'data.delete': 'Deleted data', 'password_request.dismiss': 'Dismissed a password request',
   'metrics.token_create': 'Made a Grafana token', 'metrics.token_delete': 'Removed the Grafana token',

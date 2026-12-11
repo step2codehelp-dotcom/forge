@@ -15,6 +15,7 @@ from .db import SessionLocal
 from .models import AppSetting
 
 LIMIT_KEYS = ("limit_prompts_day", "limit_tokens_day", "limit_tokens_month", "limit_streams", "limit_cost_day")
+NULLABLE_KEYS = LIMIT_KEYS + ("budget_month", "alert_cost_day")   # null = no limit / no alert
 CACHE_SECONDS = 10.0
 
 _lock = threading.Lock()
@@ -36,6 +37,11 @@ def defaults() -> dict:
         "limit_tokens_month": None,
         "limit_streams": s.max_streams_per_user,
         "limit_cost_day": None,         # estimated US dollars a day; Forge Cloud stops for the person at it
+        # The budget for everyone together (app/budget.py): estimated US dollars a month. Alerts by email at 80%;
+        # Forge Cloud pauses for everyone at 97% until the 1st (UTC). None = no budget.
+        "budget_month": None,
+        "alert_cost_day": None,         # email when one day's Forge Cloud cost (everyone) passes this many dollars
+        "alert_state": None,            # which alerts were sent: {"day", "warn", "paused"}; set by app/budget.py
         # The estimated price of Forge Cloud models without their own price, in US dollars per million tokens.
         "price_in": 0.5,
         "price_out": 1.5,

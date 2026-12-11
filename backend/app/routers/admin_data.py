@@ -15,7 +15,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Table, delete, exists, func, select, text, update
 from sqlalchemy.orm import Session
 
-from .. import __version__, dbusage, metrics
+from .. import __version__, appsettings, dbusage, metrics
+from ..ai import limits
 from ..db import engine, get_db
 from ..deps import client_ip, require_admin
 from ..models import (
@@ -109,7 +110,9 @@ def alerts(db: Session = Depends(get_db)):
     day_ago = _now() - timedelta(days=1)
     errors_day = db.scalar(select(func.count()).select_from(ErrorReport).where(ErrorReport.last_seen >= day_ago)) or 0
     metrics.note_database_size(size)
-    return {"database": dbusage.summary(size), "password_requests_open": requests_open, "errors_24h": errors_day}
+    budget = limits.budget_status() if appsettings.get("budget_month") is not None else None
+    return {"database": dbusage.summary(size), "password_requests_open": requests_open, "errors_24h": errors_day,
+            "budget": budget}
 
 
 # ---------------------------------------------------------------- database page

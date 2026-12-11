@@ -15,7 +15,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import access, appsettings, metrics
+from .. import access, appsettings, budget, metrics
 from ..ai import gateway, guardrails, limits, registry
 from ..ai.errors import FALLBACK_CODES, GatewayError
 from ..ai.secrets import KeyStoreUnavailable, UnsafeUrl, check_base_url, decrypt
@@ -168,6 +168,8 @@ def _record(row_id, user_id, mode, target, usage, team_id=None) -> None:
             limits.finish_usage(row_id, user_id=user_id, mode=mode, provider=target.provider if target else "?",
                                 model=target.model if target else "?", tokens_in=usage["in"], tokens_out=usage["out"],
                                 team_id=team_id)
+            if mode == "platform":
+                budget.check_alerts()
     except Exception:  # noqa: BLE001
         log.exception("couldn't record AI usage")
 
