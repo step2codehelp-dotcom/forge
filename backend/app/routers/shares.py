@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import appsettings
+from ..bell import notify
 from ..db import get_db
 from ..deps import get_current_user
 from ..models import Chat, Message, Project, Share, User
@@ -58,6 +59,7 @@ def give_access(chat_id: uuid.UUID, body: ShareIn, user: User = Depends(get_curr
         if (db.scalar(select(func.count()).select_from(Share).where(Share.chat_id == chat.id)) or 0) >= MAX_PEOPLE:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"You can share one chat with up to {MAX_PEOPLE} people.")
         db.add(Share(chat_id=chat.id, owner_id=user.id, email=email))
+        notify(db, [db.scalar(select(User.id).where(User.email == email))], "shared", actor=user.email, chat=chat)
         try:
             db.commit()
         except IntegrityError:   # the same email added twice at once

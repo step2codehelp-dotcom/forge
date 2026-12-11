@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from ..access import chat_for
 from ..ai import limits
+from ..bell import notify
 from ..db import get_db
 from ..deps import get_current_user
 from ..models import Chat, ChatLock, Project, Team, TeamChat, TeamMember, User, utcnow
@@ -187,6 +188,8 @@ def new_code(team_id: uuid.UUID, user: User = Depends(get_current_user), db: Ses
 def delete_team(team_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The team, its members and what was shared with it go. Everyone's chats and projects stay with their owners."""
     team, _ = _team_for(db, user, team_id, admin=True)
+    notify(db, db.scalars(select(TeamMember.user_id).where(TeamMember.team_id == team.id, TeamMember.user_id != user.id)),
+           "team_deleted", actor=user.email, team=team, keep_team=False)
     db.delete(team)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -215,6 +218,9 @@ def join(body: JoinIn, user: User = Depends(get_current_user), db: Session = Dep
     if (db.scalar(select(func.count()).select_from(TeamMember).where(TeamMember.user_id == user.id)) or 0) >= MAX_TEAMS:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"You can be in at most {MAX_TEAMS} teams. Leave one first.")
     db.add(TeamMember(team_id=team.id, user_id=user.id, role=team.join_role))
+    notify(db, db.scalars(select(TeamMember.user_id).where(TeamMember.team_id == team.id, TeamMember.role == "admin",
+                                                           TeamMember.user_id != user.id)),
+           "joined", actor=user.email, team=team, role=team.join_role)
     try:
         db.commit()
     except IntegrityError:   # the same click twice
@@ -233,6 +239,8 @@ def set_role(team_id: uuid.UUID, user_id: uuid.UUID, body: RoleIn, user: User = 
         raise HTTPException(status.HTTP_404_NOT_FOUND, "They aren't in this team.")
     if m.role == "admin" and body.role != "admin" and _admins(db, team.id) <= 1:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "A team needs an admin. Make someone else admin first.")
+    if m.role != body.role and user_id != user.id:
+        notify(db, [user_id], "role", actor=user.email, team=team, role=body.role)
     m.role = body.role
     db.commit()
     return {"user_id": str(user_id), "role": m.role}
@@ -254,6 +262,8 @@ def remove_member(team_id: uuid.UUID, user_id: uuid.UUID, user: User = Depends(g
         db.commit()
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     _unshare_owner(db, team.id, user_id)
+    if user_id != user.id:
+        notify(db, [user_id], "removed", actor=user.email, team=team, keep_team=False)
     db.delete(m)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -277,6 +287,8 @@ def share_with_team(chat_id: uuid.UUID, team_id: uuid.UUID, user: User = Depends
     team, _ = _team_for(db, user, team_id)
     if db.get(TeamChat, (team.id, chat.id)) is None:
         db.add(TeamChat(team_id=team.id, chat_id=chat.id, shared_by=user.id))
+        notify(db, db.scalars(select(TeamMember.user_id).where(TeamMember.team_id == team.id, TeamMember.user_id != user.id)),
+               "team_shared", actor=user.email, chat=chat, team=team)
         try:
             db.commit()
         except IntegrityError:

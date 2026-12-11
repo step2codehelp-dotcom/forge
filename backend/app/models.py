@@ -358,3 +358,22 @@ class ErrorReport(Base):
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     __table_args__ = (Index("ix_error_reports_last_seen", "last_seen"),)
+
+
+class Notification(Base):
+    """One line in someone's bell: shared with you or your team, someone joined your team, your role changed, you were
+    removed, a team was deleted. Names and titles are copied in, so the line still reads after a rename."""
+    __tablename__ = "notifications"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))   # shared | team_shared | joined | role | removed | team_deleted
+    actor: Mapped[str] = mapped_column(String(320), default="", server_default="")   # who did it (their email)
+    chat_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), nullable=True)
+    team_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), nullable=True)
+    title: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    mode: Mapped[str] = mapped_column(String(8), default="", server_default="")
+    team_name: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    role: Mapped[str] = mapped_column(String(8), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (Index("ix_notifications_user_created", "user_id", "created_at"),)
