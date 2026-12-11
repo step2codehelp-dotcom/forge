@@ -513,13 +513,19 @@ function renderOverview() {
     '<dt>Memory</dt><dd>' + (h.server.memory_mb != null ? h.server.memory_mb + ' MB' : '—') + ' · up ' + uptime(h.server.uptime_s) + '</dd>' +
     '</dl></div></div>';
   view(head('Overview', 'How Forge is doing right now, and over the last ' + days + ' days. Days and times are UTC.',
-    '<div class="seg" role="group" aria-label="Period">' + seg + '</div><button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
+    '<div class="seg" role="group" aria-label="Period">' + seg + '</div><button class="btn" id="ovCsv" data-menu aria-haspopup="menu">' + ic('download') + 'Download CSV</button><button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
     nowHTML + hero + charts.html +
     '<div class="grid three ov-insights">' + people + models + sources + '</div>' + setup +
     numbersCard(b, false));
   drawChart($('[data-chart="ov-cost"]'), { kind: 'line', color: VIZ.cost, label: 'Estimated Forge Cloud cost per day', unit: '', points: b.map(x => ({ t: x.t, v: x.cost })), fmt: fmtUsd, xLabel: dayLabel, h: 230 });
   charts.draw();
   $('#refresh').addEventListener('click', e => busy(e.currentTarget, loadOverview));
+  const csvBtn = $('#ovCsv'), ovPer = { kind: 'days', days: days };
+  csvBtn.addEventListener('click', () => openMenu(csvBtn, [
+    { icon: 'cal', label: 'Every day', run: () => downloadCSV(csvBtn, 'day', ovPer) },
+    { icon: 'users', label: 'Every person', run: () => downloadCSV(csvBtn, 'person', ovPer) },
+    { icon: 'team', label: 'Every team', run: () => downloadCSV(csvBtn, 'team', ovPer) }
+  ]));
   $$('[data-days]').forEach(x => x.addEventListener('click', e => { S.ovDays = +x.dataset.days; busy(e.currentTarget, loadOverview); }));
 }
 
@@ -924,7 +930,7 @@ function renderTeam() {
     '<div class="page-head ud-head"><div class="ud-ava team" aria-hidden="true">' + esc((x.name.trim()[0] || '?').toUpperCase()) + '</div><div class="grow"><h1>' + esc(x.name) + '</h1>' +
       '<div class="ud-meta"><span class="chip accent">' + (x.people === 1 ? '1 person' : fmtNum(x.people) + ' people') + '</span><span class="chip">' + plural(shared, 'shared item') + '</span>' +
       '<span>Made by ' + (x.creator ? esc(x.creator) : 'an account that was deleted') + '</span><span>Created ' + esc(agoText(x.created_at)) + '</span></div></div>' +
-      '<div class="actions"><button class="btn danger" id="delTeam">' + ic('trash') + 'Delete team</button></div></div>' +
+      '<div class="actions"><button class="btn" id="tdCsv" data-menu aria-haspopup="menu">' + ic('download') + 'Download CSV</button><button class="btn danger" id="delTeam">' + ic('trash') + 'Delete team</button></div></div>' +
     periodBar(per) +
     '<div class="stats">' +
     vzStat('Estimated cost', fmtUsd(tot.cost), perDay(tot.cost, fmtUsd, 'Forge Cloud, on team work'), VIZ.cost) +
@@ -944,6 +950,11 @@ function renderTeam() {
     numbersCard(b, hourly));
   charts.draw();
   wirePeriod(per, new Date(x.created_at || per.start).toISOString().slice(0, 10), p => { S.tdPer = p; }, () => loadTeam(x.id));
+  const tdCsv = $('#tdCsv'), tq = '&team_id=' + encodeURIComponent(x.id);
+  tdCsv.addEventListener('click', () => openMenu(tdCsv, [
+    { icon: 'cal', label: 'Every ' + (hourly ? 'hour' : 'day'), run: () => downloadCSV(tdCsv, 'day', tdPer(), tq, slug(x.name)) },
+    { icon: 'users', label: 'Each person', run: () => downloadCSV(tdCsv, 'person', tdPer(), tq, slug(x.name)) }
+  ]));
   $('#delTeam').addEventListener('click', () => confirmBox('Delete ' + x.name + '?',
     'Its ' + x.people + (x.people === 1 ? ' person loses' : ' people lose') + ' access to what was shared with it. Everyone\'s chats and projects stay with their owners. This can\'t be undone.',
     async () => { await api.admin('DELETE', '/teams/' + encodeURIComponent(x.id)); toast('Team deleted'); location.hash = '#teams'; }, true));
@@ -1154,7 +1165,7 @@ function renderUserDetail() {
     '<div class="page-head ud-head"><div class="ud-ava" aria-hidden="true">' + esc((x.email[0] || '?').toUpperCase()) + '</div><div class="grow"><h1>' + esc(x.email) + '</h1>' +
       '<div class="ud-meta"><span class="chip' + (x.role === 'admin' ? ' accent' : '') + '">' + roleText + '</span><span class="chip ' + (x.disabled ? 'err' : 'ok') + '">' + (x.disabled ? 'Turned off' : 'Active') + '</span>' +
       '<span>Joined ' + esc(agoText(x.created_at)) + '</span><span>Last active ' + esc(agoText(x.last_seen_at)) + '</span></div></div>' +
-      '<div class="actions"><button class="btn" id="udLimits">' + ic('sliders') + 'Set limits</button></div></div>' +
+      '<div class="actions"><button class="btn" id="udCsv" title="Their use for the period below, a row per ' + (hourly ? 'hour' : 'day') + '">' + ic('download') + 'Download CSV</button><button class="btn" id="udLimits">' + ic('sliders') + 'Set limits</button></div></div>' +
     (level === 'err' ? '<div class="banner err">' + ic('alert') + '<span class="grow">Today (' + esc(longDay(per.today)) + ') they have used ' + Math.round(todayPct * 100) + '% of the daily cost limit, so Forge Cloud is stopped for them until tomorrow (UTC). Raise their limit with Set limits to let them go on.</span></div>'
       : level === 'warn' ? '<div class="banner warn">' + ic('alert') + '<span class="grow">Today (' + esc(longDay(per.today)) + ') they have used ' + Math.round(todayPct * 100) + '% of the daily cost limit and have been warned. Forge Cloud stops for them at 97%.</span></div>' : '') +
     periodBar(per) +
@@ -1169,6 +1180,7 @@ function renderUserDetail() {
     numbersCard(b, hourly));
   charts.draw();
   $('#udLimits').addEventListener('click', () => editLimits(x, d.defaults, () => loadUserDetail(x.id)));
+  $('#udCsv').addEventListener('click', e => downloadCSV(e.currentTarget, 'day', udPer(), '&user_id=' + encodeURIComponent(x.id), slug(x.email.split('@')[0])));
   wirePeriod(per, new Date(x.created_at || per.start).toISOString().slice(0, 10), p => { S.udPer = p; }, () => loadUserDetail(x.id));
 }
 function editLimits(x, defaults, after) {
@@ -1315,6 +1327,23 @@ function renderDatabase() {
   $('#clearAll').addEventListener('click', () => clearDialog(null));
   $$('[data-clear]').forEach(b => b.addEventListener('click', () => clearDialog(d.tables.find(t => t.name === b.dataset.clear))));
 }
+// A CSV of use for the period on show: by day (or hour), by person or by team. Opens in Excel or Google Sheets.
+async function downloadCSV(btn, by, per, extra, label) {
+  return busy(btn, async () => {
+    try {
+      const r = await api.adminDownload('/export/usage.csv?by=' + by + '&' + periodQuery(per) + (extra || ''));
+      const blob = await r.blob();
+      const span = per.kind === 'day' ? (per.date || todayUTC()) : per.kind === 'month' ? (per.month || todayUTC().slice(0, 7)) : 'last-' + per.days + '-days';
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'forge-' + (label ? label + '-' : '') + 'by-' + by + '-' + span + '.csv';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      toast('Downloaded ' + a.download);
+    } catch (e) { fail(e); }
+  });
+}
+const slug = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 async function downloadBackup() {
   try {
     const r = await api.adminDownload('/database/backup');
@@ -1981,7 +2010,7 @@ const ACTIONS = {
   'model.remove': 'Removed a model', 'model.reorder': 'Reordered models', 'settings.update': 'Changed settings',
   'guardrails.on': 'Turned on guardrails', 'guardrails.off': 'Turned off guardrails', 'guardrails.update': 'Changed guardrails',
   'maintenance.on': 'Turned maintenance on', 'maintenance.off': 'Turned maintenance off',
-  'team.delete': 'Deleted a team', 'auto_delete.on': 'Turned auto-delete on', 'auto_delete.off': 'Turned auto-delete off', 'auto_delete.run': 'Auto-delete ran', 'auto_delete.run_now': 'Ran auto-delete', 'forge_cloud.clear_resting': 'Retried resting models',
+  'team.delete': 'Deleted a team', 'export.usage': 'Downloaded a CSV', 'auto_delete.on': 'Turned auto-delete on', 'auto_delete.off': 'Turned auto-delete off', 'auto_delete.run': 'Auto-delete ran', 'auto_delete.run_now': 'Ran auto-delete', 'forge_cloud.clear_resting': 'Retried resting models',
   'data.backup': 'Downloaded a backup', 'data.delete': 'Deleted data', 'password_request.dismiss': 'Dismissed a password request',
   'metrics.token_create': 'Made a Grafana token', 'metrics.token_delete': 'Removed the Grafana token',
   'monitoring.dashboard': 'Changed the Grafana link', 'errors.fixed': 'Marked an error fixed', 'errors.clear': 'Cleared the error log'
