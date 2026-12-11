@@ -2,8 +2,9 @@
 chats and projects are shared with it, and the Forge Cloud prompts and cost of work on the team's things. Never
 titles, messages or files. The admin can delete a team; everyone's chats and projects stay with their owners."""
 import uuid
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -11,7 +12,7 @@ from ..ai import limits
 from ..db import get_db
 from ..deps import require_admin
 from ..models import Chat, Team, TeamChat, TeamMember, Usage, User
-from .admin import _iso, audit
+from .admin import _iso, _now, _usage_period, audit, period_json, usage_report
 
 router = APIRouter(prefix="/api/admin/teams", tags=["admin"], dependencies=[Depends(require_admin)])
 
@@ -37,22 +38,43 @@ def teams(db: Session = Depends(get_db)):
     return {"teams": out, "total": total}
 
 
-@router.get("/{team_id}")
-def team(team_id: uuid.UUID, db: Session = Depends(get_db)):
+@router.get("/{team_id}/usage")
+def team_usage(team_id: uuid.UUID, days: int = Query(default=30, ge=7, le=90),
+               period: Literal["days", "day", "month"] = "days", date: str | None = Query(default=None, max_length=10),
+               month: str | None = Query(default=None, max_length=7), db: Session = Depends(get_db)):
+    """The team page, laid out like a person's: work on the team's chats and projects for a day (by hour, UTC), a
+    month or the last N days (by day). Forge Cloud prompts, tokens and estimated cost, the models used, answers
+    from people's own keys, and the same numbers for each person in the team. Numbers only."""
     t = db.get(Team, team_id)
     if t is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Team not found.")
+    now = _now()
+    per = _usage_period(period, days, date, month, now)
+    rep = usage_report(db, Usage.team_id == t.id, per)
     creator = db.scalar(select(User.email).where(User.id == t.created_by)) if t.created_by else None
     rows = db.execute(select(TeamMember, User.email).join(User, User.id == TeamMember.user_id)
                       .where(TeamMember.team_id == t.id).order_by((TeamMember.role != "admin"), TeamMember.joined_at)).all()
-    ids = [m.user_id for m, _ in rows]
-    use = limits.usage_by(db, Usage.user_id, ids, where=(Usage.team_id == t.id,))
     shared = dict(db.execute(select(Chat.mode, func.count()).join(TeamChat, TeamChat.chat_id == Chat.id)
                              .where(TeamChat.team_id == t.id).group_by(Chat.mode)).all())
-    return {"id": str(t.id), "name": t.name, "creator": creator, "created_at": _iso(t.created_at),
-            "shared": {"chats": shared.get("agent", 0), "projects": shared.get("code", 0)},
-            "usage": limits.usage_by(db, Usage.team_id, [t.id])[t.id],
-            "members": [{"email": email, "role": m.role, "joined_at": _iso(m.joined_at), **use[m.user_id]} for m, email in rows]}
+    zero = {"prompts": 0, "tokens_in": 0, "tokens_out": 0, "cost": 0.0, "own_answers": 0, "own_tokens": 0}
+    people = rep["people"]
+    members = [{"id": str(m.user_id), "email": email, "role": m.role, "joined_at": _iso(m.joined_at), **people.pop(m.user_id, zero)}
+               for m, email in rows]
+    gone = dict(zero)   # use by people who have since left the team
+    for x in people.values():
+        for k in gone:
+            gone[k] += x[k]
+    gone["cost"] = round(gone["cost"], 6)
+    return {"team": {"id": str(t.id), "name": t.name, "creator": creator, "created_at": _iso(t.created_at),
+                     "people": len(rows), "admins": sum(1 for m, _ in rows if m.role == "admin"),
+                     "shared": {"chats": shared.get("agent", 0), "projects": shared.get("code", 0)}},
+            "period": period_json(per, now),
+            "buckets": rep["buckets"],
+            "totals": rep["totals"],
+            "models": rep["models"],
+            "own_keys": rep["own_keys"],
+            "members": members,
+            "former": gone if any(gone[k] for k in ("prompts", "own_answers", "tokens_in")) else None}
 
 
 @router.delete("/{team_id}", status_code=status.HTTP_204_NO_CONTENT)

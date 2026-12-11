@@ -205,10 +205,22 @@ def test_admin_teams_page_shows_numbers_only(client, admin):
     row = next(t for t in page["teams"] if t["id"] == team["id"])
     assert row["name"] == "Robotics club" and row["members"] == 2 and row["items"] == 1
     assert row["prompts_day"] == 1 and row["prompts_month"] == 1 and row["creator"].endswith("@example.com")
-    detail = client.get(f"/api/admin/teams/{team['id']}", headers=admin).json()
-    assert detail["shared"] == {"chats": 0, "projects": 1} and detail["usage"]["prompts_day"] == 1
-    assert sorted(m["prompts_day"] for m in detail["members"]) == [0, 1]
-    assert "Secret robot plans" not in json.dumps(page) + json.dumps(detail)   # numbers, never titles or content
+    # The team page, laid out like a person's: by day or hour, with each person's share.
+    use = client.get(f"/api/admin/teams/{team['id']}/usage?period=days&days=7", headers=admin).json()
+    assert use["team"]["people"] == 2 and use["team"]["shared"] == {"chats": 0, "projects": 1} and len(use["buckets"]) == 7
+    assert use["totals"]["prompts"] == 1 and use["totals"]["tokens_in"] == 100 and use["former"] is None
+    assert {m["id"]: m["prompts"] for m in use["members"]} == {b_data["user"]["id"]: 1, use["members"][0]["id"]: 0}
+    assert use["members"][0]["role"] == "admin" and use["models"][0]["prompts"] == 1
+    day = client.get(f"/api/admin/teams/{team['id']}/usage?period=day", headers=admin).json()
+    assert len(day["buckets"]) == 24 and day["totals"]["prompts"] == 1
+    assert client.get(f"/api/admin/teams/{team['id']}/usage", headers=a).status_code == 403
+    assert client.get(f"/api/admin/teams/{uuid.uuid4()}/usage", headers=admin).status_code == 404
+    assert "Secret robot plans" not in json.dumps(page) + json.dumps(use)   # numbers only
+
+    # b leaves: their use stays with the team, shown apart from the people still in it.
+    client.delete(f"/api/teams/{team['id']}/members/{b_data['user']['id']}", headers=b)
+    use = client.get(f"/api/admin/teams/{team['id']}/usage", headers=admin).json()
+    assert use["totals"]["prompts"] == 1 and use["former"]["prompts"] == 1 and len(use["members"]) == 1
 
     assert client.delete(f"/api/admin/teams/{team['id']}", headers=admin).status_code == 204
     assert client.get("/api/teams", headers=b).json()["teams"] == []

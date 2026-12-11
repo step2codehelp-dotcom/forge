@@ -185,6 +185,12 @@ const VIEWS = [
   ['account', 'user', 'Account']
 ];
 let refreshTimer = null;
+// System, Monitoring and the Audit log are one menu entry with three tabs. Each tab keeps its own address
+// (#system, #monitoring, #audit), so old links still work.
+const SYS_TABS = [['system', 'Server'], ['monitoring', 'Monitoring'], ['audit', 'Audit log']];
+const inSystem = v => SYS_TABS.some(t => t[0] === v);
+const sysTabs = () => '<nav class="subtabs" aria-label="System">' + SYS_TABS.map(([id, label]) =>
+  '<a href="#' + id + '" class="' + (S.view === id ? 'on' : '') + '"' + (S.view === id ? ' aria-current="page"' : '') + '>' + label + '</a>').join('') + '</nav>';
 
 function route() {
   const v = (location.hash || '#overview').slice(1), [base, sub] = v.split('/');
@@ -260,7 +266,10 @@ function renderShell() {
   const m = S.settings && S.settings.maintenance;
   setRoot('<div class="shell"><aside class="side">' +
     '<a class="brand" href="#overview"><span class="mark">' + markSVG() + '</span>Forge <span class="chip accent">Admin</span></a>' +
-    VIEWS.filter(v => v[0] !== 'account').map(v => '<a class="nav ' + (S.view === v[0] ? 'on' : '') + '" href="#' + v[0] + '" data-nav="' + v[0] + '">' + ic(v[1]) + '<span class="label">' + v[2] + '</span></a>').join('') +
+    VIEWS.filter(v => v[0] !== 'account' && (v[0] === 'system' || !inSystem(v[0]))).map(v => {
+      const on = S.view === v[0] || (v[0] === 'system' && inSystem(S.view));
+      return '<a class="nav ' + (on ? 'on' : '') + '" href="#' + v[0] + '" data-nav="' + v[0] + '">' + ic(v[1]) + '<span class="label">' + v[2] + '</span></a>';
+    }).join('') +
     '<div class="side-sep"></div>' +
     '<div class="side-foot">' +
     '<a class="nav ' + (S.view === 'account' ? 'on' : '') + '" href="#account">' + ic('user') + '<span class="label">Account</span></a>' +
@@ -752,43 +761,68 @@ function renderTeams() {
       '</tbody></table></div>' : '<div class="empty"><b>No teams yet</b>People create a team in the app (Teams, in the sidebar) and invite others with a link.</div>') + '</div>');
   $('#refresh').addEventListener('click', e => busy(e.currentTarget, loadTeams));
 }
+// One team, laid out like a person's page: the period, four numbers and charts, who did what, the models and keys.
+const tdPer = () => S.tdPer || (S.tdPer = { kind: 'days', days: 30 });
 async function loadTeam(id) {
   let d;
-  try { d = await api.admin('GET', '/teams/' + encodeURIComponent(id)); }
+  try { d = await api.admin('GET', '/teams/' + encodeURIComponent(id) + '/usage?' + periodQuery(tdPer())); }
   catch (e) { if (e.status === 404) { location.hash = '#teams'; return; } throw e; }
   if (S.view !== 'teams' || S.teamId !== id) return;
   teamData = d; renderTeam();
 }
 function renderTeam() {
-  const d = teamData, u = d.usage;
-  const stat = (k, v, s2) => '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="s">' + s2 + '</div></div>';
+  closePicker();
+  const d = teamData, x = d.team, per = d.period, b = d.buckets, tot = d.totals;
+  const hourly = per.unit === 'hour', nDays = hourly ? 1 : b.length, when = periodPhrase(per);
+  const tokens = tot.tokens_in + tot.tokens_out, inOut = 'in ' + fmtTokens(tot.tokens_in) + ' · out ' + fmtTokens(tot.tokens_out);
+  const perDay = (v, f, alt) => nDays > 1 ? 'about ' + f(v / nDays) + ' a day' : alt;
+  const shared = x.shared.projects + x.shared.chats;
+  const charts = usageCharts(b, hourly, when, [
+    ['cost', 'Estimated cost', 'Forge Cloud on the team\'s shared work, at your estimated prices.', 'cost', fmtUsd, null, VIZ.cost, fmtUsd(tot.cost)],
+    ['tokens', 'Tokens', 'Forge Cloud input and output tokens' + (hourly ? ', by hour (UTC).' : '.'), p => p.tokens_in + p.tokens_out, null, null, VIZ.tokens, fmtTokens(tokens)],
+    ['prompts', 'Prompts', 'Forge Cloud answers, whoever in the team sent them.', 'prompts', null, null, VIZ.prompts, fmtNum(tot.prompts)],
+    ['own', 'Answers with their own keys', 'They pay their provider, so these cost you nothing.', 'own_answers', null, null, VIZ.own, fmtNum(tot.own_answers)]
+  ]);
+  // Each person's share of the period, and anyone who has since left as one row.
+  const people = d.members.slice(), maxCost = Math.max(0, ...people.map(m => m.cost), d.former ? d.former.cost : 0);
+  const costCell = v => '<td><div class="share"><span><i style="width:' + (maxCost ? Math.max(v ? 2 : 0, Math.round(v / maxCost * 100)) : 0) + '%"></i></span><b>' + fmtUsd(v) + '</b><em>' + (tot.cost ? Math.round(v / tot.cost * 100) : 0) + '%</em></div></td>';
+  const nums = m => '<td class="r">' + fmtNum(m.prompts) + '</td><td class="r">' + fmtTokens(m.tokens_in + m.tokens_out) + '</td>' + costCell(m.cost) + '<td class="r">' + fmtNum(m.own_answers) + '</td>';
   view('<a class="back-link" href="#teams">' + ic('back') + 'All teams</a>' +
-    head(esc(d.name), 'Made by ' + (d.creator ? esc(d.creator) : 'an account that was deleted') + ', ' + esc(agoText(d.created_at)) + '. Numbers only: you never see titles, messages or files.',
-      '<button class="btn danger" id="delTeam">' + ic('trash') + 'Delete team</button>') +
+    '<div class="page-head ud-head"><div class="ud-ava team" aria-hidden="true">' + esc((x.name.trim()[0] || '?').toUpperCase()) + '</div><div class="grow"><h1>' + esc(x.name) + '</h1>' +
+      '<div class="ud-meta"><span class="chip accent">' + (x.people === 1 ? '1 person' : fmtNum(x.people) + ' people') + '</span><span class="chip">' + plural(shared, 'shared item') + '</span>' +
+      '<span>Made by ' + (x.creator ? esc(x.creator) : 'an account that was deleted') + '</span><span>Created ' + esc(agoText(x.created_at)) + '</span></div></div>' +
+      '<div class="actions"><button class="btn danger" id="delTeam">' + ic('trash') + 'Delete team</button></div></div>' +
+    periodBar(per) +
     '<div class="stats">' +
-    stat('People', fmtNum(d.members.length), plural(d.members.filter(m => m.role === 'admin').length, 'admin')) +
-    stat('Shared', fmtNum(d.shared.projects + d.shared.chats), plural(d.shared.projects, 'project') + ' · ' + plural(d.shared.chats, 'chat')) +
-    stat('Prompts today', fmtNum(u.prompts_day), 'Forge Cloud') +
-    stat('Cost today', fmtUsd(u.cost_day), 'estimated') +
-    stat('This month', fmtUsd(u.cost_month), fmtNum(u.prompts_month) + ' prompts') + '</div>' +
-    '<div class="card"><div class="card-head"><div><h2>People</h2><p>Each person\'s Forge Cloud use on this team\'s shared work. Their own private work isn\'t counted here.</p></div></div>' +
-    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Role</th><th>Joined</th><th class="r">Prompts today</th><th class="r">Cost today</th><th class="r">Prompts this month</th><th class="r">Cost this month</th></tr></thead><tbody>' +
-    d.members.map(m => '<tr><td>' + esc(m.email) + '</td><td>' + (m.role === 'admin' ? '<span class="chip accent">Admin</span>' : esc(TEAM_ROLE[m.role] || m.role)) + '</td><td>' + esc(agoText(m.joined_at)) + '</td>' +
-      '<td class="r">' + fmtNum(m.prompts_day) + '</td><td class="r">' + fmtUsd(m.cost_day) + '</td><td class="r">' + fmtNum(m.prompts_month) + '</td><td class="r">' + fmtUsd(m.cost_month) + '</td></tr>').join('') +
-    '</tbody></table></div></div>');
-  $('#delTeam').addEventListener('click', () => confirmBox('Delete ' + d.name + '?',
-    'Its ' + d.members.length + (d.members.length === 1 ? ' person loses' : ' people lose') + ' access to what was shared with it. Everyone\'s chats and projects stay with their owners. This can\'t be undone.',
-    async () => { await api.admin('DELETE', '/teams/' + encodeURIComponent(d.id)); toast('Team deleted'); location.hash = '#teams'; }, true));
+    vzStat('Estimated cost', fmtUsd(tot.cost), perDay(tot.cost, fmtUsd, 'Forge Cloud, on team work'), VIZ.cost) +
+    vzStat('Prompts', fmtNum(tot.prompts), perDay(tot.prompts, v => fmtNum(Math.round(v)), 'Forge Cloud answers'), VIZ.prompts) +
+    vzStat('Tokens', fmtTokens(tokens), inOut, VIZ.tokens) +
+    vzStat('Own-key answers', fmtNum(tot.own_answers), fmtTokens(tot.own_tokens) + ' tokens · no cost to you', VIZ.own) + '</div>' +
+    charts.html +
+    '<div class="card"><div class="card-head"><div><h2>People</h2><p>What each person did on the team\'s shared work ' + esc(when) + '. Their own private work isn\'t counted here. ' +
+      'Shared with the team: ' + plural(x.shared.projects, 'project') + ' and ' + plural(x.shared.chats, 'chat') + '.</p></div></div>' +
+    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Role</th><th>Joined</th><th class="r">Prompts</th><th class="r">Tokens</th><th>Estimated cost</th><th class="r">Own-key answers</th></tr></thead><tbody>' +
+    people.map(m => '<tr><td><a class="ulink" href="#users/' + encodeURIComponent(m.id) + '">' + esc(m.email) + '</a></td><td>' + (m.role === 'admin' ? '<span class="chip accent">Admin</span>' : esc(TEAM_ROLE[m.role] || m.role)) + '</td>' +
+      '<td>' + esc(agoText(m.joined_at)) + '</td>' + nums(m) + '</tr>').join('') +
+    (d.former ? '<tr class="muted-row"><td colspan="3"><span class="hint">People who have left the team</span></td>' + nums(d.former) + '</tr>' : '') +
+    '</tbody></table></div></div>' +
+    modelsCard(d.models, 'Forge Cloud models the team used', when) +
+    ownKeysCard(d.own_keys, 'Their own keys', 'Answers on the team\'s work with keys people added under My keys, ' + when + '. They pay their provider; it costs you nothing.', 'Nobody in the team used their own keys ' + when + '.') +
+    numbersCard(b, hourly));
+  charts.draw();
+  wirePeriod(per, new Date(x.created_at || per.start).toISOString().slice(0, 10), p => { S.tdPer = p; }, () => loadTeam(x.id));
+  $('#delTeam').addEventListener('click', () => confirmBox('Delete ' + x.name + '?',
+    'Its ' + x.people + (x.people === 1 ? ' person loses' : ' people lose') + ' access to what was shared with it. Everyone\'s chats and projects stay with their owners. This can\'t be undone.',
+    async () => { await api.admin('DELETE', '/teams/' + encodeURIComponent(x.id)); toast('Team deleted'); location.hash = '#teams'; }, true));
 }
 
 // ---------------------------------------------------------------- one person's usage and estimated cost (#users/<id>)
 let ud = null;
 // The time the page shows, kept while you move between people: a day (by hour), a month, or the last N days.
 const udPer = () => S.udPer || (S.udPer = { kind: 'days', days: 30 });
+const periodQuery = p => p.kind === 'day' ? 'period=day' + (p.date ? '&date=' + p.date : '') : p.kind === 'month' ? 'period=month' + (p.month ? '&month=' + p.month : '') : 'days=' + p.days;
 async function loadUserDetail(id) {
-  const p = udPer();
-  const q = p.kind === 'day' ? 'period=day' + (p.date ? '&date=' + p.date : '') : p.kind === 'month' ? 'period=month' + (p.month ? '&month=' + p.month : '') : 'days=' + p.days;
-  const d = await api.admin('GET', '/users/' + encodeURIComponent(id) + '/usage?' + q);
+  const d = await api.admin('GET', '/users/' + encodeURIComponent(id) + '/usage?' + periodQuery(udPer()));
   if (S.view !== 'users' || S.userId !== id) return;
   ud = d;
   renderUserDetail();
@@ -888,6 +922,74 @@ function openPicker(anchor, per, joined, pick) {
 // "15 h ago", "just now", or "on Jun 1, 2025" for older dates.
 const agoText = t => { const v = ago(t); return /ago$|^just now$|^never$/i.test(v) ? v.toLowerCase() : 'on ' + v; };
 const todayTag = () => '<span class="th-date">' + esc(dayLabel(todayUTC())) + '</span>';
+// Pieces shared by a person's page and a team's page.
+const vzStat = (k, v, sub, c) => '<div class="stat vz" style="--c:' + c + '"><div class="k"><i class="dot"></i>' + k + '</div><div class="v">' + v + '</div><div class="s">' + sub + '</div></div>';
+// Day / Month / 7 / 30 / 90 days; for a day or a month, arrows and a calendar to move through time.
+function periodBar(per) {
+  const isDay = per.kind === 'day', atLatest = per.current;
+  const range = per.kind === 'days' ? dayLabel(per.start) + ' – ' + dayLabel(per.end) : '';
+  const seg = [['day', 'Day'], ['month', 'Month'], ['d7', '7 days'], ['d30', '30 days'], ['d90', '90 days']].map(([k, label]) => {
+    const on = k === per.kind || (per.kind === 'days' && k === 'd' + per.days);
+    return '<button data-per="' + k + '" class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '">' + label + '</button>';
+  }).join('');
+  const nav = per.kind === 'days' ? '<span class="pname">' + esc(periodName(per)) + '</span><span class="hint">' + esc(range) + '</span>'
+    : '<div class="pnav"><button class="btn sm ghost icon-btn" data-step="-1" aria-label="' + (isDay ? 'Day before' : 'Month before') + '">' + ic('back') + '</button>' +
+      '<button class="pname-btn" id="perPick" aria-haspopup="dialog" title="' + (isDay ? 'Pick a day' : 'Pick a month') + '">' + ic('cal') + '<span>' + esc(periodName(per)) + '</span>' + ic('down') + '</button>' +
+      '<button class="btn sm ghost icon-btn" data-step="1" aria-label="' + (isDay ? 'Next day' : 'Next month') + '"' + (atLatest ? ' disabled' : '') + '>' + ic('fwd') + '</button>' +
+      (atLatest ? '' : '<button class="btn sm ghost" data-step="now">' + (isDay ? 'Today' : 'This month') + '</button>') + '</div>';
+  return '<div class="mon-filters ud-period"><div class="seg" role="group" aria-label="Period">' + seg + '</div>' + nav + '<span class="hint grow-r">Times are UTC.</span></div>';
+}
+// The period bar's buttons: set the new period, then load the page again. `joined` is the first day the calendar offers.
+function wirePeriod(per, joined, setPer, reload) {
+  const isDay = per.kind === 'day';
+  const go = (e, p) => { setPer(p); busy(e.currentTarget, reload); };
+  $$('[data-per]').forEach(btn => btn.addEventListener('click', e => {
+    const k = btn.dataset.per;
+    go(e, k === 'day' ? { kind: 'day', date: per.kind === 'day' ? per.date : per.today } : k === 'month' ? { kind: 'month', month: per.kind === 'month' ? per.month : per.this_month } : { kind: 'days', days: +k.slice(1) });
+  }));
+  const pickBtn = $('#perPick');
+  if (pickBtn) pickBtn.addEventListener('click', () => openPicker(pickBtn, per, joined, v => {
+    setPer(isDay ? { kind: 'day', date: v } : { kind: 'month', month: v });
+    busy(pickBtn, reload);
+  }));
+  $$('[data-step]').forEach(btn => btn.addEventListener('click', e => {
+    const st = btn.dataset.step;
+    if (isDay) go(e, { kind: 'day', date: st === 'now' ? per.today : addDays(per.date, +st) });
+    else go(e, { kind: 'month', month: st === 'now' ? per.this_month : addMonths(per.month, +st) });
+  }));
+}
+// Four column charts in a grid. Each is [key, title, about, field or function, money format or null, limit line, color, total].
+function usageCharts(b, hourly, when, list) {
+  const unit = hourly ? 'per hour' : 'per day';
+  const pts = k => b.map(p => ({ t: p.t, v: typeof k === 'function' ? k(p) : p[k] }));
+  return {
+    html: '<div class="mon-grid">' + list.map(c => '<div class="card chart-card vz" style="--c:' + c[6] + '"><div class="chart-head vz-head"><div><h2><i class="dot"></i>' + esc(c[1]) + ' <span class="unit">' + unit + '</span></h2><p>' + esc(c[2]) + '</p></div>' +
+      '<div class="vz-total"><b>' + esc(c[7]) + '</b><span>' + esc(when) + '</span></div></div><div class="chart-box" data-chart="' + c[0] + '"></div></div>').join('') + '</div>',
+    draw: () => list.forEach(c => drawChart($('[data-chart="' + c[0] + '"]'), { kind: 'column', color: c[6], label: c[1], unit: '', points: pts(c[3]), ref: c[5], fmt: c[4] || undefined, whole: !c[4], xLabel: hourly ? hourLabel : dayLabel }))
+  };
+}
+function modelsCard(models, title, when) {
+  const maxCost = Math.max(0, ...models.map(m => m.cost)), allCost = models.reduce((a, m) => a + m.cost, 0);
+  return '<div class="card"><div class="card-head"><div><h2>' + esc(title) + '</h2><p>' + esc(when.charAt(0).toUpperCase() + when.slice(1)) + ', at your estimated prices (US dollars per million tokens).</p></div></div>' +
+    (models.length && allCost > 0 ? '<div class="split" role="img" aria-label="Estimated cost split by model; every value is in the table below">' + models.map((m, i) => m.cost > 0 ? '<i style="flex:' + m.cost + ' 1 0;background:' + modelHue(i) + '" title="' + esc(m.name + ': ' + fmtUsd(m.cost) + ' (' + Math.round(m.cost / allCost * 100) + '%)') + '"></i>' : '').join('') + '</div>' : '') +
+    (models.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Model</th><th class="r">Prompts</th><th class="r">Tokens in</th><th class="r">Tokens out</th><th class="r">Price in · out</th><th>Estimated cost</th></tr></thead><tbody>' +
+      models.map((m, i) => '<tr style="--c:' + modelHue(i) + '"><td><div class="email"><i class="mdot"></i>' + esc(m.name) + '</div><div class="sub mono">' + esc(m.model) + '</div></td><td class="r">' + fmtNum(m.prompts) + '</td><td class="r">' + fmtTokens(m.tokens_in) + '</td><td class="r">' + fmtTokens(m.tokens_out) + '</td>' +
+        '<td class="r">' + fmtPrice(m.price_in) + ' · ' + fmtPrice(m.price_out) + '</td><td><div class="share"><span><i style="width:' + (maxCost ? Math.max(2, Math.round(m.cost / maxCost * 100)) : 0) + '%"></i></span><b>' + fmtUsd(m.cost) + '</b><em>' + (allCost ? Math.round(m.cost / allCost * 100) : 0) + '%</em></div></td></tr>').join('') +
+      '</tbody></table></div>' : '<div class="empty"><b>No Forge Cloud use</b>Nothing ' + esc(when) + '.</div>') + '</div>';
+}
+function ownKeysCard(own, title, about, none) {
+  return '<div class="card"><div class="card-head"><div><h2>' + esc(title) + '</h2><p>' + esc(about) + '</p></div></div>' +
+    (own.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Provider</th><th class="r">Answers</th><th class="r">Tokens</th></tr></thead><tbody>' +
+      own.map(o => '<tr><td>' + esc(o.name) + '</td><td class="r">' + fmtNum(o.answers) + '</td><td class="r">' + fmtTokens(o.tokens) + '</td></tr>').join('') + '</tbody></table></div>'
+      : '<div class="empty"><b>None</b>' + esc(none) + '</div>') + '</div>';
+}
+// Every hour or day of the charts, as a table.
+function numbersCard(b, hourly) {
+  const rowLabel = p => hourly ? hourLabel(p.t) + '–' + (hourLabel(p.t) === '23:00' ? '24:00' : String(+hourLabel(p.t).slice(0, 2) + 1).padStart(2, '0') + ':00') : dayLabel(p.t);
+  return '<details class="card mon-table"><summary>Numbers <span class="hint">every ' + (hourly ? 'hour' : 'day') + ' above, as a table</span></summary><div class="tbl-wrap"><table class="tbl"><thead><tr><th>' + (hourly ? 'Hour' : 'Day') + ' (UTC)</th><th class="r">Prompts</th><th class="r">Tokens in</th><th class="r">Tokens out</th><th class="r">Estimated cost</th><th class="r">Own-key answers</th></tr></thead><tbody>' +
+    b.slice().reverse().map(p => '<tr><td>' + esc(rowLabel(p)) + '</td><td class="r">' + fmtNum(p.prompts) + '</td><td class="r">' + fmtNum(p.tokens_in) + '</td><td class="r">' + fmtNum(p.tokens_out) + '</td><td class="r">' + fmtUsd(p.cost) + '</td><td class="r">' + fmtNum(p.own_answers) + '</td></tr>').join('') +
+    '</tbody></table></div></details>';
+}
 function renderUserDetail() {
   closePicker();
   const d = ud, x = d.user, u = x.usage, lim = d.limits, per = d.period, b = d.buckets, tot = d.totals;
@@ -898,7 +1000,6 @@ function renderUserDetail() {
   const level = todayPct == null ? '' : todayPct >= 0.97 ? 'err' : todayPct >= 0.8 ? 'warn' : '';
   const lv = (v, l) => !l ? '' : v / l >= 0.97 ? 'err' : v / l >= 0.8 ? 'warn' : '';
   const tokens = tot.tokens_in + tot.tokens_out;
-  const stat = (k, v, sub, c) => '<div class="stat vz" style="--c:' + c + '"><div class="k"><i class="dot"></i>' + k + '</div><div class="v">' + v + '</div><div class="s">' + sub + '</div></div>';
   const meter = (used, limit, l) => '<div class="meter ' + (l || '') + '"><i style="width:' + Math.min(100, Math.round(used / limit * 100)) + '%"></i></div>';
   const perDay = (v, f) => nDays > 1 ? 'about ' + f(v / nDays) + ' a day' : '';
   const inOut = 'in ' + fmtTokens(tot.tokens_in) + ' · out ' + fmtTokens(tot.tokens_out);
@@ -907,29 +1008,15 @@ function renderUserDetail() {
   const promptSub = isDay ? (pl != null ? 'of ' + fmtNum(pl) + ' a day' + meter(tot.prompts, pl, tot.prompts >= pl ? 'err' : '') : 'No daily limit') : perDay(tot.prompts, v => fmtNum(Math.round(v)));
   const tokenSub = isDay && tdl != null ? 'of ' + fmtTokens(tdl) + ' a day' + meter(tokens, tdl, lv(tokens, tdl))
     : per.kind === 'month' && tml != null ? 'of ' + fmtTokens(tml) + ' a month' + meter(tokens, tml, lv(tokens, tml)) : inOut;
-  const maxCost = Math.max(0, ...d.models.map(m => m.cost)), allCost = d.models.reduce((a, m) => a + m.cost, 0);
-  const pts = k => b.map(p => ({ t: p.t, v: typeof k === 'function' ? k(p) : p[k] }));
   const ref = (v, label) => !hourly && v != null ? { v: v, label: label } : null;
-  const unit = hourly ? 'per hour' : 'per day', when = periodPhrase(per);
-  const charts = [
-    ['cost', 'Estimated cost', hourly ? 'Forge Cloud by hour (UTC), at your estimated prices.' : cl != null ? 'Forge Cloud, at your prices. The line is the daily limit; Forge Cloud stops at 97% of it.' : 'Forge Cloud, at your estimated prices.', pts('cost'), fmtUsd, ref(cl, fmtUsd(cl) + ' a day'), VIZ.cost, fmtUsd(tot.cost)],
-    ['tokens', 'Tokens', 'Forge Cloud input and output tokens' + (hourly ? ', by hour (UTC).' : '.'), pts(p => p.tokens_in + p.tokens_out), null, ref(tdl, 'daily limit'), VIZ.tokens, fmtTokens(tokens)],
-    ['prompts', 'Prompts', 'Forge Cloud answers' + (hourly ? ', by hour (UTC).' : '.'), pts('prompts'), null, ref(pl, fmtNum(pl) + ' a day'), VIZ.prompts, fmtNum(tot.prompts)],
-    ['own', 'Answers with their own keys', 'They pay their provider, so these cost you nothing.', pts('own_answers'), null, null, VIZ.own, fmtNum(tot.own_answers)]
-  ];
+  const when = periodPhrase(per);
+  const charts = usageCharts(b, hourly, when, [
+    ['cost', 'Estimated cost', hourly ? 'Forge Cloud by hour (UTC), at your estimated prices.' : cl != null ? 'Forge Cloud, at your prices. The line is the daily limit; Forge Cloud stops at 97% of it.' : 'Forge Cloud, at your estimated prices.', 'cost', fmtUsd, ref(cl, fmtUsd(cl) + ' a day'), VIZ.cost, fmtUsd(tot.cost)],
+    ['tokens', 'Tokens', 'Forge Cloud input and output tokens' + (hourly ? ', by hour (UTC).' : '.'), p => p.tokens_in + p.tokens_out, null, ref(tdl, 'daily limit'), VIZ.tokens, fmtTokens(tokens)],
+    ['prompts', 'Prompts', 'Forge Cloud answers' + (hourly ? ', by hour (UTC).' : '.'), 'prompts', null, ref(pl, fmtNum(pl) + ' a day'), VIZ.prompts, fmtNum(tot.prompts)],
+    ['own', 'Answers with their own keys', 'They pay their provider, so these cost you nothing.', 'own_answers', null, null, VIZ.own, fmtNum(tot.own_answers)]
+  ]);
   const roleText = x.role === 'admin' ? 'Admin' : 'User';
-  const atLatest = per.current;
-  const range = per.kind === 'days' ? dayLabel(per.start) + ' – ' + dayLabel(per.end) : '';
-  const seg = [['day', 'Day'], ['month', 'Month'], ['d7', '7 days'], ['d30', '30 days'], ['d90', '90 days']].map(([k, label]) => {
-    const on = k === per.kind || (per.kind === 'days' && k === 'd' + per.days);
-    return '<button data-per="' + k + '" class="' + (on ? 'on' : '') + '" aria-pressed="' + on + '">' + label + '</button>';
-  }).join('');
-  const nav = per.kind === 'days' ? '<span class="pname">' + esc(periodName(per)) + '</span><span class="hint">' + esc(range) + '</span>'
-    : '<div class="pnav"><button class="btn sm ghost icon-btn" data-step="-1" aria-label="' + (isDay ? 'Day before' : 'Month before') + '">' + ic('back') + '</button>' +
-      '<button class="pname-btn" id="udPick" aria-haspopup="dialog" title="' + (isDay ? 'Pick a day' : 'Pick a month') + '">' + ic('cal') + '<span>' + esc(periodName(per)) + '</span>' + ic('down') + '</button>' +
-      '<button class="btn sm ghost icon-btn" data-step="1" aria-label="' + (isDay ? 'Next day' : 'Next month') + '"' + (atLatest ? ' disabled' : '') + '>' + ic('fwd') + '</button>' +
-      (atLatest ? '' : '<button class="btn sm ghost" data-step="now">' + (isDay ? 'Today' : 'This month') + '</button>') + '</div>';
-  const rowLabel = p => hourly ? hourLabel(p.t) + '–' + (hourLabel(p.t) === '23:00' ? '24:00' : String(+hourLabel(p.t).slice(0, 2) + 1).padStart(2, '0') + ':00') : dayLabel(p.t);
   view('<a class="back-link" href="#users">' + ic('back') + 'All users</a>' +
     '<div class="page-head ud-head"><div class="ud-ava" aria-hidden="true">' + esc((x.email[0] || '?').toUpperCase()) + '</div><div class="grow"><h1>' + esc(x.email) + '</h1>' +
       '<div class="ud-meta"><span class="chip' + (x.role === 'admin' ? ' accent' : '') + '">' + roleText + '</span><span class="chip ' + (x.disabled ? 'err' : 'ok') + '">' + (x.disabled ? 'Turned off' : 'Active') + '</span>' +
@@ -937,44 +1024,19 @@ function renderUserDetail() {
       '<div class="actions"><button class="btn" id="udLimits">' + ic('sliders') + 'Set limits</button></div></div>' +
     (level === 'err' ? '<div class="banner err">' + ic('alert') + '<span class="grow">Today (' + esc(longDay(per.today)) + ') they have used ' + Math.round(todayPct * 100) + '% of the daily cost limit, so Forge Cloud is stopped for them until tomorrow (UTC). Raise their limit with Set limits to let them go on.</span></div>'
       : level === 'warn' ? '<div class="banner warn">' + ic('alert') + '<span class="grow">Today (' + esc(longDay(per.today)) + ') they have used ' + Math.round(todayPct * 100) + '% of the daily cost limit and have been warned. Forge Cloud stops for them at 97%.</span></div>' : '') +
-    '<div class="mon-filters ud-period"><div class="seg" role="group" aria-label="Period">' + seg + '</div>' + nav + '<span class="hint grow-r">Times are UTC.</span></div>' +
+    periodBar(per) +
     '<div class="stats">' +
-    stat('Estimated cost', fmtUsd(tot.cost), costSub, VIZ.cost) +
-    stat('Prompts', fmtNum(tot.prompts), promptSub, VIZ.prompts) +
-    stat('Tokens', fmtTokens(tokens), tokenSub, VIZ.tokens) +
-    stat('Own-key answers', fmtNum(tot.own_answers), fmtTokens(tot.own_tokens) + ' tokens · no cost to you', VIZ.own) + '</div>' +
-    '<div class="mon-grid">' + charts.map(c => '<div class="card chart-card vz" style="--c:' + c[6] + '"><div class="chart-head vz-head"><div><h2><i class="dot"></i>' + esc(c[1]) + ' <span class="unit">' + unit + '</span></h2><p>' + esc(c[2]) + '</p></div>' +
-      '<div class="vz-total"><b>' + esc(c[7]) + '</b><span>' + esc(when) + '</span></div></div><div class="chart-box" data-chart="' + c[0] + '"></div></div>').join('') + '</div>' +
-    '<div class="card"><div class="card-head"><div><h2>Forge Cloud models they used</h2><p>' + esc(when.charAt(0).toUpperCase() + when.slice(1)) + ', at your estimated prices (US dollars per million tokens).</p></div></div>' +
-    (d.models.length && allCost > 0 ? '<div class="split" role="img" aria-label="Estimated cost split by model; every value is in the table below">' + d.models.map((m, i) => m.cost > 0 ? '<i style="flex:' + m.cost + ' 1 0;background:' + modelHue(i) + '" title="' + esc(m.name + ': ' + fmtUsd(m.cost) + ' (' + Math.round(m.cost / allCost * 100) + '%)') + '"></i>' : '').join('') + '</div>' : '') +
-    (d.models.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Model</th><th class="r">Prompts</th><th class="r">Tokens in</th><th class="r">Tokens out</th><th class="r">Price in · out</th><th>Estimated cost</th></tr></thead><tbody>' +
-      d.models.map((m, i) => '<tr style="--c:' + modelHue(i) + '"><td><div class="email"><i class="mdot"></i>' + esc(m.name) + '</div><div class="sub mono">' + esc(m.model) + '</div></td><td class="r">' + fmtNum(m.prompts) + '</td><td class="r">' + fmtTokens(m.tokens_in) + '</td><td class="r">' + fmtTokens(m.tokens_out) + '</td>' +
-        '<td class="r">' + fmtPrice(m.price_in) + ' · ' + fmtPrice(m.price_out) + '</td><td><div class="share"><span><i style="width:' + (maxCost ? Math.max(2, Math.round(m.cost / maxCost * 100)) : 0) + '%"></i></span><b>' + fmtUsd(m.cost) + '</b><em>' + (allCost ? Math.round(m.cost / allCost * 100) : 0) + '%</em></div></td></tr>').join('') +
-      '</tbody></table></div>' : '<div class="empty"><b>No Forge Cloud use</b>Nothing ' + esc(when) + '.</div>') + '</div>' +
-    '<div class="card"><div class="card-head"><div><h2>Their own keys</h2><p>Answers through Forge with keys they added under My keys, ' + esc(when) + '. They pay their provider; it costs you nothing.</p></div></div>' +
-    (d.own_keys.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Provider</th><th class="r">Answers</th><th class="r">Tokens</th></tr></thead><tbody>' +
-      d.own_keys.map(o => '<tr><td>' + esc(o.name) + '</td><td class="r">' + fmtNum(o.answers) + '</td><td class="r">' + fmtTokens(o.tokens) + '</td></tr>').join('') + '</tbody></table></div>'
-      : '<div class="empty"><b>None</b>They didn\'t use their own keys ' + esc(when) + '.</div>') + '</div>' +
-    '<details class="card mon-table"><summary>Numbers <span class="hint">every ' + (hourly ? 'hour' : 'day') + ' above, as a table</span></summary><div class="tbl-wrap"><table class="tbl"><thead><tr><th>' + (hourly ? 'Hour' : 'Day') + ' (UTC)</th><th class="r">Prompts</th><th class="r">Tokens in</th><th class="r">Tokens out</th><th class="r">Estimated cost</th><th class="r">Own-key answers</th></tr></thead><tbody>' +
-      b.slice().reverse().map(p => '<tr><td>' + esc(rowLabel(p)) + '</td><td class="r">' + fmtNum(p.prompts) + '</td><td class="r">' + fmtNum(p.tokens_in) + '</td><td class="r">' + fmtNum(p.tokens_out) + '</td><td class="r">' + fmtUsd(p.cost) + '</td><td class="r">' + fmtNum(p.own_answers) + '</td></tr>').join('') +
-      '</tbody></table></div></details>');
-  charts.forEach(c => drawChart($('[data-chart="' + c[0] + '"]'), { kind: 'column', color: c[6], label: c[1], unit: '', points: c[3], ref: c[5], fmt: c[4] || undefined, whole: !c[4], xLabel: hourly ? hourLabel : dayLabel }));
+    vzStat('Estimated cost', fmtUsd(tot.cost), costSub, VIZ.cost) +
+    vzStat('Prompts', fmtNum(tot.prompts), promptSub, VIZ.prompts) +
+    vzStat('Tokens', fmtTokens(tokens), tokenSub, VIZ.tokens) +
+    vzStat('Own-key answers', fmtNum(tot.own_answers), fmtTokens(tot.own_tokens) + ' tokens · no cost to you', VIZ.own) + '</div>' +
+    charts.html +
+    modelsCard(d.models, 'Forge Cloud models they used', when) +
+    ownKeysCard(d.own_keys, 'Their own keys', 'Answers through Forge with keys they added under My keys, ' + when + '. They pay their provider; it costs you nothing.', 'They didn\'t use their own keys ' + when + '.') +
+    numbersCard(b, hourly));
+  charts.draw();
   $('#udLimits').addEventListener('click', () => editLimits(x, d.defaults, () => loadUserDetail(x.id)));
-  const go = (e, p) => { S.udPer = p; busy(e.currentTarget, () => loadUserDetail(x.id)); };
-  $$('[data-per]').forEach(btn => btn.addEventListener('click', e => {
-    const k = btn.dataset.per;
-    go(e, k === 'day' ? { kind: 'day', date: per.kind === 'day' ? per.date : per.today } : k === 'month' ? { kind: 'month', month: per.kind === 'month' ? per.month : per.this_month } : { kind: 'days', days: +k.slice(1) });
-  }));
-  const pickBtn = $('#udPick');
-  if (pickBtn) pickBtn.addEventListener('click', () => openPicker(pickBtn, per, new Date(x.created_at || per.start).toISOString().slice(0, 10), v => {
-    S.udPer = isDay ? { kind: 'day', date: v } : { kind: 'month', month: v };
-    busy(pickBtn, () => loadUserDetail(x.id));
-  }));
-  $$('[data-step]').forEach(btn => btn.addEventListener('click', e => {
-    const st = btn.dataset.step;
-    if (isDay) go(e, { kind: 'day', date: st === 'now' ? per.today : addDays(per.date, +st) });
-    else go(e, { kind: 'month', month: st === 'now' ? per.this_month : addMonths(per.month, +st) });
-  }));
+  wirePeriod(per, new Date(x.created_at || per.start).toISOString().slice(0, 10), p => { S.udPer = p; }, () => loadUserDetail(x.id));
 }
 function editLimits(x, defaults, after) {
   const d = defaults || S.users.data.defaults;
@@ -1439,7 +1501,7 @@ function renderSystem(h, quiet) {
   const typed = quiet && $('#mmsg') ? $('#mmsg').value : null;
   const ok = (good, yes, no) => good ? '<span class="chip ok"><span class="dot"></span>' + yes + '</span>' : '<span class="chip err"><span class="dot"></span>' + no + '</span>';
   const sizePct = db.size_limit_bytes && db.size_bytes ? Math.min(100, Math.round(db.size_bytes / db.size_limit_bytes * 100)) : null;
-  view(head('System', 'Maintenance mode and live checks of the server. This page refreshes every 15 seconds.', '<button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
+  view(sysTabs() + head('Server', 'Maintenance mode and live checks of the server. This page refreshes every 15 seconds.', '<button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
     '<div class="card"><div class="card-head"><div><h2>Maintenance mode</h2><p>While it\'s on, people can open their chats and files but can\'t start new answers. You still can, to test.</p></div>' +
     '<button class="switch" role="switch" aria-checked="' + !!a.maintenance + '" id="mtoggle" aria-label="Maintenance mode"></button></div>' +
     '<div class="field"><label for="mmsg">Message people see</label><textarea class="input" id="mmsg" maxlength="500" placeholder="Forge is down for maintenance. Your chats and files are safe; try again soon.">' + esc(typed != null ? typed : a.maintenance_message || '') + '</textarea></div>' +
@@ -1685,7 +1747,7 @@ function renderMonitoring() {
     ['ai_ok', 'AI answers', 'Answers that finished, from every mode.', 'column', 'var(--accent)', b.map(x => ({ t: x.t, v: x.ai_ok })), ''],
     ['ai_failed', 'AI answers that failed', 'Quota, rate limits, provider errors and the like.', 'column', 'var(--err)', b.map(x => ({ t: x.t, v: x.ai_failed })), '']
   ];
-  view(head('Monitoring', 'Traffic, errors, speed and memory since the server started' + ' (' + uptime(m.server.uptime_s) + ' ago). This page refreshes every 30 seconds. For history past a restart, connect Grafana below.',
+  view(sysTabs() + head('Monitoring', 'Traffic, errors, speed and memory since the server started' + ' (' + uptime(m.server.uptime_s) + ' ago). This page refreshes every 30 seconds. For history past a restart, connect Grafana below.',
     '<button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
     '<div class="mon-filters"><div class="seg" role="group" aria-label="Time range">' + RANGES.map(r => '<button data-range="' + r[0] + '" class="' + (r[0] === monRange ? 'on' : '') + '" aria-pressed="' + (r[0] === monRange) + '">' + r[1] + '</button>').join('') + '</div>' +
     (covers ? '<span class="hint">The server started ' + uptime(m.server.uptime_s) + ' ago, at ' + esc(hhmm(sinceStart)) + ': nothing before that.</span>' : '') + '</div>' +
@@ -1803,7 +1865,7 @@ async function loadAudit(reset) {
   audit = audit.concat(r.items);
   S.auditOffset = audit.length;
   if (S.view !== 'audit') return;
-  view(head('Audit log', 'Every change made in this console: who, what and when. Passwords and keys are never written here.') +
+  view(sysTabs() + head('Audit log', 'Every change made in this console: who, what and when. Passwords and keys are never written here.') +
     '<div class="card">' + (audit.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>Who</th><th>What</th><th>On</th><th>Details</th></tr></thead><tbody>' +
       audit.map(e => '<tr><td class="muted" style="white-space:nowrap" title="' + esc(when(e.created_at)) + '">' + ago(e.created_at) + '</td><td>' + esc(e.actor) + '</td><td style="white-space:nowrap">' + esc(ACTIONS[e.action] || e.action) + '</td>' +
         '<td class="mono">' + esc(e.target) + '</td><td><div class="audit-detail" title="' + esc(detailText(e.detail)) + '">' + esc(detailText(e.detail)) + '</div></td></tr>').join('') + '</tbody></table></div>' +

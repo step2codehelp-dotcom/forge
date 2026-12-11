@@ -2508,19 +2508,20 @@ function renderHistory() {
   const known = new Set(S.teams.map(t => t.id));
   const inTeam = c => (c.teams || []).some(id => known.has(id));
   const list = S.chats.filter(c => (c.mode === 'code') === code && !inTeam(c));
-  $('#history').innerHTML = '<section class="hgroup" aria-label="' + g.label + '"><div class="side-label hg-head"><span>' + g.label + '</span>' +
+  // Teams and "Shared with me" come first: your own list grows long, and these would drop out of sight below it.
+  const teamsHTML = S.teams.map(t => {
+    const items = S.chats.filter(c => (c.mode === 'code') === code && (c.teams || []).includes(t.id));
+    return '<section class="hgroup team" aria-label="Team ' + esc(t.name) + '"><div class="side-label hg-head"><span class="hg-team">' + ic('users') + esc(t.name) + '</span>' +
+      (items.length ? '<span class="hg-n">' + items.length + '</span>' : '') +
+      '<button class="hg-add" data-act="team-open" data-id="' + t.id + '" title="Team members and invite" aria-label="Open team ' + esc(t.name) + '">' + ic('chevR') + '</button></div>' +
+      (items.length ? items.map(item).join('') : '<p class="hg-empty" title="Open a ' + (code ? 'project' : 'chat') + ', press Share and pick this team.">Nothing shared yet. Use Share on a ' + (code ? 'project' : 'chat') + '.</p>') + '</section>';
+  }).join('');
+  $('#history').innerHTML = teamsHTML + sharedGroupHTML(code) +
+    '<section class="hgroup" aria-label="' + g.label + '"><div class="side-label hg-head"><span>' + g.label + '</span>' +
     (list.length ? '<span class="hg-n">' + list.length + '</span>' : '') +
     '<button class="hg-add" data-act="new-chat" data-mode="' + g.mode + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
     (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') +
-    (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + (code ? 'Projects' : 'Chats') + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>' +
-    S.teams.map(t => {
-      const items = S.chats.filter(c => (c.mode === 'code') === code && (c.teams || []).includes(t.id));
-      return '<section class="hgroup team" aria-label="Team ' + esc(t.name) + '"><div class="side-label hg-head"><span class="hg-team">' + ic('users') + esc(t.name) + '</span>' +
-        (items.length ? '<span class="hg-n">' + items.length + '</span>' : '') +
-        '<button class="hg-add" data-act="team-open" data-id="' + t.id + '" title="Team members and invite" aria-label="Open team ' + esc(t.name) + '">' + ic('chevR') + '</button></div>' +
-        (items.length ? items.map(item).join('') : '<p class="hg-empty">Nothing shared yet. Open a ' + (code ? 'project' : 'chat') + ', press Share and pick this team.</p>') + '</section>';
-    }).join('') +
-    sharedGroupHTML(code);
+    (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + (code ? 'Projects' : 'Chats') + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>';
   const nb = $('.newchat'); if (nb) nb.innerHTML = ic('plus') + (code ? 'New project' : 'New chat');
 }
 function renderTop() {
