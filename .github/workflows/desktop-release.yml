@@ -33,6 +33,7 @@ on:
       - '!frontend/classic/**'
       - '!frontend/index.html'
       - '!frontend/src/home.js'
+      - '!frontend/src/releases.js'
       - '!frontend/src/home.css'
       - '!frontend/src/admin.js'
       - '!frontend/src/admin.css'

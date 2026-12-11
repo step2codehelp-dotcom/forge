@@ -1,5 +1,6 @@
 // Home page: icons, the Try and Download buttons, the mobile menu and small touches.
 import { markSVG } from './brand.js';
+import { pickNewest } from './releases.js';
 
 const ICONS = {
   menu: '<path d="M4 7h16M4 12h16M4 17h10"/>',
@@ -90,21 +91,23 @@ function enableDownload(url, version) {
 }
 
 /** The newest published desktop release as { url, version }, or null when there is none yet.
+ *  Asks GitHub for its "latest" release (the one the Windows app updates to). GitHub's list of releases is
+ *  sorted by tag name as text, so 0.4.9 comes before 0.4.22: the list is only a fallback, sorted by version.
  *  Kept for 10 minutes in this tab: GitHub answers 60 lookups an hour per visitor. */
 async function latestDesktopRelease() {
-  const key = 'forge.desktopRelease.' + REPO;
+  const key = 'forge.desktopRelease.v2.' + REPO;
   try {
     const kept = JSON.parse(sessionStorage.getItem(key) || 'null');
     if (kept && Date.now() - kept.at < 10 * 60 * 1000) return kept.release;
   } catch (e) { /* storage off */ }
-  const res = await fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=20', { headers: { Accept: 'application/vnd.github+json' } });
-  if (!res.ok) throw new Error('GitHub answered ' + res.status);
+  const gh = path => fetch('https://api.github.com/repos/' + REPO + path, { headers: { Accept: 'application/vnd.github+json' } });
   let release = null;
-  for (const r of await res.json()) {
-    if (r.draft || r.prerelease || !/^desktop-v/.test(r.tag_name || '')) continue;
-    const assets = r.assets || [];
-    const exe = assets.find(a => /_x64-setup\.exe$/i.test(a.name)) || assets.find(a => a.name === 'Forge-Setup.exe');
-    if (exe) { release = { url: exe.browser_download_url, version: r.tag_name.replace(/^desktop-v/, '') }; break; }
+  const res = await gh('/releases/latest');
+  if (res.ok) release = pickNewest([await res.json()]);
+  if (!release) {   // no "latest" yet, or it has no installer: the newest by version number
+    const all = await gh('/releases?per_page=100');
+    if (!all.ok) throw new Error('GitHub answered ' + all.status);
+    release = pickNewest(await all.json());
   }
   try { sessionStorage.setItem(key, JSON.stringify({ at: Date.now(), release })); } catch (e) { /* storage off */ }
   return release;
