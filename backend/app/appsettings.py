@@ -39,6 +39,8 @@ def defaults() -> dict:
         # The estimated price of Forge Cloud models without their own price, in US dollars per million tokens.
         "price_in": 0.5,
         "price_out": 1.5,
+        # Guardrails page (app/ai/guardrails.py reads it, with defaults for anything missing). None = never set: off.
+        "guardrails": None,
     }
 
 

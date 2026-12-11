@@ -254,6 +254,19 @@ class AuditEntry(Base):
     __table_args__ = (Index("ix_audit_log_created", "created_at"),)
 
 
+class GuardrailEvent(Base):
+    """What a guardrail did, for the Guardrails page. Never what people wrote: which guardrail, what it did, and a
+    short kind such as "email" or "malware"."""
+    __tablename__ = "guardrail_events"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    purpose: Mapped[str] = mapped_column(String(8), default="agent")   # agent | code
+    rule: Mapped[str] = mapped_column(String(24))
+    action: Mapped[str] = mapped_column(String(8))                     # block | hide | warn
+    detail: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
 class ErrorReport(Base):
     """An error from the server, the website or the Windows app, for the admin console's error log.
     The same error is one row with a count. Masked before it is stored: no prompts, keys, tokens or emails."""

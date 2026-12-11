@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import appsettings, metrics
-from ..ai import gateway, limits, registry
+from ..ai import gateway, guardrails, limits, registry
 from ..ai.errors import FALLBACK_CODES, GatewayError
 from ..ai.secrets import KeyStoreUnavailable, UnsafeUrl, check_base_url, decrypt
 from ..config import get_settings
@@ -51,6 +51,7 @@ def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)
     saved = {r.provider: r.last4 for r in db.scalars(select(ApiKey).where(ApiKey.user_id == user.id))}
     platform = _platform_entries()
     a = appsettings.get_all()
+    guard = guardrails.public_summary(guardrails.config(), user.is_admin)
 
     def provider_json(p: registry.Provider) -> dict:
         return {
@@ -71,7 +72,9 @@ def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         },
         "mock": bool(a["test_model"]),
         "allow_byok": bool(a["allow_byok"]),
-        "allow_local": bool(a["allow_local"]),
+        # The server can't check Local models, so the admin can hide them while guardrails are on.
+        "allow_local": bool(a["allow_local"]) and not (guard["on"] and guard.get("local_hidden")),
+        "guardrails": guard,
         "maintenance": bool(a["maintenance"]),
         "maintenance_message": a["maintenance_message"],
         "search": search.provider_name() is not None,
@@ -164,9 +167,14 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
     admin_settings = appsettings.get_all()
     stream_limit = appsettings.effective_limits(user)["limit_streams"] or 1000   # None or 0 = no limit
     is_admin = user.is_admin
+    guard = guardrails.active(is_admin)   # None: guardrails are off (or skip admins)
 
     async def events():
+        nonlocal messages
         row_id = None         # the reserved Forge Cloud prompt (counts against today's quota)
+        flt = None            # the guardrails' answer filter
+        guard_events: list = []
+        guard_hidden = 0
         target = None
         final_usage = None    # token counts reported by the provider
         out_chars = 0         # answer text sent so far
@@ -179,6 +187,13 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                 if sum(len(m["content"]) for m in messages) > settings.max_input_chars:
                     raise GatewayError("context_too_long", "This conversation is too long to send. Start a new chat, "
                                        "or remove some files from the project.")
+                if guard is not None:   # before the prompt is counted: a blocked request costs nothing
+                    checked = await guardrails.check_input(guard, messages, body.request, body.purpose, user_id, body.doc_id)
+                    guard_events.extend(checked.events)
+                    if checked.blocked:
+                        raise GatewayError("guardrail", checked.blocked["message"])
+                    messages, guard_hidden = checked.messages, checked.hidden
+                    flt = guardrails.OutputFilter(guard, body.purpose)
                 if mode == "mock":
                     if not admin_settings["test_model"]:
                         raise GatewayError("model_not_found", "The Forge test model is turned off on this server.")
@@ -208,13 +223,18 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                     target = t
                     yield sse({"type": "start", "mode": mode, "provider": t.provider, "model": t.model, "label": t.label})
                     try:
-                        async for kind, data in _run(t, messages, body.purpose):
-                            if kind == "delta":
-                                out_chars += len(data)
-                                yield sse({"type": "delta", "text": data})
-                            else:
-                                final_usage = data["usage"]
-                                done["stop_reason"] = data["stop_reason"]
+                        async with aclosing(_run(t, messages, body.purpose)) as answer:
+                            async for kind, data in answer:
+                                if kind == "delta":
+                                    out_chars += len(data)
+                                    text = flt.feed(data) if flt is not None else data
+                                    if text:
+                                        yield sse({"type": "delta", "text": text})
+                                    if flt is not None and flt.blocked:
+                                        break
+                                else:
+                                    final_usage = data["usage"]
+                                    done["stop_reason"] = data["stop_reason"]
                         break
                     except GatewayError as e:
                         if mode == "platform":
@@ -228,7 +248,21 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                         log.info("forge cloud fallback from %s: %s", t.model, e.code)
                         metrics.observe_fallback()
                         yield sse({"type": "notice", "text": f"{t.label} is busy, so Forge Cloud switched to the next model."})
+                if flt is not None:
+                    if not flt.blocked:
+                        if flt.strict:
+                            yield sse({"type": "status", "text": "Guardrails are checking the answer…"})
+                        rest = await flt.finish()
+                        if rest:
+                            yield sse({"type": "delta", "text": rest})
+                    guard_hidden += flt.hidden
+                    if flt.blocked:
+                        raise GatewayError("guardrail", flt.blocked["message"])
                 done["usage"] = final_usage or _estimate(messages, out_chars)
+                flagged = sorted({guardrails.RULES[r]["label"] for r, act, _ in guard_events + (flt.events if flt else [])
+                                  if act == "warn"})
+                if guard_hidden or flagged:   # the app shows "N items hidden by guardrails" / what was flagged
+                    done["guard"] = {"hidden": guard_hidden, "flagged": flagged}
                 if mode == "platform":
                     done["quota"] = await asyncio.to_thread(limits.quota_status, user_id)
                 outcome = "ok"
@@ -250,6 +284,10 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
             metrics.observe_answer(mode, outcome, usage)
             if row_id is not None or usage is not None:
                 asyncio.get_running_loop().run_in_executor(None, partial(_record, row_id, user_id, mode, target, usage))
+            guard_events += flt.events if flt is not None else []
+            if guard_events:
+                asyncio.get_running_loop().run_in_executor(
+                    None, partial(guardrails.record, user_id, body.purpose, guard_events, body.doc_id))
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

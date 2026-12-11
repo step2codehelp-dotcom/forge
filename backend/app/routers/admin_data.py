@@ -19,7 +19,8 @@ from .. import __version__, dbusage, metrics
 from ..db import engine, get_db
 from ..deps import client_ip, require_admin
 from ..models import (
-    AgentRun, ApiKey, AuditEntry, Base, Chat, ErrorReport, FileBlob, Message, PasswordRequest, Project, ProjectVersion,
+    AgentRun, ApiKey, AuditEntry, Base, Chat, ErrorReport, FileBlob, GuardrailEvent, Message, PasswordRequest, Project,
+    ProjectVersion,
     RefreshToken, RunStep, Usage, User, VersionFile,
 )
 from ..ratelimit import failed_logins
@@ -48,6 +49,7 @@ ABOUT = {
     "audit_log": "Audit log",
     "password_requests": "Forgot-password requests",
     "error_reports": "Error log (Errors page)",
+    "guardrail_events": "Guardrail log (what was stopped or hidden, never the text)",
 }
 
 # Tables the admin can empty, what else goes with them, and what a click deletes. Settings, Forge Cloud keys
@@ -65,11 +67,12 @@ CLEARABLE: dict[str, dict] = {
     "api_keys": {"also": [], "what": "Every provider key people saved for themselves (My key). They add them again."},
     "password_requests": {"also": [], "what": "Every forgot-password request, open or answered."},
     "error_reports": {"also": [], "what": "Every error in the error log."},
+    "guardrail_events": {"also": [], "what": "Every entry in the guardrail log. The guardrails themselves stay."},
     "users": {"also": ["chats", "messages", "agent_runs", "run_steps", "projects", "project_versions", "version_files",
-                       "file_blobs", "api_keys", "usage", "refresh_tokens", "password_requests"],
+                       "file_blobs", "api_keys", "usage", "refresh_tokens", "password_requests", "guardrail_events"],
               "what": "Every account that is not an admin, with all their chats, projects, keys and usage. Admin accounts stay."},
 }
-ALL_ORDER = ["chats", "projects", "usage", "api_keys", "password_requests", "error_reports", "users", "file_blobs"]
+ALL_ORDER = ["chats", "projects", "usage", "api_keys", "password_requests", "error_reports", "guardrail_events", "users", "file_blobs"]
 SKIP_IN_BACKUP = {"refresh_tokens"}   # sign-in sessions: useless in a backup, and better not copied
 
 
@@ -232,7 +235,7 @@ def _clear_users(db: Session) -> dict:
     out["chats"] = _n(db, delete(Chat).where(Chat.user_id.in_(people)))
     out["projects"] = _n(db, delete(Project).where(Project.user_id.in_(people)))
     for model, key in ((Usage, "usage"), (ApiKey, "api_keys"), (RefreshToken, "refresh_tokens"),
-                       (PasswordRequest, "password_requests")):
+                       (PasswordRequest, "password_requests"), (GuardrailEvent, "guardrail_events")):
         out[key] = _n(db, delete(model).where(model.user_id.in_(people)))
     _n(db, update(AuditEntry).where(AuditEntry.actor_id.in_(people)).values(actor_id=None))
     out["users"] = _n(db, delete(User).where(User.role != "admin"))
@@ -251,6 +254,7 @@ CLEAR = {
     "api_keys": lambda db: {"api_keys": _n(db, delete(ApiKey))},
     "password_requests": lambda db: {"password_requests": _n(db, delete(PasswordRequest))},
     "error_reports": lambda db: {"error_reports": _n(db, delete(ErrorReport))},
+    "guardrail_events": lambda db: {"guardrail_events": _n(db, delete(GuardrailEvent))},
     "users": _clear_users,
 }
 

@@ -868,8 +868,11 @@ function hostOf(url) { try { return new URL(url).hostname.replace(/^www\./, '');
 
 function apiHistory(chat, upto) {
   const out = [];
-  for (const m of chat.messages) {
+  for (const [i, m] of chat.messages.entries()) {
     if (m === upto) break;
+    // A message the guardrails stopped is never sent again (it would stop the next message too).
+    const next = chat.messages[i + 1];
+    if (m.role === 'user' && next && next !== upto && next.paused && next.paused.code === 'guardrail' && !(next.text || '').trim()) continue;
     const content = m.role === 'user' ? m.text : (m.text || '');
     if (!content.trim()) continue;
     const role = m.role === 'user' ? 'user' : 'assistant';
@@ -958,6 +961,7 @@ async function* gatewayStream(o) {
   if (m.mode === 'byok') body.provider = m.provider;
   if (o.runId) { body.run_id = o.runId; if (o.step != null) body.step = o.step; }
   if (o.docId) body.doc_id = o.docId;   // the parts of one long document count as one Forge Cloud prompt
+  if (o.request) body.request = String(o.request).slice(0, 20000);   // what the guardrails check in Code
   let r;
   try { r = await hooks.api.streamAI(body, o.signal); } catch (e) {
     if (e && e.name === 'AbortError') throw e;
@@ -978,10 +982,11 @@ async function* gatewayStream(o) {
       if (d.quota) setQuota(d.quota);
       if (m.mode === 'byok') setTimeout(() => loadKeyUsage(true), 1500);
       if (d.usage && o.onUsage) o.onUsage(d.usage);
+      if (d.guard) addGuard(o.guardMsg, d.guard);
       o.onStop(d.stop_reason === 'length' ? 'max_tokens' : d.stop_reason === 'refusal' ? 'refusal' : 'end_turn');
     } else if (d.type === 'error') {
       if (m.mode === 'platform') refreshQuota();
-      if (d.code === 'maintenance' || d.code === 'not_allowed') loadCatalog();
+      if (d.code === 'maintenance' || d.code === 'not_allowed' || d.code === 'guardrail') loadCatalog();
       throw new Paused(d.code, d.message, d.resets_at);
     }
   }
@@ -1043,7 +1048,7 @@ const PAUSE_TITLES = {
   quota_exceeded: 'quota used up', rate_limited: 'too many requests', auth_failed: 'key not accepted',
   model_not_found: 'model not available', provider_down: 'provider problem', context_too_long: 'conversation too long',
   content_refused: 'request refused', network: 'connection lost', interrupted: 'interrupted', error: 'error',
-  maintenance: 'maintenance', not_allowed: 'not allowed on this server'
+  maintenance: 'maintenance', not_allowed: 'not allowed on this server', guardrail: 'stopped by guardrails'
 };
 function pauseFrom(e, msg) {
   if (e && e.name === 'Paused') return { code: e.code, message: e.message, resets_at: e.resetsAt, partial: !!(msg.text || '').trim() };
@@ -1141,7 +1146,7 @@ async function streamAnswer(ctx, o) {
   let sThink = null, sGen = o.compact ? s1 : null, started = false, added = 0;
   ctx.stopReason = null;
   const opts = {
-    model: model, apiId: o.apiId, system: o.system, purpose: 'agent', messages: o.messages, signal: ctx.ac.signal, docId: o.docId,
+    model: model, apiId: o.apiId, system: o.system, purpose: 'agent', messages: o.messages, signal: ctx.ac.signal, docId: o.docId, guardMsg: msg,
     onStop: r => { ctx.stopReason = r; },
     onOpen: () => { if (o.compact) return; endStep(ctx, s1); sThink = addStep(ctx, { label: 'Thinking', detail: model.name }); },
     onInfo: (label, detail) => { if (!o.compact && s1.status === 'running') { s1.label = label; s1.detail = detail; renderMsg(chat, msg); } },
@@ -1380,6 +1385,7 @@ async function streamModel(ctx, o) {
   ctx.stopReason = null;
   const gen = (model.mode === 'local' || model.onPc ? localStream : gatewayStream)({
     model: model, apiId: apiId, system: o.system, purpose: 'code', runId: o.runId, step: o.step, docId: ctx.groupId,
+    request: ctx.guardRequest, guardMsg: msg,
     messages: [{ role: 'user', content: o.prompt }], signal: ctx.ac.signal,
     onStop: r => { ctx.stopReason = r; },
     onUsage: u => { usage = u; },
@@ -1510,6 +1516,7 @@ async function runPlan(ctx) {
   m.kind = 'run'; m.run = null; m.text = '';
   // The plan and the whole build share one id, so on Forge Cloud the build counts as one prompt.
   const runId = ctx.groupId = uid();
+  ctx.guardRequest = m.request;
   const s1 = addStep(ctx, { label: 'Making a plan', detail: 'Waiting for ' + sourceName(ctx.model) });
   m.streaming = true;
   const res = await streamModel(ctx, {
@@ -1558,6 +1565,7 @@ async function doCreateServerRun(chat, r) {
 async function runBuild(ctx) {
   const chat = ctx.chat, ws = chat.ws, m = ctx.msg, r = m.run;
   ctx.groupId = r.id;   // every answer of the build: one Forge Cloud prompt
+  ctx.guardRequest = r.goal;
   const resumedAt = r.status === 'planning' ? -1 : r.current;
   r.status = 'running'; r.paused = null; r.editing = false; m.error = null; m.paused = null; m.summary = ''; m.note = null;
   ws.changed = []; ctx.recent = [];
@@ -1749,6 +1757,7 @@ function runSummary(r, fin) {
 async function runEdit(ctx) {
   const chat = ctx.chat, ws = chat.ws, m = ctx.msg;
   ctx.groupId = uid();   // a change, with its retries and fixes, is one Forge Cloud prompt
+  ctx.guardRequest = m.request;
   m.kind = 'edit'; m.text = ''; m.checked = null; ws.drafts = {}; ws.changed = [];
   if (DK.enabled) { await DK.beforeChange(chat, (m.fix ? 'Fix: ' : 'Change: ') + String(m.request || '').split(/\r?\n/)[0].slice(0, 80)); ctx.check(); }
   const snapshot = { files: Object.assign({}, ws.files), order: ws.order.slice() };
@@ -1819,6 +1828,7 @@ function runPauseHTML(m) {
   const head = r.status === 'stopped' ? 'You stopped the build' : r.status === 'failed' ? 'Something went wrong' : p.code === 'interrupted' ? 'Interrupted' : 'Paused · ' + (PAUSE_TITLES[p.code] || 'stopped');
   const when = p.resets_at ? resetText(p.resets_at) : '';
   const saved = at === 2 ? 'Step 1 is saved. ' : at > 2 ? 'Steps 1–' + (at - 1) + ' are saved. ' : '';
+  if (p.code === 'guardrail' && r.status !== 'stopped') return guardStopHTML(p.message, saved || 'Nothing was built.');
   const next = r.current >= n ? 'The final checks run again' : 'Step ' + at + ' of ' + n + ' starts again from the beginning';
   return '<div class="paused rc-paused"><div class="p-head">' + ic('alert') + '<b>' + esc(head) + '</b></div>' +
     (p.message ? '<div class="p-msg">' + esc(p.message) + '</div>' : '') +
@@ -1987,7 +1997,76 @@ function renderTop() {
   const left = m.mode === 'platform' ? quotaShort() : mine ? useShort(m.provider, m.model) : '';
   pill.innerHTML = ic(m.mode === 'local' ? 'monitor' : m.mode === 'byok' ? 'key' : 'globe') + sourceName(m) + (left ? ' · ' + esc(left) : '');
   pill.title = (mine && useLong(m.provider)) || 'Models and keys';
+  renderGuardBadge(m);
   updateComposer();
+}
+// ---------------------------------------------------------------- guardrails (set by the admin)
+// Forge Cloud and My key answers go through the Forge server, which checks them. Local models and keys kept on
+// this PC talk to the model directly, so the badge only shows for answers the server checks.
+function guardInfo() { return catalog.guardrails && catalog.guardrails.on ? catalog.guardrails : null; }
+function renderGuardBadge(m) {
+  const b = $('#guardBadge');
+  if (!b) return;
+  const g = guardInfo(), shown = !!g && m.mode !== 'local' && !m.onPc;
+  b.hidden = !shown;
+  if (!shown) { closeGuardPop(); return; }
+  b.innerHTML = ic('shield') + 'Guardrails on';
+}
+const GUARD_SCOPE = { agent: 'Agent only', code: 'Code only' };
+function guardPopHTML(g) {
+  return '<div class="gp-head">' + ic('shield') + '<div><b>Guardrails are on</b><span>Your admin turned these on. They check what you send and what the AI answers.</span></div></div>' +
+    '<ul class="gp-list">' + g.items.map(i => '<li><b>' + esc(i.title) + (GUARD_SCOPE[i.scope] ? ' <span class="gp-scope">' + GUARD_SCOPE[i.scope] + '</span>' : '') + '</b><span>' + esc(i.text) + '</span></li>').join('') + '</ul>' +
+    (g.words && g.words.length ? '<div class="gp-words"><b>Blocked words</b><div>' + g.words.map(w => '<span>' + esc(w) + '</span>').join('') + '</div></div>' : '') +
+    (g.note ? '<div class="gp-note">' + esc(g.note) + '</div>' : '') +
+    '<div class="gp-foot">' + (g.local_hidden ? 'Local models are hidden while guardrails are on, because Forge can\'t check them. ' : '') +
+    'Your admin sees what was stopped, never what you wrote.</div>';
+}
+function closeGuardPop(focus) {
+  const p = $('#guardPop');
+  if (!p) return;
+  p.remove();
+  const b = $('#guardBadge');
+  if (b) { b.setAttribute('aria-expanded', 'false'); if (focus) b.focus(); }
+  document.removeEventListener('pointerdown', guardPopAway, true);
+}
+function guardPopAway(e) { if (!e.target.closest('#guardPop') && !e.target.closest('#guardBadge')) closeGuardPop(); }
+function toggleGuardPop(anchor) {
+  if ($('#guardPop')) { closeGuardPop(); return; }
+  const g = guardInfo();
+  if (!g) return;
+  const b = $('#guardBadge') && !$('#guardBadge').hidden ? $('#guardBadge') : anchor;
+  const p = document.createElement('div');
+  p.id = 'guardPop';
+  p.className = 'guard-pop';
+  p.setAttribute('role', 'dialog');
+  p.setAttribute('aria-label', 'Guardrails');
+  p.innerHTML = guardPopHTML(g);
+  document.body.appendChild(p);
+  const r = b.getBoundingClientRect();
+  p.style.top = Math.round(r.bottom + 8) + 'px';
+  p.style.left = Math.round(Math.max(10, Math.min(r.left, innerWidth - p.offsetWidth - 10))) + 'px';
+  if ($('#guardBadge')) $('#guardBadge').setAttribute('aria-expanded', 'true');
+  document.addEventListener('pointerdown', guardPopAway, true);
+}
+// What the guardrails did to an answer: added up over its parts (a long document, a build's steps).
+function addGuard(msg, g) {
+  if (!msg || !g) return;
+  const cur = msg.guard || { hidden: 0, flagged: [] };
+  cur.hidden += g.hidden || 0;
+  (g.flagged || []).forEach(f => { if (!cur.flagged.includes(f)) cur.flagged.push(f); });
+  if (cur.hidden || cur.flagged.length) msg.guard = cur;
+}
+function guardNoteHTML(g) {
+  const bits = [];
+  if (g.hidden) bits.push(plural(g.hidden, 'item') + ' hidden by guardrails');
+  if (g.flagged && g.flagged.length) bits.push('Flagged for your admin: ' + g.flagged.join(', ').toLowerCase());
+  return bits.length ? '<button class="guard-note" data-act="guardrails" title="See what the guardrails check">' + ic('shield') + '<span>' + esc(bits.join(' · ')) + '</span></button>' : '';
+}
+function guardStopHTML(message, kept) {
+  return '<div class="paused guard-stop"><div class="p-head">' + ic('shield') + '<b>Guardrails stopped this</b></div>' +
+    '<div class="p-msg">' + esc(message) + '</div>' +
+    '<div class="p-tip">Your admin set this. ' + esc(kept) + ' Change your message and send it again.</div>' +
+    '<div class="p-actions"><button class="mini" data-act="guardrails">' + ic('shield') + ' See guardrails</button></div></div>';
 }
 function ensureMenu() {
   const menu = $('#menu');
@@ -2105,7 +2184,7 @@ function msgHTML(chat, m) {
     const stopped = !running && !failed && m.steps.some(s => s.status === 'stopped');
     const problems = !running && !paused && !failed && !stopped ? m.steps.filter(s => s.status === 'error').length : 0;
     const headLabel = running ? (curStep ? curStep.label + '…' : (m.streaming ? 'Writing the answer…' : 'Working…'))
-      : paused ? 'Paused' : failed ? 'Stopped with an error' : stopped ? 'Stopped'
+      : paused ? (m.paused.code === 'guardrail' ? 'Stopped by guardrails' : 'Paused') : failed ? 'Stopped with an error' : stopped ? 'Stopped'
       : 'Completed ' + plural(m.steps.length, 'step') + (problems ? ' · ' + plural(problems, 'problem') : '');
     const headIcon = running ? '<span class="spin"></span>'
       : paused || problems ? '<span style="color:var(--warn);display:grid">' + ic('alert') + '</span>'
@@ -2132,11 +2211,13 @@ function msgHTML(chat, m) {
   if (DK.enabled) h += DK.chatApprovalHTML(chat, m);
   if (m.error) h += '<div class="errbox">' + ic('alert') + '<span>' + esc(m.error) + '</span></div>';
   if (m.paused && !running && !(m.kind === 'run' && m.run)) h += pausedHTML(m);
+  if (m.guard && !running) h += guardNoteHTML(m.guard);
   if (!running && m.text) h += '<div class="msg-actions"><button class="mini ghost" data-act="copy-msg" data-id="' + m.id + '">' + ic('copy') + ' Copy</button>' +
     (m.output ? '' : '<button class="mini ghost only-narrow" data-act="open-ws">' + ic(chat.mode === 'code' ? 'eye' : 'panelR') + (chat.mode === 'code' ? ' Open preview' : ' Open workspace') + '</button>') + '</div>';
   return h + '</div>';
 }
 function pausedHTML(m) {
+  if (m.paused.code === 'guardrail') return guardStopHTML(m.paused.message, m.paused.partial ? 'The answer so far is kept.' : 'Nothing was sent to the AI.');
   const p = m.paused, title = PAUSE_TITLES[p.code] || 'stopped';
   const when = p.resets_at ? resetText(p.resets_at) : '';
   const tip = p.code === 'quota_exceeded' || p.code === 'rate_limited'
@@ -3048,6 +3129,7 @@ function onClick(e) {
     case 'copy-cmd': { const g = runGuide[+t.dataset.i]; if (g) copyText(g.code); break; }
     case 'dl-pptx': if (ws.slides.length) exportFile(() => exportPptx(ws.slides, ws.slidesTitle || 'Slides'), safeName(ws.slidesTitle, 'slides') + '.pptx'); break;
     case 'dl-xlsx': if (ws.sheet) exportFile(() => exportXlsx(sheetForExport(ws.sheet)), safeName(ws.sheet.title, 'spreadsheet') + '.xlsx'); break;
+    case 'guardrails': toggleGuardPop(t); break;
     case 'open-settings': if (t.dataset.provider) keyForm.provider = t.dataset.provider; $('#menu').classList.remove('open'); openSettings(t.dataset.provider ? 'keys' : t.dataset.tab); break;
     case 'keys-tab': keyForm.tab = t.dataset.tab; renderKeys(); break;
     case 'pick-provider': keyForm.provider = t.dataset.id; keyForm.kmQ = ''; renderKeys(); { const f = $('#keysBody [data-field]'); if (f) f.focus(); } break;
@@ -3103,6 +3185,7 @@ function onClick(e) {
 
 function onKey(e) {
   const presentOpen = $('#present').classList.contains('open');
+  if (e.key === 'Escape' && $('#guardPop')) { closeGuardPop(true); return; }
   if (e.key === 'Escape') {
     if (presentOpen) $('#present').classList.remove('open');
     else if ($('#settingsModal').classList.contains('open')) closeSettings();

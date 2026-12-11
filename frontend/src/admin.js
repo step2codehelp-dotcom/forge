@@ -172,6 +172,7 @@ const VIEWS = [
   ['cloud', 'cloud', 'Forge Cloud'],
   ['users', 'users', 'Users'],
   ['access', 'sliders', 'Limits and access'],
+  ['guardrails', 'shield', 'Guardrails'],
   ['database', 'db', 'Database'],
   ['system', 'activity', 'System'],
   ['monitoring', 'chart', 'Monitoring'],
@@ -319,6 +320,7 @@ async function load() {
     else if (v === 'cloud') await loadCloud();
     else if (v === 'users') await (S.userId ? loadUserDetail(S.userId) : loadUsers());
     else if (v === 'access') renderAccess();
+    else if (v === 'guardrails') await loadGuardrails();
     else if (v === 'database') await loadDatabase();
     else if (v === 'system') await loadSystem();
     else if (v === 'monitoring') await loadMonitoring();
@@ -1126,6 +1128,187 @@ function renderAccess() {
   $$('.switch[data-key]').forEach(b => b.addEventListener('click', () => busy(b, () => saveSettings({ [b.dataset.key]: !a[b.dataset.key] }, 'Saved'))));
 }
 
+// ---------------------------------------------------------------- guardrails
+const GR_ACTIONS = {
+  block: ['Block', 'Stop it and tell the person why.'],
+  hide: ['Hide', 'Replace it with a [hidden] label and carry on.'],
+  warn: ['Warn', 'Let it through, tell the person it was flagged, and add it to the log.']
+};
+const GR_SCOPES = [['both', 'Agent and Code'], ['agent', 'Agent only'], ['code', 'Code only']];
+const GR_PRESETS = [
+  ['basic', 'Basic', 'Hides personal data and secrets. Blocks harmful requests, rule-breaking and dangerous code. Answers type out as usual.'],
+  ['strict', 'Strict', 'Everything on. Messages with personal data or secrets are not sent, and an AI check reads each answer before people see it, so answers appear all at once.']
+];
+const GR_DONE = { block: ['err', 'Blocked'], hide: ['info', 'Hidden'], warn: ['warn', 'Flagged'] };
+const grCopy = o => JSON.parse(JSON.stringify(o));
+
+async function loadGuardrails() {
+  const [page, log] = await Promise.all([api.admin('GET', '/guardrails'), api.admin('GET', '/guardrails/events?limit=50')]);
+  if (S.view !== 'guardrails') return;
+  const keep = S.gr || {};
+  S.gr = { page, saved: JSON.stringify(page.config), draft: grCopy(page.config), log, where: keep.where || 'in', purpose: keep.purpose || 'agent', text: keep.text || '', result: null };
+  renderGuardrails();
+}
+
+function grDirty() { return JSON.stringify(S.gr.draft) !== S.gr.saved; }
+function grPaintDirty() { const bar = $('#grBar'); if (bar) bar.hidden = !grDirty(); }
+
+function renderGuardrails() {
+  const g = S.gr, p = g.page, d = g.draft;
+  const opt = (key, title, desc) => '<div class="setting"><div class="grow"><div class="t">' + title + '</div><div class="d">' + desc + '</div></div>' +
+    '<button class="switch" role="switch" aria-checked="' + !!d[key] + '" data-gopt="' + key + '" aria-label="' + esc(title) + '"></button></div>';
+  const picks = (list, chosen, attr) => '<div class="gr-pick">' + list.map(x => '<button data-' + attr + '="' + x.id + '" class="' + (chosen.includes(x.id) ? 'on' : '') + '" aria-pressed="' + chosen.includes(x.id) + '"' + (x.text ? ' title="' + esc(x.text) + '"' : '') + '>' + esc(x.label) + '</button>').join('') + '</div>';
+  const note = (text, warn) => '<div class="gr-note' + (warn ? ' warn' : '') + '">' + ic(warn ? 'alert' : 'info') + '<span>' + text + '</span></div>';
+  const rule = r => {
+    const c = d.rules[r.id];
+    let extra = '';
+    if ((r.id === 'harmful' || r.id === 'strict') && !p.ai_available) extra += note('No Forge Cloud model is set up, so this check is skipped until you add one on the <a href="#cloud">Forge Cloud</a> page.', true);
+    if (r.id === 'harmful') extra += '<div class="gr-group">Harm</div>' + picks(p.categories.filter(c => c.group === 'harm'), d.categories, 'gcat') +
+      '<div class="gr-group">Topics some workplaces and schools block</div>' + picks(p.categories.filter(c => c.group !== 'harm'), d.categories, 'gcat') +
+      (d.categories.length ? '' : note('Pick at least one kind of harm to check for.', true));
+    if (r.id === 'strict') extra += note('Uses the kinds of harm picked under Harmful requests.');
+    if (r.id === 'pii_in') extra += picks(p.pii_kinds, d.pii_kinds, 'gkind') + note('These kinds are also used for answers.');
+    if ((r.id === 'words_in' || r.id === 'words_out') && !d.words.length) extra += note('Add words in <b>Blocked words and topics</b> below to use this.');
+    else if (r.id === 'words_in') extra += '<div class="gr-pick gr-mini">' + d.words.slice(0, 8).map(w => '<span>' + esc(w) + '</span>').join('') + (d.words.length > 8 ? '<span>+' + (d.words.length - 8) + ' more</span>' : '') + '</div>';
+    return '<div class="setting gr-rule' + (c.on ? '' : ' off') + '"><div class="grow"><div class="t">' + esc(r.label) + '</div><div class="d">' + esc(r.text) + '</div>' + extra + '</div>' +
+      '<div class="gr-ctl"><div class="seg" role="group" aria-label="What it does">' + r.actions.map(a => '<button data-gact="' + r.id + ':' + a + '" class="' + (c.action === a ? 'on' : '') + '" title="' + esc(GR_ACTIONS[a][1]) + '" aria-pressed="' + (c.action === a) + '">' + GR_ACTIONS[a][0] + '</button>').join('') + '</div>' +
+      '<select class="select gr-scope" data-gscope="' + r.id + '" aria-label="Where ' + esc(r.label) + ' applies">' + GR_SCOPES.map(s => '<option value="' + s[0] + '"' + (c.scope === s[0] ? ' selected' : '') + '>' + s[1] + '</option>').join('') + '</select></div>' +
+      '<button class="switch" role="switch" aria-checked="' + c.on + '" data-gon="' + r.id + '" aria-label="' + esc(r.label) + '"></button></div>';
+  };
+  const on = JSON.parse(g.saved).on;
+  view(head('Guardrails', 'Checks on what people send and what the AI answers, in Agent and Code. Forge Cloud and My key answers all go through this server, so they can\'t be skipped.') +
+    '<div class="card gr-main' + (on ? ' is-on' : '') + '"><div class="card-head"><div><h2>' + ic('shield') + (on ? 'Guardrails are on' : 'Guardrails are off') + '</h2><p>' +
+    (on ? 'Every new answer is checked. People see a “Guardrails on” badge and can open the list of what is checked.' : 'Nothing is checked and people see no badge. Your choices below are kept for when you turn them on.') + '</p></div>' +
+    '<button class="switch" role="switch" aria-checked="' + on + '" id="grOn" aria-label="Guardrails"></button></div>' +
+    opt('admins_skip', 'Admins skip guardrails', 'Admin accounts aren\'t checked, for testing. Off: admins are checked like everyone else.') +
+    opt('hide_local', 'Hide Local models while guardrails are on', 'Local models (Ollama) run on people\'s own computers and never reach this server, so their answers can\'t be checked.') +
+    opt('show_words', 'Show people the blocked words', 'Off: people only see that some words are blocked, not which.') +
+    '<div class="field" style="margin-top:6px"><label for="grNote">Note added when something is blocked</label><input class="input" id="grNote" maxlength="300" placeholder="For example: Ask the IT team if you need this for work." value="' + esc(d.note) + '"><span class="hint">Shown after the reason, for example “Guardrails stopped this request: … ' + esc(d.note || 'Ask the IT team…') + '”</span></div></div>' +
+    '<div class="card"><div class="card-head"><div><h2>Start from a preset</h2><p>Sets every check below. Change anything after, then save.</p></div></div><div class="choice">' +
+    GR_PRESETS.map(x => '<button data-gpreset="' + x[0] + '"><b>' + x[1] + '</b><span>' + x[2] + '</span></button>').join('') + '</div></div>' +
+    '<div class="card"><div class="card-head"><div><h2>What people send</h2><p>Checked before the AI sees it. A blocked message doesn\'t use a Forge Cloud prompt.</p></div></div>' +
+    p.rules.filter(r => r.where === 'in').map(rule).join('') + '</div>' +
+    '<div class="card"><div class="card-head"><div><h2>What the AI answers</h2><p>Checked while the answer is written, also inside code. A blocked answer stops where it is.</p></div></div>' +
+    p.rules.filter(r => r.where === 'out').map(rule).join('') + '</div>' +
+    '<div class="card"><div class="card-head"><div><h2>Blocked words and topics</h2><p>A message with any of these is stopped, and in answers they are hidden (choose above). Whole words, any case: for example a project code name or a competitor.</p></div><span class="chip" id="grCount">' + plural(d.words.length, 'word') + '</span></div>' +
+    '<div class="gr-add"><input class="input" id="grWord" maxlength="2000" placeholder="Type a word or topic, then press Enter" autocomplete="off"><button class="btn" id="grAddWord">' + ic('check') + 'Add</button></div>' +
+    '<div class="field"><span class="hint">Add many at once by separating them with commas.</span></div>' +
+    (d.words.length ? '<div class="gr-pick gr-words">' + d.words.map((w, i) => '<span class="on">' + esc(w) + '<button data-gword-del="' + i + '" aria-label="Remove ' + esc(w) + '" title="Remove">' + ic('x') + '</button></span>').join('') + '</div>' +
+      '<div class="form-foot" style="margin-top:10px"><span class="grow"></span><button class="btn sm" id="grClearWords">Remove all</button></div>'
+      : '<div class="empty" style="margin-top:12px"><b>No blocked words yet</b>Add a word or topic above. It shows here as a badge.</div>') +
+    opt('ai_topics', 'Also catch these topics in other words', 'The AI check also looks for these topics when they are written differently or misspelled, for example \u201cZeus launch date\u201d. Uses the same short Forge Cloud call as Harmful requests.') + '</div>' +
+    '<div class="gr-bar" id="grBar" hidden><span class="grow">' + ic('alert') + 'Unsaved changes</span><button class="btn" id="grUndo">Undo</button><button class="btn primary" id="grSave">Save guardrails</button></div>' +
+    '<div class="card"><div class="card-head"><div><h2>Try it</h2><p>Checks a sample with the settings on this page, saved or not. Nothing is sent to anyone or logged.</p></div></div>' +
+    '<div class="gr-try-top"><div class="seg" role="group" aria-label="Check as"><button data-gwhere="in" class="' + (g.where === 'in' ? 'on' : '') + '">A message someone sends</button><button data-gwhere="out" class="' + (g.where === 'out' ? 'on' : '') + '">An answer from the AI</button></div>' +
+    '<div class="seg" role="group" aria-label="In"><button data-gpurpose="agent" class="' + (g.purpose === 'agent' ? 'on' : '') + '">Agent</button><button data-gpurpose="code" class="' + (g.purpose === 'code' ? 'on' : '') + '">Code</button></div></div>' +
+    '<textarea class="input" id="grText" maxlength="20000" placeholder="For example: Email the report to priya@acme.io and call me on +91 98765 43210">' + esc(g.text) + '</textarea>' +
+    '<div class="form-foot"><span class="grow hint">The AI check uses one short Forge Cloud call.</span><button class="btn primary" id="grTry">' + ic('shield') + 'Check it</button></div><div id="grResult">' + grResultHTML(g.result) + '</div></div>' +
+    grLogHTML(g.log));
+  grPaintDirty();
+  wireGuardrails();
+}
+
+function grResultHTML(r) {
+  if (!r) return '';
+  const ai = r.ai === 'unavailable' ? '<div class="gr-note warn">' + ic('alert') + '<span>The AI check was skipped: no Forge Cloud model answered.</span></div>' : r.ai === 'ran' ? '<div class="gr-note">' + ic('check') + '<span>The AI check ran.</span></div>' : '';
+  if (r.blocked) return '<div class="gr-res err"><b>' + ic('shield') + 'Blocked · ' + esc(r.blocked.label) + '</b><p>' + esc(r.blocked.message) + '</p>' + ai + '</div>';
+  if (!r.events.length) return '<div class="gr-res ok"><b>' + ic('check') + 'Nothing found</b><p>This would go through as it is.</p>' + ai + '</div>';
+  return '<div class="gr-res"><div class="chips">' + r.events.map(e => '<span class="chip ' + GR_DONE[e.action][0] + '">' + GR_DONE[e.action][1] + ' · ' + esc(e.label) + (e.detail ? ' · ' + esc(e.detail) : '') + '</span>').join('') + '</div>' +
+    (r.hidden ? '<pre>' + esc(r.text) + '</pre>' : '<p>Goes through as it is' + (r.events.some(e => e.action === 'warn') ? ', and the person is told it was flagged.' : '.') + '</p>') + ai + '</div>';
+}
+
+function grLogHTML(log) {
+  const day = log.day.by_action;
+  const sum = ['block', 'hide', 'warn'].map(a => '<span class="chip ' + (day[a] ? GR_DONE[a][0] : '') + '">' + GR_DONE[a][1] + ' · ' + fmtNum(day[a] || 0) + '</span>').join('');
+  return '<div class="card"><div class="card-head"><div><h2>What was stopped</h2><p>What the guardrails did, never what people wrote. Last 24 hours:</p><div class="chips" style="margin-top:8px">' + sum + '</div></div>' +
+    '<button class="btn sm" id="grReload">' + ic('refresh') + 'Refresh</button></div>' +
+    (log.items.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>When</th><th>Person</th><th>In</th><th>Guardrail</th><th>What it did</th><th>Found</th></tr></thead><tbody>' +
+      log.items.map(e => '<tr><td class="muted" style="white-space:nowrap" title="' + esc(when(e.created_at)) + '">' + ago(e.created_at) + '</td>' +
+        '<td>' + (e.user_id ? '<a href="#users/' + encodeURIComponent(e.user_id) + '">' + esc(e.user) + '</a>' : esc(e.user)) + '</td>' +
+        '<td>' + (e.purpose === 'code' ? 'Code' : 'Agent') + ' · ' + (e.where === 'out' ? 'answer' : 'message') + '</td><td>' + esc(e.label) + '</td>' +
+        '<td><span class="chip ' + (GR_DONE[e.action] || ['', e.action])[0] + '">' + esc((GR_DONE[e.action] || ['', e.action])[1]) + '</span></td><td class="muted">' + esc(e.detail || '—') + '</td></tr>').join('') +
+      '</tbody></table></div>' + (log.items.length < log.total ? '<div class="pager"><span>' + log.items.length + ' of ' + fmtNum(log.total) + '</span><button class="btn sm" id="grMore">Show older</button></div>' : '')
+      : '<div class="empty"><b>Nothing yet</b>When a guardrail blocks, hides or flags something, it is listed here.</div>') + '</div>';
+}
+
+function wireGuardrails() {
+  const g = S.gr, d = g.draft, again = () => renderGuardrails();
+  $('#grOn').addEventListener('click', async e => {
+    const turnOn = !JSON.parse(g.saved).on;
+    if (turnOn && !await confirmBox('Turn on guardrails?', 'Every new Agent and Code answer is checked with the settings on this page' + (grDirty() ? ', including your unsaved changes' : '') + '. People see a “Guardrails on” badge.', 'Turn on')) return;
+    d.on = turnOn;
+    busy(e.currentTarget, () => grSave(turnOn ? 'Guardrails are on' : 'Guardrails are off. Nothing is checked now.'));
+  });
+  $$('[data-gopt]').forEach(b => b.addEventListener('click', () => { d[b.dataset.gopt] = !d[b.dataset.gopt]; again(); }));
+  $$('[data-gon]').forEach(b => b.addEventListener('click', () => { const r = d.rules[b.dataset.gon]; r.on = !r.on; again(); }));
+  $$('[data-gact]').forEach(b => b.addEventListener('click', () => { const [id, a] = b.dataset.gact.split(':'); d.rules[id].action = a; again(); }));
+  $$('[data-gscope]').forEach(s => s.addEventListener('change', () => { d.rules[s.dataset.gscope].scope = s.value; again(); }));
+  const toggle = (list, id) => { const i = list.indexOf(id); if (i === -1) list.push(id); else list.splice(i, 1); };
+  $$('[data-gcat]').forEach(b => b.addEventListener('click', () => { toggle(d.categories, b.dataset.gcat); d.categories = g.page.categories.map(c => c.id).filter(c => d.categories.includes(c)); again(); }));
+  $$('[data-gkind]').forEach(b => b.addEventListener('click', () => { toggle(d.pii_kinds, b.dataset.gkind); d.pii_kinds = g.page.pii_kinds.map(c => c.id).filter(c => d.pii_kinds.includes(c)); again(); }));
+  $$('[data-gpreset]').forEach(b => b.addEventListener('click', () => {
+    const pr = grCopy(g.page.presets[b.dataset.gpreset]);
+    d.rules = pr.rules; d.categories = pr.categories; d.pii_kinds = pr.pii_kinds;
+    again();
+    toast((b.dataset.gpreset === 'strict' ? 'Strict' : 'Basic') + ' preset set. Save to use it.');
+  }));
+  $('#grNote').addEventListener('input', e => { d.note = e.target.value; grPaintDirty(); });
+  const addWords = () => {
+    const box = $('#grWord'), seen = new Set(d.words.map(w => w.toLowerCase()));
+    const add = box.value.split(/[,\n]/).map(w => w.replace(/\s+/g, ' ').trim().slice(0, 100)).filter(w => w && !seen.has(w.toLowerCase()) && seen.add(w.toLowerCase()));
+    if (!add.length) { box.value = ''; box.focus(); return; }
+    if (d.words.length + add.length > 500) { toast('Up to 500 words and topics.', true); return; }
+    d.words = d.words.concat(add);
+    again();
+    const next = $('#grWord');
+    if (next) next.focus();
+  };
+  $('#grWord').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWords(); } });
+  $('#grAddWord').addEventListener('click', addWords);
+  $$('[data-gword-del]').forEach(b => b.addEventListener('click', () => { d.words.splice(+b.dataset.gwordDel, 1); again(); }));
+  const clearWords = $('#grClearWords');
+  if (clearWords) clearWords.addEventListener('click', () => { d.words = []; again(); });
+  $('#grUndo').addEventListener('click', () => { g.draft = JSON.parse(g.saved); again(); });
+  $('#grSave').addEventListener('click', e => busy(e.currentTarget, () => grSave('Guardrails saved')));
+  $$('[data-gwhere]').forEach(b => b.addEventListener('click', () => { g.where = b.dataset.gwhere; g.text = $('#grText').value; again(); }));
+  $$('[data-gpurpose]').forEach(b => b.addEventListener('click', () => { g.purpose = b.dataset.gpurpose; g.text = $('#grText').value; again(); }));
+  $('#grText').addEventListener('input', e => { g.text = e.target.value; });
+  $('#grTry').addEventListener('click', e => {
+    const text = $('#grText').value;
+    if (!text.trim()) { $('#grText').focus(); return; }
+    busy(e.currentTarget, async () => {
+      try {
+        g.result = await api.admin('POST', '/guardrails/test', { text, where: g.where, purpose: g.purpose, config: d });
+        const box = $('#grResult');
+        if (box) box.innerHTML = grResultHTML(g.result);
+      } catch (err) { fail(err); }
+    });
+  });
+  $('#grReload').addEventListener('click', e => busy(e.currentTarget, async () => {
+    try { g.log = await api.admin('GET', '/guardrails/events?limit=50'); again(); } catch (err) { fail(err); }
+  }));
+  const more = $('#grMore');
+  if (more) more.addEventListener('click', e => busy(e.currentTarget, async () => {
+    try {
+      const next = await api.admin('GET', '/guardrails/events?limit=50&offset=' + g.log.items.length);
+      g.log = Object.assign({}, next, { items: g.log.items.concat(next.items) });
+      again();
+    } catch (err) { fail(err); }
+  }));
+}
+
+async function grSave(message) {
+  const g = S.gr;
+  try {
+    const page = await api.admin('PUT', '/guardrails', g.draft);
+    g.page = page;
+    g.saved = JSON.stringify(page.config);
+    g.draft = grCopy(page.config);
+    toast(message);
+    if (S.view === 'guardrails') renderGuardrails();
+  } catch (e) { fail(e); }
+}
+
 // ---------------------------------------------------------------- system: maintenance and health
 async function loadSystem() {
   const h = await api.admin('GET', '/health');
@@ -1436,6 +1619,7 @@ const ACTIONS = {
   'user.delete': 'Deleted an account', 'key.save': 'Saved a provider key', 'key.test': 'Tested a provider key',
   'key.delete': 'Removed a provider key', 'model.add': 'Added Forge Cloud models', 'model.update': 'Changed a model',
   'model.remove': 'Removed a model', 'model.reorder': 'Reordered models', 'settings.update': 'Changed settings',
+  'guardrails.on': 'Turned on guardrails', 'guardrails.off': 'Turned off guardrails', 'guardrails.update': 'Changed guardrails',
   'maintenance.on': 'Turned maintenance on', 'maintenance.off': 'Turned maintenance off', 'forge_cloud.clear_resting': 'Retried resting models',
   'data.backup': 'Downloaded a backup', 'data.delete': 'Deleted data', 'password_request.dismiss': 'Dismissed a password request',
   'metrics.token_create': 'Made a Grafana token', 'metrics.token_delete': 'Removed the Grafana token',

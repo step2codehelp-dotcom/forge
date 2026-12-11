@@ -161,6 +161,7 @@ class StreamIn(BaseModel):
     run_id: uuid.UUID | None = None
     step: int | None = None
     doc_id: uuid.UUID | None = None   # the long document or the build this answer belongs to (one prompt for all of it)
+    request: str | None = Field(default=None, max_length=20000)   # the person's own words, for the guardrails
 
 
 class KeyIn(BaseModel):
