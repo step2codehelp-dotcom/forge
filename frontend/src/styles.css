@@ -800,3 +800,16 @@ a.brand{color:inherit;text-decoration:none}
 .km-msg.bad{color:var(--err)}
 .km small{font-size:12px;color:var(--text-3)}
 @media (max-width:640px){.kd-key{grid-template-columns:minmax(0,1fr) auto auto auto}.kd-key input{grid-column:1/-1;grid-row:2}}
+
+/* Agent answers: what was made (slides, a spreadsheet, a document) */
+.outcard{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:6px 0 8px;padding:14px 16px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:14px;background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 9%,var(--panel)),var(--panel))}
+.outcard .oc-ic{width:40px;height:40px;flex:none;border-radius:10px;display:grid;place-items:center;background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
+.outcard .oc-ic svg.i{width:20px;height:20px}
+.outcard .oc-t{flex:1;min-width:180px}
+.outcard .oc-t b{display:block;font-size:14.5px;font-weight:620;color:var(--text);line-height:1.3}
+.outcard .oc-t small{font-size:12.5px;color:var(--text-3)}
+.outcard .oc-act{display:flex;gap:6px;flex-wrap:wrap}
+.out-text{margin:2px 0 4px}
+.out-text>summary{cursor:pointer;font-size:12.5px;color:var(--text-3);padding:4px 0;width:max-content}
+.out-text>summary:hover{color:var(--text-2)}
+.out-text[open]>summary{margin-bottom:6px}

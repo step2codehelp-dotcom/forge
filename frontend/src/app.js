@@ -157,6 +157,9 @@ function defaultModelId() {
 }
 function fixModelChoice() {
   const m = modelList().find(x => x.id === S.modelId);
+  // Your keys and the Forge Cloud models are known only once the server's list arrives, so a saved
+  // choice of one of them is kept until then instead of being replaced by Forge Cloud on every reload.
+  if (!m && !catalog.loaded && /^(key|forge):/.test(S.modelId || '')) return;
   if (!m || (m.mode === 'platform' && catalog.loaded && !catalog.platform.available)) S.modelId = defaultModelId();
 }
 async function loadCatalog() {
@@ -181,7 +184,7 @@ const isCur = chat => !!chat && chat.id === S.cur;
 function newWS(mode) {
   return { tab: mode === 'code' ? 'editor' : 'slides', files: {}, order: [], active: null, term: [], tests: null,
     slides: [], slideIdx: 0, slidesTitle: '', doc: '', docWriting: false, sheet: null, sources: [], device: 'desktop', previewKey: 0, termBusy: false,
-    drafts: {}, changed: [], pvErrors: [], template: null, checks: null };
+    drafts: {}, changed: [], pvErrors: [], template: null, checks: null, outFrom: null };
 }
 function createChat(mode) {
   const c = { id: uid(), title: 'New chat', mode: mode, created: Date.now(), messages: [], ws: newWS(mode) };
@@ -300,7 +303,7 @@ function slidesDocument(slides, title) {
   return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' +
     'body{margin:0;background:#e9e9ef;padding:24px;font-family:system-ui,sans-serif}' +
     '.stage{max-width:960px;margin:0 auto 24px;aspect-ratio:16/9;background:#fff;border-radius:10px;position:relative;overflow:hidden;container-type:inline-size;box-shadow:0 4px 20px rgba(0,0,0,.08)}' +
-    SLIDE_CSS + '@media print{body{padding:0;background:#fff}.stage{box-shadow:none;border-radius:0;margin:0;break-after:page}}</style></head><body>' +
+    SLIDE_CSS + '@media print{@page{size:landscape;margin:10mm}html,body{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{padding:0;background:#fff}.stage{box-shadow:none;border-radius:0;margin:0 auto;break-after:page;break-inside:avoid}}</style></head><body>' +
     slides.map((s, i) => '<div class="stage">' + slideHTML(s, i, slides.length) + '</div>').join('') + '</body></html>';
 }
 
@@ -874,13 +877,108 @@ async function runLive(ctx) {
   if (ctx.stopReason === 'refusal') msg.note = 'The model declined this request.';
   else if (ctx.stopReason === 'max_tokens' || ctx.stopReason === 'length') msg.note = 'The answer hit the length limit and was cut off.';
   if (!msg.text.trim()) { if (!msg.note) msg.note = 'The model returned an empty answer.'; renderMsg(chat, msg); return; }
-  const slides = parseSlides(msg.text, 'Made with Forge · ' + model.name);
-  const table = slides ? null : parseTable(msg.text);
-  ws.doc = msg.text;
-  if (slides) await step(ctx, { label: 'Building ' + slides.length + ' slides', detail: 'create_slides()' }, 300, () => { ws.slides = slides; ws.slideIdx = 0; ws.slidesTitle = slides[0].title; setTab(chat, 'slides'); });
-  else if (table) await step(ctx, { label: 'Building the spreadsheet', detail: table.rows.length + ' rows × ' + table.cols.length + ' columns' }, 300, () => { ws.sheet = table; setTab(chat, 'sheet'); });
-  else await step(ctx, { label: 'Saving the document', detail: 'write_doc()' }, 250, () => setTab(chat, 'document'));
+  const footer = 'Made with Forge · ' + model.name;
+  const slides = parseSlides(msg.text, footer);
+  const table = slides ? null : sheetFrom(msg.text);
+  const isDoc = !slides && !table && looksLikeDocument(msg.text);
+  if (slides || table || isDoc) { ws.doc = msg.text; ws.outFrom = msg.id; }
+  if (slides) {
+    await step(ctx, { label: 'Building ' + slides.length + ' slides', detail: 'create_slides()' }, 300, () => { ws.slides = slides; ws.slideIdx = 0; ws.slidesTitle = slides[0].title; setTab(chat, 'slides'); });
+    msg.output = outputMeta(msg.text, footer, slides, null);
+  } else if (table) {
+    await step(ctx, { label: 'Building the spreadsheet', detail: table.rows.length + ' rows × ' + table.cols.length + ' columns' }, 300, () => { ws.sheet = table; setTab(chat, 'sheet'); });
+    msg.output = outputMeta(msg.text, footer, null, table);
+  } else if (isDoc) {
+    await step(ctx, { label: 'Saving the document', detail: 'write_doc()' }, 250, () => setTab(chat, 'document'));
+    msg.output = outputMeta(msg.text, footer, null, null);
+  }
+  // A deliverable opens in the workspace by itself (on wide screens; narrow ones use the card's Open).
+  if (msg.output && isCur(chat) && window.innerWidth > 1000) $('#content').classList.remove('nows');
+  renderMsg(chat, msg);
   scheduleSave();
+}
+// A short chat reply stays a reply; a long or structured answer is a document.
+function looksLikeDocument(t) { return t.length > 1500 || (t.length > 400 && /^#{1,2}\s+\S/m.test(t)); }
+// The answer's table, named after its # title (or "Spreadsheet"), so the Excel file gets that name.
+function sheetFrom(text) {
+  const t = parseTable(text);
+  if (t) t.title = /^#\s+/m.test(text) ? docTitle(text) : 'Spreadsheet';
+  return t;
+}
+function outputMeta(text, footer, slides, table) {
+  if (slides) return { kind: 'slides', title: slides[0].title, n: slides.length, footer: footer };
+  if (table) return { kind: 'sheet', title: table.title, n: table.rows.length, cols: table.cols.length };
+  return { kind: 'document', title: docTitle(text), words: text.split(/\s+/).filter(Boolean).length };
+}
+// Answers saved before cards existed get one too, worked out once from their text.
+function guessOutput(chat, m) {
+  if (chat.mode !== 'agent' || m.role !== 'ai' || !m.live || m.kind || m.output !== undefined || !m.text || m.error || m.paused) return;
+  const footer = 'Made with Forge · ' + (m.modelLabel || getModel(m.model).name);
+  const slides = parseSlides(m.text, footer), table = slides ? null : sheetFrom(m.text);
+  m.output = slides || table || looksLikeDocument(m.text) ? outputMeta(m.text, footer, slides, table) : null;
+}
+
+// ---- What an Agent answer made: a card in the chat (Open, PowerPoint / Excel / Word, PDF), rebuilt from
+// that message's own text, so an older card opens and downloads its own deck, not the latest one.
+const OUTPUT_KINDS = { slides: ['slides', 'Slides', 'PowerPoint', 'slides'], sheet: ['table', 'Spreadsheet', 'Excel', 'sheet'], document: ['doc', 'Document', 'Word', 'document'] };
+function outputCardHTML(m) {
+  const o = m.output, k = OUTPUT_KINDS[o.kind];
+  const meta = o.kind === 'slides' ? plural(o.n, 'slide') : o.kind === 'sheet' ? plural(o.n, 'row') + ' × ' + plural(o.cols, 'column') : 'about ' + o.words.toLocaleString() + ' words';
+  const dl = (fmt, label) => '<button class="mini" data-act="out-dl" data-id="' + m.id + '" data-fmt="' + fmt + '">' + ic('download') + ' ' + label + '</button>';
+  return '<div class="outcard"><span class="oc-ic">' + ic(k[0]) + '</span><div class="oc-t"><b>' + esc(o.title) + '</b><small>' + k[1] + ' · ' + esc(meta) + '</small></div>' +
+    '<div class="oc-act"><button class="mini primary" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>' +
+    dl('office', k[2]) + (o.kind === 'sheet' ? dl('csv', 'CSV') : dl('pdf', 'PDF')) + '</div></div>';
+}
+function outputOf(chat, m) {
+  const ws = chat.ws, o = m.output;
+  if (ws.outFrom === m.id) return { slides: ws.slides, title: ws.slidesTitle, sheet: ws.sheet, doc: ws.doc };   // keeps edits
+  if (o.kind === 'slides') { const sl = parseSlides(m.text, o.footer); return { slides: sl, title: sl ? sl[0].title : o.title, doc: m.text }; }
+  if (o.kind === 'sheet') return { sheet: sheetFrom(m.text), doc: m.text };
+  return { doc: m.text };
+}
+function openOutput(chat, m) {
+  const ws = chat.ws, o = outputOf(chat, m), k = OUTPUT_KINDS[m.output.kind];
+  if (ws.outFrom !== m.id) {
+    if (o.slides) { ws.slides = o.slides; ws.slideIdx = 0; ws.slidesTitle = o.title; }
+    if (o.sheet) ws.sheet = o.sheet;
+    ws.doc = o.doc; ws.outFrom = m.id;
+  }
+  openPane(); setTab(chat, k[3]); scheduleSave();
+}
+function downloadOutput(chat, m, fmt) {
+  const o = outputOf(chat, m), kind = m.output.kind;
+  if (kind === 'slides' && o.slides) {
+    const title = o.title || 'Slides';
+    if (fmt === 'pdf') printPdf(slidesDocument(o.slides, title));
+    else exportFile(() => exportPptx(o.slides, title), safeName(title, 'slides') + '.pptx');
+  } else if (kind === 'sheet' && o.sheet) {
+    if (fmt === 'csv') download(safeName(o.sheet.title, 'spreadsheet') + '.csv', sheetCSV(o.sheet), 'text/csv;charset=utf-8');
+    else exportFile(() => exportXlsx(sheetForExport(o.sheet)), safeName(o.sheet.title, 'spreadsheet') + '.xlsx');
+  } else if (o.doc) {
+    if (fmt === 'pdf') printPdf(docDocument(o.doc));
+    else exportFile(() => exportDocx(o.doc, docTitle(o.doc)), safeName(docTitle(o.doc), 'document') + '.docx');
+  } else toast('Couldn\'t rebuild this from the answer');
+}
+// PDF: the browser's own print window, where "Save as PDF" is one of the printers.
+function printPdf(html) {
+  const f = document.createElement('iframe');
+  f.setAttribute('aria-hidden', 'true');
+  f.style.cssText = 'position:fixed;left:-10000px;top:0;width:1100px;height:800px;border:0';
+  f.onload = () => setTimeout(() => {
+    try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { toast('Couldn\'t open the print window'); }
+    setTimeout(() => f.remove(), 60000);
+  }, 300);
+  f.srcdoc = html;
+  document.body.appendChild(f);
+  toast('In the print window, choose \u201cSave as PDF\u201d');
+}
+function docDocument(doc) {
+  return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>' + esc(docTitle(doc)) + '</title><style>' +
+    'body{font:15px/1.6 Georgia,"Times New Roman",serif;color:#1a1a1a;max-width:720px;margin:32px auto;padding:0 24px}' +
+    'h1{font-size:28px;line-height:1.2;margin:0 0 16px}h2{font-size:20px;margin:28px 0 8px}h3{font-size:16px;margin:20px 0 6px}' +
+    'table{border-collapse:collapse;margin:12px 0}td,th{border:1px solid #c9c9c9;padding:4px 8px;text-align:left}a{color:#1a4fd6}' +
+    'button{display:none}pre{white-space:pre-wrap;background:#f4f4f4;padding:10px;border-radius:6px}' +
+    '@page{margin:18mm}@media print{body{margin:0;max-width:none;padding:0}}</style></head><body>' + md(doc) + '</body></html>';
 }
 
 // ---------------------------------------------------------------- Code mode agent (plan section 8)
@@ -1650,12 +1748,14 @@ function msgHTML(chat, m) {
     if (m.checked) h += '<div class="dk-checks">' + ic('check') + '<span>' + inlineMd(m.checked) + '</span></div>';
   } else if (m.kind === 'forgemd') {
     h += DK.enabled ? DK.forgeHTML(chat, m) : (m.text ? '<div class="md">' + answerHTML(m.text) + '</div>' : '');
+  } else if (!running && !m.streaming && (guessOutput(chat, m), m.output)) {
+    h += outputCardHTML(m) + '<details class="out-text"><summary>Show the full text</summary><div class="md">' + md(m.text) + '</div></details>';
   } else if (m.text) h += '<div class="md">' + withCursor(md(m.text + (m.streaming ? CUR : ''), { codeCard: chat.mode === 'code' })) + '</div>';
   if (DK.enabled) h += DK.chatApprovalHTML(chat, m);
   if (m.error) h += '<div class="errbox">' + ic('alert') + '<span>' + esc(m.error) + '</span></div>';
   if (m.paused && !running && !(m.kind === 'run' && m.run)) h += pausedHTML(m);
   if (!running && m.text) h += '<div class="msg-actions"><button class="mini ghost" data-act="copy-msg" data-id="' + m.id + '">' + ic('copy') + ' Copy</button>' +
-    '<button class="mini ghost only-narrow" data-act="open-ws">' + ic(chat.mode === 'code' ? 'eye' : 'panelR') + (chat.mode === 'code' ? ' Open preview' : ' Open workspace') + '</button></div>';
+    (m.output ? '' : '<button class="mini ghost only-narrow" data-act="open-ws">' + ic(chat.mode === 'code' ? 'eye' : 'panelR') + (chat.mode === 'code' ? ' Open preview' : ' Open workspace') + '</button>') + '</div>';
   return h + '</div>';
 }
 function pausedHTML(m) {
@@ -1907,7 +2007,7 @@ function renderSlides(body, chat) {
   const n = ws.slides.length, i = Math.min(Math.max(ws.slideIdx, 0), n - 1);
   ws.slideIdx = i;
   body.innerHTML = '<div class="toolbar"><span class="tb-title">' + esc(ws.slidesTitle || 'Slides') + '</span><span class="spacer"></span>' +
-    '<button class="mini" data-act="present">' + ic('max') + ' Present</button><button class="mini" data-act="dl-pptx">' + ic('download') + ' PowerPoint</button><button class="mini ghost" data-act="dl-slides" title="Download as a web page">HTML</button></div>' +
+    '<button class="mini" data-act="present">' + ic('max') + ' Present</button><button class="mini" data-act="dl-pptx">' + ic('download') + ' PowerPoint</button><button class="mini" data-act="pdf-slides">' + ic('download') + ' PDF</button><button class="mini ghost" data-act="dl-slides" title="Download as a web page">HTML</button></div>' +
     '<div class="slides-view"><div class="stage">' + slideHTML(ws.slides[i], i, n) + '</div>' +
     '<div class="slide-nav"><button class="icon-btn" data-act="slide-prev" aria-label="Previous slide">' + ic('chevL') + '</button><span>' + (i + 1) + ' / ' + n + '</span><button class="icon-btn" data-act="slide-next" aria-label="Next slide">' + ic('chevR') + '</button></div>' +
     '<div class="thumbs">' + ws.slides.map((s, k) => '<div class="thumb ' + (k === i ? 'on' : '') + '" data-act="slide" data-i="' + k + '" title="Slide ' + (k + 1) + '">' + slideHTML(s, k, n) + '</div>').join('') + '</div></div>';
@@ -1918,7 +2018,7 @@ function renderDoc(body, chat) {
   const ws = chat.ws;
   if (!ws.doc) { body.innerHTML = emptyPane('doc', 'No document yet', 'Ask for a report, a brief or any write-up and it appears here.'); return; }
   body.innerHTML = '<div class="toolbar"><span class="tb-title">' + esc(docTitle(ws.doc)) + '</span><span class="spacer"></span>' +
-    '<button class="mini" data-act="copy-doc">' + ic('copy') + ' Copy</button><button class="mini" data-act="dl-md">' + ic('download') + ' Markdown</button><button class="mini" data-act="dl-doc">' + ic('download') + ' Word</button></div>' +
+    '<button class="mini" data-act="copy-doc">' + ic('copy') + ' Copy</button><button class="mini" data-act="dl-md">' + ic('download') + ' Markdown</button><button class="mini" data-act="dl-doc">' + ic('download') + ' Word</button><button class="mini" data-act="pdf-doc">' + ic('download') + ' PDF</button></div>' +
     '<div class="doc-view" id="docView"><div class="paper md">' + withCursor(md(ws.doc + (ws.docWriting ? CUR : ''))) + '</div></div>';
   if (ws.docWriting) { const v = $('#docView'); v.scrollTop = v.scrollHeight; }
 }
@@ -2552,6 +2652,10 @@ function onClick(e) {
     case 'dl-slides': download('slides.html', slidesDocument(ws.slides, ws.slidesTitle || 'Slides'), 'text/html;charset=utf-8'); break;
     case 'copy-doc': copyText(ws.doc); break;
     case 'dl-md': download('document.md', ws.doc, 'text/markdown;charset=utf-8'); break;
+    case 'pdf-doc': if (ws.doc) printPdf(docDocument(ws.doc)); break;
+    case 'pdf-slides': if (ws.slides.length) printPdf(slidesDocument(ws.slides, ws.slidesTitle || 'Slides')); break;
+    case 'out-open': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.output) openOutput(chat, m); break; }
+    case 'out-dl': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.output) downloadOutput(chat, m, t.dataset.fmt); break; }
     case 'dl-doc': if (ws.doc) exportFile(() => exportDocx(ws.doc, docTitle(ws.doc)), safeName(docTitle(ws.doc), 'document') + '.docx'); break;
     case 'dl-csv': if (ws.sheet) download('spreadsheet.csv', sheetCSV(ws.sheet), 'text/csv;charset=utf-8'); break;
     case 'add-row': if (ws.sheet) { ws.sheet.rows.push(ws.sheet.cols.map(c => c.type === 'num' ? 0 : '')); renderWorkspace(); scheduleSave(); } break;
