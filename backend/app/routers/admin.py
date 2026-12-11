@@ -176,6 +176,8 @@ class SettingsPatch(BaseModel):
     # Estimated price of Forge Cloud models without their own, in US dollars per million tokens.
     price_in: float | None = Field(default=None, ge=0, le=10_000)
     price_out: float | None = Field(default=None, ge=0, le=10_000)
+    auto_delete: bool | None = None
+    auto_delete_days: Literal[30, 60, 90] | None = None
 
 
 @router.get("/settings")
@@ -199,10 +201,12 @@ def patch_settings(body: SettingsPatch, admin: User = Depends(require_admin), db
         return before
     after = appsettings.save(changes)
     pricing.clear_cache()
+    if "auto_delete" in changes:
+        audit(db, admin, "auto_delete.on" if changes["auto_delete"] else "auto_delete.off", days=after["auto_delete_days"])
     if "maintenance" in changes:
         audit(db, admin, "maintenance.on" if changes["maintenance"] else "maintenance.off",
               message=after["maintenance_message"][:200])
-    rest = {k: {"from": before.get(k), "to": v} for k, v in changes.items() if k != "maintenance"}
+    rest = {k: {"from": before.get(k), "to": v} for k, v in changes.items() if k not in ("maintenance", "auto_delete")}
     if rest:
         audit(db, admin, "settings.update", changes=rest)
     db.commit()

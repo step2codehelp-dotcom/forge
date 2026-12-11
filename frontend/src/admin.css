@@ -492,3 +492,11 @@ textarea.mono-soft{font-family:var(--mono);font-size:12.5px;line-height:1.55;min
 .gr-words button{display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:none;color:var(--text-3);cursor:pointer}
 .gr-words button:hover{background:rgba(255,112,112,.14);color:var(--err)}
 .gr-words button svg{width:13px;height:13px}
+
+/* Auto-delete on Limits and access */
+.ad-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:4px}
+.ad-label{font-size:13px;color:var(--text-2)}
+.ad-now{display:flex;gap:8px;align-items:flex-start;margin:14px 0 0;font-size:13px;color:var(--text-2)}
+.ad-now svg.i{width:15px;height:15px;flex:none;margin-top:1px;color:var(--text-3)}
+.ad-now b{color:var(--text)}
+.ad-row .seg button{white-space:nowrap}

@@ -3,16 +3,16 @@ import json
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import delete, select, update
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
 from ..deps import get_current_user
-from ..models import AgentRun, Chat, Message, Project, ProjectVersion, RunStep, User, utcnow
+from ..models import Chat, Message, Project, ProjectVersion, User, utcnow
 from ..schemas import ChatIn, ChatOut, ChatPatch, MessageIn, MessageOut
-from ..storage import delete_project
+from ..storage import remove_chat
 
 router = APIRouter(prefix="/api/chats", tags=["chats"])
 settings = get_settings()
@@ -35,7 +35,14 @@ def _rename_project(db: Session, chat: Chat) -> None:
 
 @router.get("", response_model=list[ChatOut])
 def list_chats(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return db.scalars(select(Chat).where(Chat.user_id == user.id).order_by(Chat.updated_at.desc())).all()
+    rows = db.execute(select(Chat, Project.updated_at).outerjoin(Project, Project.id == Chat.project_id)
+                      .where(Chat.user_id == user.id).order_by(Chat.updated_at.desc())).all()
+    out = []
+    for chat, project_changed in rows:
+        # The last change to the chat or its files: auto-delete counts from it.
+        chat.changed_at = max(chat.updated_at, project_changed) if project_changed else chat.updated_at
+        out.append(chat)
+    return out
 
 
 @router.post("", response_model=ChatOut, status_code=status.HTTP_201_CREATED)
@@ -100,20 +107,8 @@ def update_chat(chat_id: uuid.UUID, body: ChatPatch, user: User = Depends(get_cu
 @router.delete("/{chat_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_chat(chat_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     chat = own_chat(db, user, chat_id)
-    project = db.get(Project, chat.project_id) if chat.project_id else None
-    # Everything the chat holds goes: its messages, and its agent runs (the request, plan and steps).
-    runs = db.scalars(select(AgentRun.id).where(AgentRun.chat_id == chat.id)).all()
-    if runs:
-        db.execute(update(ProjectVersion).where(ProjectVersion.run_id.in_(runs)).values(run_id=None))
-        db.execute(delete(RunStep).where(RunStep.run_id.in_(runs)))
-        db.execute(delete(AgentRun).where(AgentRun.id.in_(runs)))
-    db.execute(delete(Message).where(Message.chat_id == chat.id))
-    db.delete(chat)
-    db.flush()
-    if project is not None:
-        others = db.scalar(select(Chat.id).where(Chat.project_id == project.id).limit(1))
-        if others is None:
-            delete_project(db, project)
+    # Everything the chat holds goes: its messages, its agent runs (the request, plan and steps) and its project.
+    remove_chat(db, chat)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

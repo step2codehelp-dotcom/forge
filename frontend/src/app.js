@@ -61,6 +61,7 @@ const ICONS = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   panelR: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/>',
   panelL: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
   key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M15 8l2 2"/>',
@@ -202,6 +203,7 @@ async function loadCatalog() {
   } catch (e) { return false; }
   fixModelChoice();
   renderTop();
+  renderHistory();   // auto-delete's note and countdowns come with the catalog
   renderMaintenance();
   if ($('#settingsModal').classList.contains('open')) renderKeys();
   return true;
@@ -1970,12 +1972,37 @@ const HISTORY_GROUPS = [
   { mode: 'code', label: 'Projects', add: 'New project', empty: 'Apps and sites you build in Code mode, with their files and folders.' },
   { mode: 'agent', label: 'Chats', add: 'New chat', empty: 'Research, slides, documents and spreadsheets from Agent mode.' }
 ];
+// Auto-delete (the admin turns it on): chats and projects nobody changes for 30, 60 or 90 days are deleted
+// once a day. The sidebar says so, and a chat with a week or less left shows a countdown; clicking it keeps it.
+const DAY_MS = 86400000;
+const autoDelete = () => (catalog.auto_delete && catalog.auto_delete.on ? catalog.auto_delete.days : 0);
+function daysLeft(c) {
+  const days = autoDelete();
+  if (!days || !c.messages.length || c.running) return null;
+  return Math.max(0, Math.ceil(((c.updated || c.created || Date.now()) + days * DAY_MS - Date.now()) / DAY_MS));
+}
+function soonHTML(c) {
+  const left = daysLeft(c);
+  if (left == null || left > 7) return '';
+  const when = left <= 1 ? 'today or tomorrow' : 'in ' + left + ' days';
+  const what = c.mode === 'code' ? 'project' : 'chat';
+  return '<button class="hsoon" data-act="keep-chat" data-id="' + c.id + '" title="Nobody changed this ' + what + ' for a while, so it is deleted ' + when + '. Click to keep it." aria-label="Deletes ' + when + '. Keep it">' +
+    ic('clock') + (left <= 1 ? '1d' : left + 'd') + '</button>';
+}
+async function keepChat(id) {
+  const c = S.chats.find(x => x.id === id); if (!c) return;
+  try {
+    await hooks.api.upsertChat({ id: c.id, title: String(c.title || 'New chat').slice(0, 200), mode: c.mode, project_id: c.projectId || null });
+    c.updated = Date.now(); renderHistory(); scheduleSave();
+    toast('Kept. It counts from today again.');
+  } catch (e) { toast(e && e.offline ? 'You\'re offline. Try again when you\'re back online.' : 'Couldn\'t keep it: ' + ((e && e.message) || e)); }
+}
 function renderHistory() {
   const item = c => {
     const title = c.mode === 'code' && c.title === 'New chat' ? 'New project' : c.title;
     return '<div class="hitem ' + (c.id === S.cur ? 'on' : '') + '" data-act="chat" data-id="' + c.id + '" title="' + esc(title) + '">' +
       (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : 'sparkles')) +
-      '<span class="t">' + esc(title) + '</span>' +
+      '<span class="t">' + esc(title) + '</span>' + soonHTML(c) +
       '<button class="del" data-act="del-chat" data-id="' + c.id + '" title="Delete" aria-label="Delete ' + esc(title) + '">' + ic('trash') + '</button></div>';
   };
   const code = cur().mode === 'code', g = HISTORY_GROUPS[code ? 0 : 1];
@@ -1983,7 +2010,8 @@ function renderHistory() {
   $('#history').innerHTML = '<section class="hgroup" aria-label="' + g.label + '"><div class="side-label hg-head"><span>' + g.label + '</span>' +
     (list.length ? '<span class="hg-n">' + list.length + '</span>' : '') +
     '<button class="hg-add" data-act="new-chat" data-mode="' + g.mode + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
-    (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') + '</section>';
+    (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') +
+    (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + (code ? 'Projects' : 'Chats') + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>';
   const nb = $('.newchat'); if (nb) nb.innerHTML = ic('plus') + (code ? 'New project' : 'New chat');
 }
 function renderTop() {
@@ -3141,6 +3169,7 @@ function onClick(e) {
     case 'new-chat': $('#content').classList.remove('wsfocus'); newChat(t.dataset.mode); break;
     case 'chat': $('#content').classList.remove('wsfocus'); switchChat(t.dataset.id); break;
     case 'del-chat': e.stopPropagation(); deleteChat(t.dataset.id); break;
+    case 'keep-chat': e.stopPropagation(); keepChat(t.dataset.id); break;
     case 'mode': setMode(t.dataset.mode); break;
     case 'picker': openModelMenu(); break;
     case 'pick-model': S.modelId = t.dataset.id; openModelMenu(false); renderTop(); renderMessages(); scheduleSave(); break;

@@ -321,7 +321,7 @@ async function load() {
     if (v === 'overview') await loadOverview();
     else if (v === 'cloud') await loadCloud();
     else if (v === 'users') await (S.userId ? loadUserDetail(S.userId) : loadUsers());
-    else if (v === 'access') renderAccess();
+    else if (v === 'access') await loadAccess();
     else if (v === 'guardrails') await loadGuardrails();
     else if (v === 'database') await loadDatabase();
     else if (v === 'system') await loadSystem();
@@ -1106,6 +1106,35 @@ function clearDialog(t) {
 }
 
 // ---------------------------------------------------------------- limits and access
+// Auto-delete: how many chats and projects it would delete with the days shown, and its last run.
+let autoDel = null, adDays = null;
+async function loadAccess() {
+  autoDel = await api.admin('GET', '/auto-delete' + (adDays ? '?days=' + adDays : ''));
+  if (S.view === 'access') renderAccess();
+}
+const adCount = w => plural(w.chats, 'chat') + ' and ' + plural(w.projects, 'project');
+function autoDeleteHTML(a) {
+  const d = autoDel, on = !!a.auto_delete, shown = d.for_days, last = d.last_run;
+  const lastText = last && last.at ? 'Last run ' + agoText(last.at) + ': deleted ' + adCount(last) + (last.more ? ', and more are left for the next run' : '') + '.' : on ? 'It hasn\'t run yet. The first run is within the hour.' : '';
+  return '<div class="card" id="autoDelete"><div class="card-head"><div><h2>Auto-delete</h2><p>Deletes chats and projects nobody changed for a while, with their messages and files. It runs once a day. People see a note in the app, and anything with a week or less left shows a countdown they can click to keep it.</p></div>' +
+    '<button class="switch" role="switch" id="adSwitch" aria-checked="' + on + '" aria-label="Auto-delete"></button></div>' +
+    '<div class="ad-row"><span class="ad-label">Delete after</span><div class="seg" role="group" aria-label="Delete after">' + [30, 60, 90].map(x => '<button data-ad-days="' + x + '" class="' + (x === shown ? 'on' : '') + '" aria-pressed="' + (x === shown) + '">' + x + ' days</button>').join('') + '</div></div>' +
+    '<p class="ad-now">' + ic('trash') + '<span>' + (on && shown === d.days ? 'The next run deletes ' : 'With ' + shown + ' days, a run now would delete ') + '<b>' + adCount(d.would_delete) + '</b> that nobody changed for ' + shown + ' days.</span></p>' +
+    (lastText || on ? '<div class="form-foot"><span class="grow hint">' + esc(lastText) + '</span>' + (on ? '<button class="btn" id="adRun">' + ic('refresh') + 'Run now</button>' : '') + '</div>' : '') + '</div>';
+}
+async function saveAutoDelete(changes, msg) {
+  const days = changes.auto_delete_days || adDays || S.settings.auto_delete_days;
+  const turningOn = changes.auto_delete === true || (S.settings.auto_delete && changes.auto_delete_days && changes.auto_delete_days < S.settings.auto_delete_days);
+  if (turningOn) {
+    const w = days === autoDel.for_days ? autoDel.would_delete : (await api.admin('GET', '/auto-delete?days=' + days)).would_delete;
+    const n = w.chats + w.projects;
+    if (!await confirmBox(changes.auto_delete ? 'Turn on auto-delete?' : 'Delete after ' + days + ' days?',
+      (n ? 'The next run deletes ' + adCount(w) + ' that nobody changed for ' + days + ' days. They can\'t be brought back, except from a database backup. ' : 'Nothing is old enough to delete right now. ') +
+      'After that it runs once a day.', changes.auto_delete ? 'Turn on' : 'Save', !!n)) return;
+  }
+  adDays = null;
+  await saveSettings(changes, msg);
+}
 function renderAccess() {
   const a = S.settings;
   if (!a) throw new Error('Couldn\'t load the settings. Reload the page.');
@@ -1121,7 +1150,8 @@ function renderAccess() {
     '<div class="card"><div class="card-head"><div><h2>What people can use</h2><p>Changes apply at once, to everyone.</p></div></div>' +
     tog('allow_byok', 'Their own provider keys (My key)', 'People can add their own OpenAI, Anthropic or other keys. They pay their provider; Forge limits don\'t apply.') +
     tog('allow_local', 'Local models', 'Shows Ollama and other models running on people\'s own computers. Their browser talks to those models directly, so this hides the option rather than blocking it.') +
-    tog('test_model', 'Forge test model', 'Instant made-up answers for trying Forge out. Costs nothing and uses no quota.') + '</div>');
+    tog('test_model', 'Forge test model', 'Instant made-up answers for trying Forge out. Costs nothing and uses no quota.') + '</div>' +
+    (autoDel ? autoDeleteHTML(a) : ''));
   $('#saveLimits').addEventListener('click', e => busy(e.currentTarget, () => {
     const body = {};
     LIMIT_FIELDS.forEach(f => { const v = $('#d_' + f[0]).value.trim(); body[f[0]] = v === '' ? null : Number(v); });
@@ -1129,6 +1159,23 @@ function renderAccess() {
   }));
   $$('[data-signup]').forEach(b => b.addEventListener('click', () => { if (a.signup !== b.dataset.signup) saveSettings({ signup: b.dataset.signup }, b.dataset.signup === 'open' ? 'Anyone can sign up now' : 'Only you create accounts now'); }));
   $$('.switch[data-key]').forEach(b => b.addEventListener('click', () => busy(b, () => saveSettings({ [b.dataset.key]: !a[b.dataset.key] }, 'Saved'))));
+  if (!autoDel) return;
+  $('#adSwitch').addEventListener('click', e => busy(e.currentTarget, () => saveAutoDelete(a.auto_delete ? { auto_delete: false } : { auto_delete: true, auto_delete_days: autoDel.for_days },
+    a.auto_delete ? 'Auto-delete is off' : 'Auto-delete is on')));
+  $$('[data-ad-days]').forEach(b => b.addEventListener('click', () => {
+    const days = +b.dataset.adDays;
+    if (days === autoDel.for_days) return;
+    if (a.auto_delete) busy(b, () => saveAutoDelete({ auto_delete_days: days }, 'Deletes after ' + days + ' days now'));
+    else { adDays = days; busy(b, loadAccess); }   // off: only shows what it would delete
+  }));
+  const run = $('#adRun');
+  if (run) run.addEventListener('click', e => busy(e.currentTarget, async () => {
+    try {
+      const r = await api.admin('POST', '/auto-delete/run');
+      toast(r.chats + r.projects ? 'Deleted ' + adCount(r) : 'Nothing was old enough to delete');
+      await loadAccess();
+    } catch (err) { fail(err); }
+  }));
 }
 
 // ---------------------------------------------------------------- guardrails
@@ -1674,7 +1721,8 @@ const ACTIONS = {
   'key.delete': 'Removed a provider key', 'model.add': 'Added Forge Cloud models', 'model.update': 'Changed a model',
   'model.remove': 'Removed a model', 'model.reorder': 'Reordered models', 'settings.update': 'Changed settings',
   'guardrails.on': 'Turned on guardrails', 'guardrails.off': 'Turned off guardrails', 'guardrails.update': 'Changed guardrails',
-  'maintenance.on': 'Turned maintenance on', 'maintenance.off': 'Turned maintenance off', 'forge_cloud.clear_resting': 'Retried resting models',
+  'maintenance.on': 'Turned maintenance on', 'maintenance.off': 'Turned maintenance off',
+  'auto_delete.on': 'Turned auto-delete on', 'auto_delete.off': 'Turned auto-delete off', 'auto_delete.run': 'Auto-delete ran', 'auto_delete.run_now': 'Ran auto-delete', 'forge_cloud.clear_resting': 'Retried resting models',
   'data.backup': 'Downloaded a backup', 'data.delete': 'Deleted data', 'password_request.dismiss': 'Dismissed a password request',
   'metrics.token_create': 'Made a Grafana token', 'metrics.token_delete': 'Removed the Grafana token',
   'monitoring.dashboard': 'Changed the Grafana link', 'errors.fixed': 'Marked an error fixed', 'errors.clear': 'Cleared the error log'

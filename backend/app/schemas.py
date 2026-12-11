@@ -69,6 +69,7 @@ class ChatOut(BaseModel):
     project_id: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
+    changed_at: datetime | None = None   # in the list: the newest change to the chat or its project
 
 
 class MessageIn(BaseModel):

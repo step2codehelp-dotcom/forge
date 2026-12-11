@@ -77,6 +77,8 @@ def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         "guardrails": guard,
         "maintenance": bool(a["maintenance"]),
         "maintenance_message": a["maintenance_message"],
+        # Chats and projects nobody changes for this many days are deleted (the app shows a note and a countdown).
+        "auto_delete": {"on": True, "days": a["auto_delete_days"]} if a["auto_delete"] else {"on": False},
         "search": search.provider_name() is not None,
         "providers": [provider_json(p) for p in registry.ALL] if a["allow_byok"] else [],
     }

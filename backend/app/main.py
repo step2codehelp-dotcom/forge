@@ -9,12 +9,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from . import __version__, bootstrap, errorlog, metrics, monitoring
+from . import __version__, autodelete, bootstrap, errorlog, metrics, monitoring
 from .config import get_settings
 from .db import engine
 from .ai import gateway, registry
 from .routers import (
-    admin, admin_data, admin_feedback, admin_guardrails, admin_monitor, ai, auth, chats, feedback, keys, monitor, projects, runs,
+    admin, admin_autodelete, admin_data, admin_feedback, admin_guardrails, admin_monitor, ai, auth, chats, feedback, keys, monitor, projects, runs,
     search,
 )
 
@@ -42,7 +42,9 @@ async def lifespan(_app: FastAPI):
         wanted = settings.gateway_preload and bool(registry.env_platform_models())
     if wanted:
         gateway.preload_in_background()
+    cleanup = asyncio.create_task(autodelete.keep_running())
     yield
+    cleanup.cancel()
 
 
 app = FastAPI(title="Forge API", version=__version__, lifespan=lifespan,
@@ -115,4 +117,5 @@ app.include_router(admin_data.router)
 app.include_router(admin_monitor.router)
 app.include_router(admin_guardrails.router)
 app.include_router(admin_feedback.router)
+app.include_router(admin_autodelete.router)
 app.include_router(monitor.router)

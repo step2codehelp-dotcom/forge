@@ -108,7 +108,7 @@ export function createSync(api, user) {
       Object.keys(old).forEach(p => { if (!(p in fh)) deleted.push(p); });
       if (!Object.keys(changed).length && !deleted.length) return true;
       await api.saveVersion(s.projectId, { files: changed, deleted: deleted, run_id: runId || null });
-      s.files = fh; saveSnap();
+      s.files = fh; saveSnap(); chat.updated = Date.now();
       return true;
     });
     fileSaves.set(id, job);
@@ -137,7 +137,7 @@ export function createSync(api, user) {
       r = await api.upsertChat(body);
     }
     const s = snap.chats[c.id] || (snap.chats[c.id] = { meta: '', projectId: null, msgs: {}, files: {} });
-    s.meta = op.h; s.projectId = r.project_id; c.projectId = r.project_id;
+    s.meta = op.h; s.projectId = r.project_id; c.projectId = r.project_id; c.updated = Date.now();
   }
   async function apply(op) {
     if (op.kind === 'chat') {
@@ -145,7 +145,7 @@ export function createSync(api, user) {
     } else if (op.kind === 'msg') {
       const s = snap.chats[op.chat.id]; if (!s) return;
       await api.saveMessage(op.chat.id, op.payload);
-      s.msgs[op.payload.id] = op.h;
+      s.msgs[op.payload.id] = op.h; op.chat.updated = Date.now();
     } else if (op.kind === 'files') {
       await saveFiles(op.chat, op.files, null, null);
     } else if (op.kind === 'delete') {
@@ -190,6 +190,7 @@ export function createSync(api, user) {
     ws.active = pws && pws.active && pws.active in files ? pws.active : (order.indexOf('index.html') >= 0 ? 'index.html' : (order[0] || null));
     return {
       id: c.id, title: c.title, mode: c.mode, created: Date.parse(c.created_at) || Date.now(), projectId: c.project_id,
+      updated: Date.parse(c.changed_at || c.updated_at) || Date.now(),   // auto-delete counts from the last change
       messages: msgs.map(m => Object.assign({}, m.meta || {}, { id: m.id, role: m.role, text: m.content, model: m.model || undefined })),
       ws: ws
     };

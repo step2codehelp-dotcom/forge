@@ -3,14 +3,14 @@ import hashlib
 import uuid
 
 from fastapi import HTTPException, status
-from sqlalchemy import delete, exists, func, select
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .models import FileBlob, Project, ProjectVersion, VersionFile, utcnow
+from .models import AgentRun, Chat, FileBlob, Message, Project, ProjectVersion, RunStep, VersionFile, utcnow
 
 settings = get_settings()
 
@@ -152,6 +152,26 @@ def delete_project(db: Session, project: Project) -> None:
     db.delete(project)
     db.flush()
     gc_blobs(db, shas)
+
+
+def remove_chat(db: Session, chat: Chat) -> bool:
+    """Delete a chat with its messages and agent runs, and its project when no other chat uses it. Callers commit.
+    Returns True when the project went too."""
+    project = db.get(Project, chat.project_id) if chat.project_id else None
+    runs = db.scalars(select(AgentRun.id).where(AgentRun.chat_id == chat.id)).all()
+    if runs:
+        db.execute(update(ProjectVersion).where(ProjectVersion.run_id.in_(runs)).values(run_id=None))
+        db.execute(delete(RunStep).where(RunStep.run_id.in_(runs)))
+        db.execute(delete(AgentRun).where(AgentRun.id.in_(runs)))
+    db.execute(delete(Message).where(Message.chat_id == chat.id))
+    db.delete(chat)
+    db.flush()
+    if project is not None:
+        others = db.scalar(select(Chat.id).where(Chat.project_id == project.id).limit(1))
+        if others is None:
+            delete_project(db, project)
+            return True
+    return False
 
 
 def count_versions(db: Session, project_id: uuid.UUID) -> int:

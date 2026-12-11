@@ -886,3 +886,11 @@ a.brand{color:inherit;text-decoration:none}
 .rw-chip{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--line-2);background:var(--panel);color:var(--text-2)}
 .rw-chip:hover{border-color:var(--text-3);color:var(--text)}
 .rw-chip.on{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-text)}
+
+/* Auto-delete: the note under the sidebar list, and the countdown on a chat that is deleted soon */
+.hg-note{display:flex;gap:7px;align-items:flex-start;margin:8px 0 0;padding:0 10px;font-size:11.5px;line-height:1.45;color:var(--text-3)}
+.hg-note svg.i{width:13px;height:13px;flex:none;margin-top:1px}
+.hsoon{display:inline-flex;align-items:center;gap:3px;flex:none;height:20px;padding:0 6px;border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);border-radius:999px;background:var(--warn-bg);color:var(--warn);font-size:11px;font-weight:600;cursor:pointer}
+.hsoon svg.i{width:11px;height:11px}
+.hsoon:hover{border-color:var(--warn)}
+.hsoon:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
