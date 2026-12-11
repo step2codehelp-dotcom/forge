@@ -44,6 +44,7 @@ const ICONS = {
   home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
   stop: '<rect x="7" y="7" width="10" height="10" rx="1.5"/>',
@@ -268,7 +269,7 @@ function paintKeyUsage() {
 function refreshQuota() { hooks.api.aiQuota().then(setQuota).catch(() => { /* offline */ }); }
 
 // ---------------------------------------------------------------- app state
-const S = { chats: [], cur: null, modelId: 'forge:auto', theme: 'dark', shared: [] };   // shared: what others shared with you
+const S = { chats: [], cur: null, modelId: 'forge:auto', theme: 'dark', shared: [], teams: [] };   // shared: what others shared with you; teams: yours
 let sharedOpen = null;   // the shared chat on screen (view only); never in S.chats, so it is never saved or synced
 const cur = () => S.chats.find(c => c.id === S.cur) || (sharedOpen && sharedOpen.id === S.cur ? sharedOpen : undefined);
 const isCur = chat => !!chat && chat.id === S.cur;
@@ -969,6 +970,7 @@ async function* gatewayStream(o) {
   if (m.mode === 'byok') body.provider = m.provider;
   if (o.runId) { body.run_id = o.runId; if (o.step != null) body.step = o.step; }
   if (o.docId) body.doc_id = o.docId;   // the parts of one long document count as one Forge Cloud prompt
+  if (o.chat && isTeamChat(o.chat)) body.chat_id = o.chat.id;   // counts for the team too (numbers only)
   if (o.request) body.request = String(o.request).slice(0, 20000);   // what the guardrails check in Code
   let r;
   try { r = await hooks.api.streamAI(body, o.signal); } catch (e) {
@@ -1154,7 +1156,7 @@ async function streamAnswer(ctx, o) {
   let sThink = null, sGen = o.compact ? s1 : null, started = false, added = 0;
   ctx.stopReason = null;
   const opts = {
-    model: model, apiId: o.apiId, system: o.system, purpose: 'agent', messages: o.messages, signal: ctx.ac.signal, docId: o.docId, guardMsg: msg,
+    model: model, apiId: o.apiId, system: o.system, purpose: 'agent', messages: o.messages, signal: ctx.ac.signal, docId: o.docId, guardMsg: msg, chat: chat,
     onStop: r => { ctx.stopReason = r; },
     onOpen: () => { if (o.compact) return; endStep(ctx, s1); sThink = addStep(ctx, { label: 'Thinking', detail: model.name }); },
     onInfo: (label, detail) => { if (!o.compact && s1.status === 'running') { s1.label = label; s1.detail = detail; renderMsg(chat, msg); } },
@@ -1393,7 +1395,7 @@ async function streamModel(ctx, o) {
   ctx.stopReason = null;
   const gen = (model.mode === 'local' || model.onPc ? localStream : gatewayStream)({
     model: model, apiId: apiId, system: o.system, purpose: 'code', runId: o.runId, step: o.step, docId: ctx.groupId,
-    request: ctx.guardRequest, guardMsg: msg,
+    request: ctx.guardRequest, guardMsg: msg, chat: chat,
     messages: [{ role: 'user', content: o.prompt }], signal: ctx.ac.signal,
     onStop: r => { ctx.stopReason = r; },
     onUsage: u => { usage = u; },
@@ -1884,7 +1886,13 @@ function savePlanEdit(chat, id) {
 
 // ---------------------------------------------------------------- sending
 function send(text, opts) {
-  const chat = cur(), o = opts || {};
+  const chat = cur();
+  // A team's chat: one AI change at a time, so take its lock first (Send waits while someone else works).
+  if (isTeamChat(chat) && !chat.readOnly && !chat.running && String(text || '').trim()) return teamSend(chat, text, opts);
+  return sendNow(text, opts, chat);
+}
+function sendNow(text, opts, target) {
+  const chat = target || cur(), o = opts || {};
   text = (text || '').trim();
   if (chat.running || chat.readOnly) return;
   if (!text) { showCompErr('Type a message first.'); $('#input').focus(); return; }
@@ -1904,11 +1912,20 @@ function send(text, opts) {
     }
   }
   chat.messages.push(am);
-  if (!o.request) { const input = $('#input'); input.value = ''; autosize(); }
+  if (!o.request && isCur(chat)) { const input = $('#input'); input.value = ''; autosize(); }
   launch(chat, am, new Ctx(chat, am, model, false), run);
 }
 function modelLabel(m) { return m.mode === 'byok' ? m.providerName + ' · ' + m.name : m.mode === 'local' ? sourceName(m) + ' · ' + m.model : m.name; }
 function launch(chat, am, ctx, run) {
+  const team = isTeamChat(chat) && !!hooks.api.chatLock;
+  if (team && !tstate(chat).held) {
+    // Continuing, approving or fixing in a team's chat: the same one-at-a-time rule as Send.
+    const inner = run;
+    run = async c => {
+      if (!(await takeLock(chat))) throw new Error(lockText(chat) + ' Try again when they\'re done.');
+      return inner(c);
+    };
+  }
   chat.running = ctx;
   renderHistory(); renderMessages(); renderTabs(); updateComposer();
   const t0 = Date.now();
@@ -1932,6 +1949,7 @@ function launch(chat, am, ctx, run) {
     renderMsg(chat, am); renderHistory();
     if (isCur(chat)) { updateComposer(); renderTabs(); if (['editor', 'run', 'document'].includes(chat.ws.tab)) renderWorkspace(); }
     scheduleSave();
+    if (team) dropLock(chat);
   });
 }
 // Continue a paused answer or build with whichever model is selected now.
@@ -1994,12 +2012,15 @@ function renderShareState(chat) {
   const bar = $('#roBar');
   if (bar) {
     bar.hidden = !ro;
-    if (ro) bar.innerHTML = ic('eye') + '<span><b>View only</b> · shared with you by ' + esc(chat.owner || 'someone') + '. ' +
-      (chat.mode === 'code' ? 'You can look at the files and the preview.' : 'You can read it and open or download its documents, slides and sheets.') + '</span>' +
-      '<button class="mini ghost" data-act="shared" data-id="' + chat.id + '" title="Load the latest version">' + ic('refresh') + ' Refresh</button>';
+    const team = isTeamChat(chat);
+    if (ro) bar.innerHTML = ic('eye') + '<span><b>View only</b> · ' + (team ? 'in ' + esc(teamName(chat.teams[0])) + ', shared by ' : 'shared with you by ') + esc(chat.owner || 'someone') + '. ' +
+      (chat.mode === 'code' ? 'You can look at the files and the preview.' : 'You can read it and open or download its documents, slides and sheets.') +
+      (team ? ' Ask the team\'s admin for “Can edit” to change it.' : '') + '</span>' +
+      '<button class="mini ghost" data-act="' + (team ? 'team-refresh' : 'shared') + '" data-id="' + chat.id + '" title="Load the latest version">' + ic('refresh') + ' Refresh</button>';
   }
   const btn = $('#shareBtn');
-  if (btn) btn.hidden = ro || !canShare() || !chat.messages.length;
+  if (btn) btn.hidden = ro || !mineChat(chat) || !(canShare() || canTeams()) || !chat.messages.length;
+  renderTeamBar(chat);
   // Leaving a shared chat: the address bar goes back to the app (on start-up, the link waits for the catalog).
   if (!ro && sharedOpen && /^#share\//.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
 }
@@ -2045,6 +2066,7 @@ async function openShared(id) {
   }
 }
 function noAccess(message) {
+  modalKind = 'message';
   $('#shareTitle').textContent = message ? 'Sharing is off' : 'Ask the owner for access';
   $('#shareSub').textContent = '';
   $('#shareBody').innerHTML = '<div class="share-none">' + ic('lock') + '<p>' + (message ? esc(message) :
@@ -2053,28 +2075,56 @@ function noAccess(message) {
   $('#shareModal').classList.add('open');
 }
 let sharePeople = [], shareBusy = false;
+let shareTeams = null;
 async function openShare() {
   const chat = cur();
-  if (!chat || chat.readOnly || !canShare()) return;
+  if (!chat || chat.readOnly || !mineChat(chat) || !(canShare() || canTeams())) return;
   const code = chat.mode === 'code';
+  modalKind = 'share';
   $('#shareTitle').textContent = 'Share “' + shorten(chat.title === 'New chat' && code ? 'New project' : chat.title, 48) + '”';
-  $('#shareSub').textContent = code ? 'View only: people you add see the files and the preview.' : 'View only: people you add can read this chat and its documents, slides and sheets.';
-  sharePeople = null; renderShare();
+  $('#shareSub').textContent = canTeams() ? 'Work on it with a team, or let one person view it.'
+    : code ? 'View only: people you add see the files and the preview.' : 'View only: people you add can read this chat and its documents, slides and sheets.';
+  sharePeople = canShare() ? null : []; shareTeams = canTeams() ? null : []; renderShare();
   $('#shareModal').classList.add('open');
   // The chat must be on the server, with its latest messages and files, before anyone opens it.
   const ok = (await hooks.ensureChat(chat)) && (!hooks.flush || await hooks.flush());
-  try { sharePeople = (await hooks.api.sharePeople(chat.id)).people; }
-  catch (e) { sharePeople = []; shareError(e); }
+  await Promise.all([
+    canShare() ? hooks.api.sharePeople(chat.id).then(r => { sharePeople = r.people; }, e => { sharePeople = []; shareError(e); }) : null,
+    canTeams() ? hooks.api.chatTeams(chat.id).then(r => { shareTeams = r.teams; }, e => { shareTeams = []; shareError(e); }) : null
+  ]);
   if (!ok) shareError({ message: 'This chat isn\'t saved to the server yet, so the link won\'t open for anyone. Check your connection and try again.' });
   renderShare();
-  const inp = $('#shareEmail'); if (inp) inp.focus();
+  const inp = $('#shareEmail'); if (inp && !shareTeams) inp.focus();
 }
-function closeShare() { $('#shareModal').classList.remove('open'); }
+let modalKind = '';   // what the dialog shows: share, teams or a message
+function closeShare() { $('#shareModal').classList.remove('open'); modalKind = ''; }
 function shareError(e) { const el = $('#shareErr'); if (el) el.textContent = (e && e.message) || String(e); else toast((e && e.message) || String(e)); }
+function shareTeamsHTML() {
+  if (!canTeams()) return '';
+  const list = shareTeams;
+  return '<div class="share-sec"><b>' + ic('users') + 'Work on it with a team</b><small>People with “Can edit” can change it and those with “Can view” can read it. Each person uses their own Forge Cloud prompts or key.</small></div>' +
+    '<div class="share-people">' + (list == null ? '<p class="share-empty">Loading…</p>' : !list.length
+      ? '<p class="share-empty">You\'re not in a team yet. <a role="button" tabindex="0" data-act="teams">Create or join a team</a>.</p>'
+      : list.map(t => '<div class="share-person"><span class="sp-av team">' + esc(t.name.charAt(0).toUpperCase()) + '</span><span class="sp-t"><b>' + esc(t.name) + '</b><small>' + plural(t.members, 'person', 'people') + '</small></span>' +
+        '<button class="btn' + (t.shared ? ' on' : '') + '" data-act="share-team" data-id="' + t.id + '" aria-pressed="' + !!t.shared + '">' + (t.shared ? ic('check') + 'Shared' : ic('plus') + 'Share') + '</button></div>').join('')) + '</div>' +
+    (canShare() ? '<div class="share-sec"><b>' + ic('eye') + 'Or let one person view it</b><small>View only, by email.</small></div>' : '');
+}
+async function shareTeamToggle(teamId) {
+  const chat = cur(), t = (shareTeams || []).find(x => x.id === teamId);
+  if (!chat || !t || !mineChat(chat)) return;
+  try {
+    if (t.shared) await hooks.api.chatTeamRemove(chat.id, teamId); else await hooks.api.chatTeamAdd(chat.id, teamId);
+    t.shared = !t.shared;
+    const ids = shareTeams.filter(x => x.shared).map(x => x.id);
+    if (ids.length) chat.teams = ids; else delete chat.teams;
+    renderShare(); renderHistory(); renderTop(); scheduleSave(); watchLive();
+    toast(t.shared ? 'Shared with ' + t.name + '. It shows under the team in their sidebar.' : t.name + ' can\'t see it any more.');
+  } catch (e) { shareError(e); }
+}
 function renderShare() {
-  const chat = cur(); if (!chat || chat.readOnly) return;
+  const chat = cur(); if (!chat || chat.readOnly || modalKind !== 'share') return;
   const code = chat.mode === 'code', people = sharePeople;
-  $('#shareBody').innerHTML =
+  $('#shareBody').innerHTML = shareTeamsHTML() + (!canShare() ? '<div class="share-err" id="shareErr" role="alert"></div>' :
     '<form class="share-add" id="shareForm"><input class="input" type="email" id="shareEmail" placeholder="friend@example.com" aria-label="Email of the person to add" autocomplete="off" required>' +
     '<button class="btn primary" type="submit"' + (shareBusy ? ' disabled' : '') + '>' + ic('plus') + ' Give access</button></form>' +
     '<div class="share-err" id="shareErr" role="alert"></div>' +
@@ -2084,7 +2134,7 @@ function renderShare() {
         '<button class="icon-btn" data-act="share-remove" data-email="' + esc(p.email) + '" title="Remove access" aria-label="Remove access for ' + esc(p.email) + '">' + ic('x') + '</button></div>').join('')) + '</div>' +
     '<div class="share-link"><input class="input" readonly value="' + esc(shareLink(chat)) + '" aria-label="Link"><button class="btn" data-act="share-copy">' + ic('copy') + ' Copy link</button></div>' +
     '<p class="share-note">Forge doesn\'t send emails: send this link yourself, on WhatsApp, email or anywhere. It opens only for the people above, after they sign in with that email. Anyone else sees “Ask the owner for access”.' +
-    (code ? ' They can\'t change or download the project, but anyone who can see code can still copy it by hand.' : ' They can\'t change anything.') + '</p>';
+    (code ? ' They can\'t change or download the project, but anyone who can see code can still copy it by hand.' : ' They can\'t change anything.') + '</p>');
 }
 async function shareAdd(email) {
   const chat = cur(); if (!chat || chat.readOnly || shareBusy) return;
@@ -2106,6 +2156,320 @@ async function shareRemove(email) {
   } catch (e) { shareError(e); }
 }
 function copyShareLink() { const chat = cur(); if (chat && !chat.readOnly) copyText(shareLink(chat)); }
+
+// ---------------------------------------------------------------- teams
+// People make teams themselves and invite others with a code or link. Chats and projects stay private until
+// their owner shares them with a team (the Share dialog). "Can edit" members continue them; "Can view" members
+// read them. Whoever presses Send uses their own prompts or key. One AI change at a time: the app takes the
+// chat's lock before it sends and renews it while it works. The others see who is changing it and on what step,
+// the files update as each step is saved, and their Send waits until it's done.
+const canTeams = () => !!(hooks.api && hooks.api.teams) && !hooks.user.local;
+const ROLE_NAME = { admin: 'Admin', edit: 'Can edit', view: 'Can view' };
+const mineChat = c => !c.role || c.role === 'owner';
+const isTeamChat = c => !!(c && c.teams && c.teams.length && canTeams());
+const teamName = id => (S.teams.find(t => t.id === id) || {}).name || 'your team';
+const joinLink = code => WEB_ORIGIN.replace(/\/$/, '') + '/app/#join/' + code;
+// What isn't saved with the chat: who holds its lock, our renewal timer, a message waiting to be sent.
+const TEAM_LIVE = new Map();
+const tstate = c => { let t = TEAM_LIVE.get(c.id); if (!t) TEAM_LIVE.set(c.id, (t = { lock: null, held: false, beat: 0, waiting: null, trying: false })); return t; };
+const lockedByOther = c => !!(c && TEAM_LIVE.has(c.id) && TEAM_LIVE.get(c.id).lock && !TEAM_LIVE.get(c.id).held);
+function lockText(chat) {
+  const l = tstate(chat).lock;
+  return (l ? l.by : 'Someone') + ' is changing this ' + (chat.mode === 'code' ? 'project' : 'chat') + ' right now.';
+}
+function lockNote(chat) {
+  const am = chat.running && chat.running.msg, steps = (am && am.steps) || [];
+  const s = steps.filter(x => x.status === 'running').pop() || steps[steps.length - 1];
+  return s ? shorten(s.label + (s.detail ? ': ' + s.detail : ''), 190) : (chat.mode === 'code' ? 'Starting a change' : 'Writing an answer');
+}
+// A chat that arrived while the app runs gets the workspace fields the app expects (as when it starts).
+function prepChat(c) {
+  c.ws = Object.assign(newWS(c.mode), c.ws || {}, { drafts: {}, pvErrors: [] });
+  if (!Array.isArray(c.ws.changed)) c.ws.changed = [];
+  c.messages.forEach(m => { if (m.role === 'ai') m.streaming = false; });
+  return c;
+}
+function loadTeams() {
+  if (!canTeams()) return Promise.resolve();
+  return hooks.api.teams().then(r => { S.teams = r.teams || []; renderHistory(); renderTop(); }).catch(() => { /* offline */ });
+}
+// Bring in chats shared with your teams since the app started, and drop the ones you can't see any more.
+let pulling = null;
+function teamPull() {
+  if (!canTeams() || !hooks.fetchChat) return Promise.resolve();
+  if (pulling) return pulling;
+  pulling = (async () => {
+    let list;
+    try { list = await hooks.api.listChats(); } catch (e) { return; }
+    const ids = new Set(list.map(c => c.id));
+    let changed = false;
+    for (const c of list) {
+      const local = S.chats.find(x => x.id === c.id);
+      if (local) {
+        const teams = c.teams || [], was = JSON.stringify([local.teams || [], local.role || 'owner']);
+        if (was !== JSON.stringify([teams, c.role || 'owner'])) {
+          if (teams.length) local.teams = teams; else delete local.teams;
+          if (c.role && c.role !== 'owner') { local.role = c.role; local.owner = c.owner; local.readOnly = c.role === 'view'; }
+          changed = true;
+        }
+      } else if (c.role && c.role !== 'owner') {
+        try { S.chats.push(prepChat(await hooks.fetchChat(c.id))); changed = true; } catch (e) { /* try again next time */ }
+      }
+    }
+    const gone = S.chats.filter(c => !mineChat(c) && !ids.has(c.id));
+    if (gone.length) {
+      S.chats = S.chats.filter(c => !gone.includes(c));
+      if (!S.chats.length) createChat('code');
+      if (gone.some(c => c.id === S.cur)) { S.cur = S.chats[0].id; destroyEditor(); toast('You don\'t have access to that any more.'); }
+      changed = true;
+    }
+    if (changed) { S.chats.sort((a, b) => b.created - a.created); renderAll(); scheduleSave(); }
+  })().finally(() => { pulling = null; });
+  return pulling;
+}
+// ---- one change at a time
+async function takeLock(chat) {
+  const t = tstate(chat);
+  const r = await hooks.api.chatLock(chat.id, chat.running ? lockNote(chat) : '');
+  t.lock = r.lock && !r.lock.you ? r.lock : null;
+  t.held = !!r.held;
+  clearInterval(t.beat);
+  if (t.held) t.beat = setInterval(() => {
+    if (!t.held) { clearInterval(t.beat); return; }
+    hooks.api.chatLock(chat.id, lockNote(chat)).then(x => { if (!x.held) { t.held = false; clearInterval(t.beat); } }).catch(() => { /* renewed next time */ });
+  }, 20000);
+  if (isCur(chat)) renderTeamBar(chat);
+  return t.held;
+}
+async function dropLock(chat) {
+  const t = tstate(chat);
+  if (!t.held) return;
+  t.held = false; clearInterval(t.beat);
+  try { if (hooks.flush) await hooks.flush(); await hooks.api.chatUnlock(chat.id); } catch (e) { /* it runs out in a minute */ }
+}
+function teamSend(chat, text, opts) {
+  const t = tstate(chat);
+  if (t.waiting || t.held) return;
+  t.waiting = { text: String(text), opts: opts || {} };
+  if (!(opts && opts.request)) { $('#input').value = ''; autosize(); }
+  renderTeamBar(chat);
+  tryTeamSend(chat);
+}
+async function tryTeamSend(chat) {
+  const t = tstate(chat), w = t.waiting;
+  if (!w || t.trying) return;
+  t.trying = true;
+  try {
+    if (!(await takeLock(chat))) return;   // someone else is changing it: the live check tries again when they're done
+    // Catch up with their changes first, so the AI works on the latest files.
+    if (hooks.flush) await hooks.flush();
+    if (await hooks.fetchChat(chat.id, chat).catch(() => false)) { if (isCur(chat)) { renderMessages(); renderWorkspace(); } }
+    t.waiting = null;
+    sendNow(w.text, w.opts, chat);
+    if (!chat.running) dropLock(chat);
+  } catch (e) {
+    t.waiting = null;
+    if (isCur(chat) && !$('#input').value) { $('#input').value = w.text; autosize(); }
+    toast('Couldn\'t send: ' + ((e && e.message) || e));
+  } finally { t.trying = false; if (isCur(chat)) renderTeamBar(chat); }
+}
+function teamCancel() {
+  const chat = cur(), t = tstate(chat);
+  if (!t.waiting) return;
+  if (!$('#input').value) { $('#input').value = t.waiting.text; autosize(); }
+  t.waiting = null; renderTeamBar(chat); $('#input').focus();
+}
+function renderTeamBar(chat) {
+  const bar = $('#teamBar'); if (!bar) return;
+  const t = TEAM_LIVE.get(chat.id), other = lockedByOther(chat), w = t && t.waiting;
+  bar.hidden = !isTeamChat(chat) || !(other || w);
+  if (bar.hidden) return;
+  const what = chat.mode === 'code' ? 'project' : 'chat';
+  bar.innerHTML = '<span class="spin"></span><span class="tb-t">' + (other ? '<span><b>' + esc(t.lock.by) + '</b> is changing this ' + what + '…</span>' +
+    (t.lock.note ? '<small>' + esc(t.lock.note) + '</small>' : '') : '<b>Sending…</b>') +
+    (w ? '<small>Your message sends when they\'re done: “' + esc(shorten(w.text, 90)) + '”</small>' : chat.readOnly ? '' : '<small>You can watch. Send waits until they\'re done.</small>') + '</span>' +
+    (w ? '<button class="mini ghost" data-act="team-cancel">Cancel</button>' : '');
+}
+// ---- watching a team's chat: who is changing it, and its latest messages and files
+let liveTimer = 0, liveBusy = false, liveTicks = 0;
+function watchLive() { clearInterval(liveTimer); liveTimer = setInterval(liveTick, 4000); }
+async function liveTick() {
+  const chat = cur();
+  // About once a minute: teams and what was shared with them (new work shows without reloading).
+  if (!document.hidden && canTeams() && ++liveTicks % 15 === 0) loadTeams().then(teamPull);
+  if (liveBusy || document.hidden || !isTeamChat(chat) || !hooks.api.chatLive) return;
+  liveBusy = true;
+  try { await applyLive(chat, await hooks.api.chatLive(chat.id)); }
+  catch (e) { if (e && (e.status === 404 || e.status === 403)) teamPull(); }
+  finally { liveBusy = false; }
+}
+async function applyLive(chat, l) {
+  const t = tstate(chat), before = JSON.stringify(t.lock);
+  t.lock = l.lock && !l.lock.you ? l.lock : null;
+  if (!l.lock || !l.lock.you) { if (t.held && !chat.running) { t.held = false; clearInterval(t.beat); } }
+  if (before !== JSON.stringify(t.lock) && isCur(chat)) {
+    renderTeamBar(chat);
+    if (ED && chat.mode === 'code') ED.api.setReadOnly(!!chat.running || !!chat.readOnly || lockedByOther(chat));
+  }
+  if (Date.parse(l.changed_at) !== Date.parse(chat.serverAt) && !chat.running && !t.held) await refreshTeamChat(chat, false);
+  if (t.waiting && !t.lock) tryTeamSend(chat);
+}
+async function refreshTeamChat(chat, asked) {
+  if (!chat || !hooks.fetchChat || chat.running || (hooks.pending && hooks.pending(chat))) return;
+  try {
+    const changed = await hooks.fetchChat(chat.id, chat);
+    if (changed && isCur(chat)) { renderMessages(); renderTabs(); renderWorkspace(); renderHistory(); }
+    if (asked) toast(changed ? 'Loaded the latest version' : 'This is the latest version');
+  } catch (e) {
+    if (e && (e.status === 404 || e.status === 403)) teamPull();
+    else if (asked) toast('Couldn\'t load it: ' + ((e && e.message) || e));
+  }
+}
+// ---- the Teams dialog: your teams, create, join; one team's invite, people and shared work
+let teamView = { kind: 'list' }, teamData = null;
+function teamError(e) { const el = $('#shareErr'); if (el) el.textContent = (e && e.message) || String(e); else toast((e && e.message) || String(e)); }
+function openTeams(view) {
+  if (!canTeams()) { toast('Teams need a Forge account on the server.'); return; }
+  modalKind = 'teams'; teamView = view; teamData = null;
+  $('#shareModal').classList.add('open');
+  renderTeams();
+  if (view.kind === 'list') loadTeams().then(renderTeams);
+  else if (view.kind === 'team') loadTeam(view.id);
+}
+function loadTeam(id) {
+  return hooks.api.team(id).then(d => { if (teamView.kind === 'team' && teamView.id === id) { teamData = d; renderTeams(); } })
+    .catch(e => { if (e && e.status === 404) { loadTeams(); teamPull(); openTeams({ kind: 'list' }); toast('That team is gone, or you\'re not in it any more.'); } else teamError(e); });
+}
+function renderTeams() {
+  if (modalKind !== 'teams') return;
+  const title = $('#shareTitle'), sub = $('#shareSub'), body = $('#shareBody');
+  if (teamView.kind === 'join') {
+    const info = teamView.info;
+    title.textContent = info ? 'Join “' + info.name + '”?' : 'Join a team';
+    sub.textContent = info ? plural(info.members, 'person is', 'people are') + ' in it.' : '';
+    body.innerHTML = '<div class="share-err" id="shareErr" role="alert"></div>' + (info
+      ? '<p class="share-note">You\'ll join with “' + ROLE_NAME[info.role] + '”: you can ' + (info.role === 'view' ? 'read' : 'read and change') + ' the chats and projects people share with the team. ' +
+        'Your own chats and projects stay private until you share them. Whoever presses Send uses their own Forge Cloud prompts or key.</p>' +
+        '<div class="tm-foot"><button class="btn ghost" data-act="close-share">Not now</button><button class="btn primary" data-act="team-join" data-code="' + esc(teamView.code) + '">' + ic('users') + ' Join the team</button></div>'
+      : '<p class="share-empty">' + (teamView.error ? esc(teamView.error) : 'Loading…') + '</p>');
+    return;
+  }
+  if (teamView.kind === 'list') {
+    title.textContent = 'Teams';
+    sub.textContent = 'Work on chats and projects together.';
+    body.innerHTML = '<div class="share-people tm-list">' + (S.teams.length ? S.teams.map(t =>
+      '<button class="share-person tm-row" data-act="team-open" data-id="' + t.id + '"><span class="sp-av team">' + esc(t.name.charAt(0).toUpperCase()) + '</span><span class="sp-t"><b>' + esc(t.name) + '</b><small>' +
+      plural(t.members, 'person', 'people') + ' · ' + ROLE_NAME[t.role] + '</small></span>' + ic('chevR') + '</button>').join('')
+      : '<p class="share-empty">You\'re not in a team yet. Create one and invite people, or join one with its invite code.</p>') + '</div>' +
+      '<div class="share-sec"><b>' + ic('plus') + 'Create a team</b><small>You\'ll be its admin: you invite people and choose what they can do.</small></div>' +
+      '<form class="share-add" id="teamCreateForm"><input class="input" id="teamName" maxlength="80" placeholder="Team name, such as Class 10 B" aria-label="Team name" autocomplete="off" required>' +
+      '<button class="btn primary" type="submit">Create</button></form>' +
+      '<div class="share-sec"><b>' + ic('users') + 'Join a team</b><small>Paste the invite link or type the code the team\'s admin sent you.</small></div>' +
+      '<form class="share-add" id="teamJoinForm"><input class="input" id="teamCode" placeholder="Invite code or link" aria-label="Invite code or link" autocomplete="off" required>' +
+      '<button class="btn" type="submit">Join</button></form>' +
+      '<div class="share-err" id="shareErr" role="alert"></div>' +
+      '<p class="share-note">Your chats and projects stay private until you share them with a team (the Share button at the top of a chat). Whoever presses Send uses their own Forge Cloud prompts or their own key: keys are never shared.</p>';
+    return;
+  }
+  const d = teamData, admin = d && d.role === 'admin';
+  title.textContent = d ? d.name : 'Team';
+  sub.textContent = d ? plural(d.members.length, 'person', 'people') + ' · you: ' + ROLE_NAME[d.role] : '';
+  if (!d) { body.innerHTML = '<button class="mini ghost tm-back" data-act="teams">' + ic('chevL') + ' All teams</button><p class="share-empty">Loading…</p>'; return; }
+  const link = admin ? joinLink(d.invite_code) : '';
+  body.innerHTML = '<button class="mini ghost tm-back" data-act="teams">' + ic('chevL') + ' All teams</button>' +
+    '<div class="share-err" id="shareErr" role="alert"></div>' +
+    (admin ? '<div class="share-sec"><b>' + ic('link') + 'Invite people</b><small>Send this link (or the code) yourself, on WhatsApp, email or anywhere. Anyone with it can join.</small></div>' +
+      '<div class="share-link"><input class="input" readonly value="' + esc(link) + '" aria-label="Invite link"><button class="btn" data-act="team-copy" data-link="' + esc(link) + '">' + ic('copy') + ' Copy link</button></div>' +
+      '<div class="tm-code"><span>Code <b>' + esc(d.invite_code) + '</b></span><span class="tm-jr">People who join get<span class="seg sm" role="group" aria-label="Role for people who join">' +
+      ['edit', 'view'].map(r => '<button class="' + (d.join_role === r ? 'on' : '') + '" data-act="team-joinrole" data-role="' + r + '">' + ROLE_NAME[r] + '</button>').join('') + '</span></span>' +
+      '<button class="mini ghost" data-act="team-newcode" title="The old link and code stop working">' + ic('refresh') + ' New link</button></div>' : '') +
+    '<div class="share-sec"><b>' + ic('users') + 'People</b>' + (admin ? '<small>Admins invite people and change roles. Can edit: change shared work. Can view: read it.</small>' : '') + '</div>' +
+    '<div class="share-people">' + d.members.map(m => '<div class="share-person"><span class="sp-av">' + esc(m.email.charAt(0).toUpperCase()) + '</span><span class="sp-t"><b>' + esc(m.email) + (m.you ? ' (you)' : '') + '</b><small>Joined ' + esc(agoDate(m.joined_at)) + '</small></span>' +
+      (admin && !m.you ? '<select class="tm-role" data-team-role data-user="' + m.user_id + '" aria-label="Role of ' + esc(m.email) + '">' + ['admin', 'edit', 'view'].map(r => '<option value="' + r + '"' + (m.role === r ? ' selected' : '') + '>' + ROLE_NAME[r] + '</option>').join('') + '</select>' +
+        '<button class="icon-btn" data-act="team-kick" data-user="' + m.user_id + '" data-email="' + esc(m.email) + '" title="Remove from the team" aria-label="Remove ' + esc(m.email) + '">' + ic('x') + '</button>'
+        : '<span class="tm-role-t">' + ROLE_NAME[m.role] + '</span>') + '</div>').join('') + '</div>' +
+    '<div class="share-sec"><b>' + ic('code') + 'Shared with the team</b></div>' +
+    '<div class="share-people">' + (d.items.length ? d.items.map(i => '<div class="share-person tm-item" data-act="team-item" data-id="' + i.chat_id + '" role="button" tabindex="0"><span class="sp-av ic">' + ic(i.mode === 'code' ? 'code' : 'sparkles') + '</span>' +
+      '<span class="sp-t"><b>' + esc(i.title === 'New chat' && i.mode === 'code' ? 'New project' : i.title) + '</b><small>' + (i.yours ? 'Yours' : esc(i.owner)) + ' · changed ' + esc(agoDate(i.changed_at)) + '</small></span>' +
+      (i.yours || admin ? '<button class="icon-btn" data-act="team-unshare" data-id="' + i.chat_id + '" title="Take it out of the team" aria-label="Take it out of the team">' + ic('x') + '</button>' : '') + '</div>').join('')
+      : '<p class="share-empty">Nothing yet. Open a chat or project, press Share at the top and pick this team.</p>') + '</div>' +
+    (admin ? '<form class="share-add" id="teamRenameForm"><input class="input" id="teamRename" maxlength="80" value="' + esc(d.name) + '" aria-label="Team name" required><button class="btn" type="submit">Rename</button></form>' : '') +
+    '<div class="tm-foot"><button class="btn ghost" data-act="team-leave">' + ic('logout') + ' Leave team</button>' + (admin ? '<button class="btn danger" data-act="team-delete">' + ic('trash') + ' Delete team</button>' : '') + '</div>';
+}
+function agoDate(iso) {
+  const t = Date.parse(iso); if (!t) return '';
+  const days = Math.floor((Date.now() - t) / DAY_MS);
+  return days < 1 ? 'today' : days === 1 ? 'yesterday' : days < 30 ? days + ' days ago' : new Date(t).toLocaleDateString();
+}
+async function teamAfterChange(id) { await loadTeams(); await teamPull(); if (id) loadTeam(id); else renderTeams(); }
+async function teamCreate(name) {
+  name = String(name || '').trim(); if (!name) return;
+  try { const t = await hooks.api.teamCreate(name); await loadTeams(); openTeams({ kind: 'team', id: t.id }); toast('Team created. Copy the invite link and send it to people.'); }
+  catch (e) { teamError(e); }
+}
+async function openJoin(code) {
+  if (!canTeams()) return;
+  modalKind = 'teams'; teamView = { kind: 'join', code: code };
+  $('#shareModal').classList.add('open'); renderTeams();
+  try {
+    const info = await hooks.api.teamJoinInfo(code);
+    if (info.member) { openTeams({ kind: 'team', id: info.id }); return; }
+    teamView.info = info;
+  } catch (e) { teamView.error = (e && e.message) || String(e); }
+  renderTeams();
+}
+async function teamJoin(code) {
+  code = String(code || '').trim(); if (!code) return;
+  try {
+    const t = await hooks.api.teamJoin(code);
+    openTeams({ kind: 'team', id: t.id });
+    await teamAfterChange(t.id);
+    toast('You joined ' + t.name + '. What they share shows under the team in your sidebar.');
+  } catch (e) { teamError(e); }
+}
+async function teamRename(name) {
+  if (!teamData) return;
+  try { await hooks.api.teamUpdate(teamData.id, { name: String(name || '').trim() }); await teamAfterChange(teamData.id); toast('Renamed'); } catch (e) { teamError(e); }
+}
+async function teamJoinRole(role) {
+  if (!teamData || teamData.join_role === role) return;
+  try { await hooks.api.teamUpdate(teamData.id, { join_role: role }); teamData.join_role = role; renderTeams(); toast('People who join now get “' + ROLE_NAME[role] + '”.'); } catch (e) { teamError(e); }
+}
+async function teamNewCode() {
+  if (!teamData || !confirm('Make a new invite link? The old link and code stop working. People already in the team stay.')) return;
+  try { const r = await hooks.api.teamNewCode(teamData.id); teamData.invite_code = r.invite_code; renderTeams(); toast('New link made. Send it to the people you want to invite.'); } catch (e) { teamError(e); }
+}
+async function teamSetRole(userId, role, sel) {
+  if (!teamData) return;
+  try { await hooks.api.teamRole(teamData.id, userId, role); await teamAfterChange(teamData.id); toast('Role changed to “' + ROLE_NAME[role] + '”.'); }
+  catch (e) { teamError(e); loadTeam(teamData.id); if (sel) sel.blur(); }
+}
+async function teamKick(userId, email) {
+  if (!teamData || !confirm('Remove ' + email + ' from ' + teamData.name + '? They lose access to the team\'s work, and what they shared leaves the team with them.')) return;
+  try { await hooks.api.teamRemove(teamData.id, userId); await teamAfterChange(teamData.id); toast(email + ' was removed.'); } catch (e) { teamError(e); }
+}
+async function teamLeave() {
+  const d = teamData; if (!d) return;
+  if (!confirm('Leave ' + d.name + '? You lose access to its shared work, and what you shared leaves the team.')) return;
+  const me = d.members.find(m => m.you);
+  try { await hooks.api.teamRemove(d.id, me.user_id); openTeams({ kind: 'list' }); await teamAfterChange(); toast('You left ' + d.name + '.'); } catch (e) { teamError(e); }
+}
+async function teamDelete() {
+  const d = teamData; if (!d) return;
+  if (!confirm('Delete ' + d.name + ' for everyone? People lose access to what was shared with it. Everyone\'s chats and projects stay with their owners.')) return;
+  try { await hooks.api.teamDelete(d.id); openTeams({ kind: 'list' }); await teamAfterChange(); toast(d.name + ' was deleted.'); } catch (e) { teamError(e); }
+}
+async function teamUnshare(chatId) {
+  if (!teamData) return;
+  try { await hooks.api.chatTeamRemove(chatId, teamData.id); await teamAfterChange(teamData.id); } catch (e) { teamError(e); }
+}
+async function openTeamItem(id) {
+  let c = S.chats.find(x => x.id === id);
+  if (!c) { await teamPull(); c = S.chats.find(x => x.id === id); }
+  if (!c) { toast('Couldn\'t open it. Try again in a moment.'); return; }
+  closeShare(); $('#content').classList.remove('wsfocus');
+  S.cur = id; destroyEditor(); renderAll(); scheduleSave();
+}
 
 // Auto-delete (the admin turns it on): chats and projects nobody changes for 30, 60 or 90 days are deleted
 // once a day. The sidebar says so, and a chat with a week or less left shows a countdown; clicking it keeps it.
@@ -2134,19 +2498,28 @@ async function keepChat(id) {
 }
 function renderHistory() {
   const item = c => {
-    const title = c.mode === 'code' && c.title === 'New chat' ? 'New project' : c.title;
-    return '<div class="hitem ' + (c.id === S.cur ? 'on' : '') + '" data-act="chat" data-id="' + c.id + '" title="' + esc(title) + '">' +
+    const title = c.mode === 'code' && c.title === 'New chat' ? 'New project' : c.title, mine = mineChat(c);
+    return '<div class="hitem ' + (c.id === S.cur ? 'on' : '') + (mine ? '' : ' shared') + '" data-act="chat" data-id="' + c.id + '" title="' + esc(title + (mine ? '' : ' · ' + c.owner)) + '">' +
       (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : 'sparkles')) +
-      '<span class="t">' + esc(title) + '</span>' + soonHTML(c) +
-      '<button class="del" data-act="del-chat" data-id="' + c.id + '" title="Delete" aria-label="Delete ' + esc(title) + '">' + ic('trash') + '</button></div>';
+      '<span class="t">' + esc(title) + (mine ? '' : '<small>' + esc(c.owner || '') + (c.readOnly ? ' · view only' : '') + '</small>') + '</span>' + (mine ? soonHTML(c) +
+      '<button class="del" data-act="del-chat" data-id="' + c.id + '" title="Delete" aria-label="Delete ' + esc(title) + '">' + ic('trash') + '</button>' : '') + '</div>';
   };
   const code = cur().mode === 'code', g = HISTORY_GROUPS[code ? 0 : 1];
-  const list = S.chats.filter(c => (c.mode === 'code') === code);
+  const known = new Set(S.teams.map(t => t.id));
+  const inTeam = c => (c.teams || []).some(id => known.has(id));
+  const list = S.chats.filter(c => (c.mode === 'code') === code && !inTeam(c));
   $('#history').innerHTML = '<section class="hgroup" aria-label="' + g.label + '"><div class="side-label hg-head"><span>' + g.label + '</span>' +
     (list.length ? '<span class="hg-n">' + list.length + '</span>' : '') +
     '<button class="hg-add" data-act="new-chat" data-mode="' + g.mode + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
     (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') +
     (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + (code ? 'Projects' : 'Chats') + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>' +
+    S.teams.map(t => {
+      const items = S.chats.filter(c => (c.mode === 'code') === code && (c.teams || []).includes(t.id));
+      return '<section class="hgroup team" aria-label="Team ' + esc(t.name) + '"><div class="side-label hg-head"><span class="hg-team">' + ic('users') + esc(t.name) + '</span>' +
+        (items.length ? '<span class="hg-n">' + items.length + '</span>' : '') +
+        '<button class="hg-add" data-act="team-open" data-id="' + t.id + '" title="Team members and invite" aria-label="Open team ' + esc(t.name) + '">' + ic('chevR') + '</button></div>' +
+        (items.length ? items.map(item).join('') : '<p class="hg-empty">Nothing shared yet. Open a ' + (code ? 'project' : 'chat') + ', press Share and pick this team.</p>') + '</section>';
+    }).join('') +
     sharedGroupHTML(code);
   const nb = $('.newchat'); if (nb) nb.innerHTML = ic('plus') + (code ? 'New project' : 'New chat');
 }
@@ -2379,7 +2752,7 @@ function msgHTML(chat, m) {
   if (m.error) h += '<div class="errbox">' + ic('alert') + '<span>' + esc(m.error) + '</span></div>';
   if (m.paused && !running && !(m.kind === 'run' && m.run)) h += pausedHTML(m);
   if (m.guard && !running) h += guardNoteHTML(m.guard);
-  const rate = !running && !chat.readOnly && canRate(m);
+  const rate = !running && !chat.readOnly && mineChat(chat) && canRate(m);
   if (!running && m.text) h += '<div class="msg-actions"><button class="mini ghost" data-act="copy-msg" data-id="' + m.id + '">' + ic('copy') + ' Copy</button>' +
     (m.output ? '' : '<button class="mini ghost only-narrow" data-act="open-ws">' + ic(chat.mode === 'code' ? 'eye' : 'panelR') + (chat.mode === 'code' ? ' Open preview' : ' Open workspace') + '</button>') +
     (rate ? rateHTML(m) : '') + '</div>';
@@ -2575,8 +2948,8 @@ function renderEditor(body, chat) {
     if (!host.isConnected || ED) return;
     host.innerHTML = '';
     const api = mod.createEditor(host, {
-      doc: fileText(ws, path), path: path, readOnly: !!chat.running || !!chat.readOnly || ws.drafts[path] != null,
-      onChange: t => { if (ws.drafts[path] != null || chat.running || chat.readOnly) return; ws.files[path] = t; scheduleSave(); },
+      doc: fileText(ws, path), path: path, readOnly: !!chat.running || !!chat.readOnly || lockedByOther(chat) || ws.drafts[path] != null,
+      onChange: t => { if (ws.drafts[path] != null || chat.running || chat.readOnly || lockedByOther(chat)) return; ws.files[path] = t; scheduleSave(); },
       onRun: () => runPreview(chat),
       onSave: () => { saveState(); toast('Saved'); }
     });
@@ -2600,7 +2973,7 @@ function liveEditor(chat) {
     if (ED && ED.host.isConnected) {
       const draft = ws.drafts[ws.active] != null;
       ED.api.setDoc(fileText(ws, ws.active), draft);
-      ED.api.setReadOnly(!!chat.running || !!chat.readOnly || draft);
+      ED.api.setReadOnly(!!chat.running || !!chat.readOnly || lockedByOther(chat) || draft);
     }
   });
 }
@@ -2841,7 +3214,7 @@ function fallbackCopy(t, done) {
   try { document.execCommand('copy'); done(); } catch (e) { toast('Copy failed'); }
   ta.remove();
 }
-function switchChat(id) { if (S.cur === id) return; S.cur = id; renderAll(); scheduleSave(); }
+function switchChat(id) { if (S.cur === id) return; S.cur = id; renderAll(); scheduleSave(); if (isTeamChat(cur())) liveTick(); }
 function newChat(mode) {
   const c = cur();
   if (c && !c.messages.length && !c.running) { if (mode && c.mode !== mode) { c.mode = mode; c.ws = newWS(mode); } renderAll(); $('#input').focus(); return; }
@@ -3308,10 +3681,24 @@ function onClick(e) {
     case 'sug': $('#input').value = t.dataset.text; send(t.dataset.text); break;
     case 'new-chat': $('#content').classList.remove('wsfocus'); newChat(t.dataset.mode); break;
     case 'chat': $('#content').classList.remove('wsfocus'); switchChat(t.dataset.id); break;
-    case 'del-chat': e.stopPropagation(); deleteChat(t.dataset.id); break;
+    case 'del-chat': e.stopPropagation(); if (mineChat(S.chats.find(c => c.id === t.dataset.id) || {})) deleteChat(t.dataset.id); break;
     case 'keep-chat': e.stopPropagation(); keepChat(t.dataset.id); break;
     case 'shared': $('#content').classList.remove('wsfocus'); openShared(t.dataset.id); break;
     case 'share': openShare(); break;
+    case 'share-team': shareTeamToggle(t.dataset.id); break;
+    case 'teams': openTeams({ kind: 'list' }); break;
+    case 'team-open': e.stopPropagation(); openTeams({ kind: 'team', id: t.dataset.id }); break;
+    case 'team-copy': copyText(t.dataset.link); break;
+    case 'team-newcode': teamNewCode(); break;
+    case 'team-joinrole': teamJoinRole(t.dataset.role); break;
+    case 'team-kick': teamKick(t.dataset.user, t.dataset.email); break;
+    case 'team-leave': teamLeave(); break;
+    case 'team-delete': teamDelete(); break;
+    case 'team-item': openTeamItem(t.dataset.id); break;
+    case 'team-unshare': e.stopPropagation(); teamUnshare(t.dataset.id); break;
+    case 'team-join': teamJoin(t.dataset.code); break;
+    case 'team-refresh': refreshTeamChat(cur(), true); break;
+    case 'team-cancel': teamCancel(); break;
     case 'close-share': closeShare(); break;
     case 'share-remove': shareRemove(t.dataset.email); break;
     case 'share-copy': copyShareLink(); break;
@@ -3553,13 +3940,25 @@ async function init() {
   $('#sideRole').hidden = false;
   // The admin console is a web page on the Forge server; the desktop app links only to its own settings.
   if (hooks.user.role === 'admin' && !DK.enabled && $('#sideAdmin')) $('#sideAdmin').hidden = false;
+  if (canTeams() && $('#sideTeams')) $('#sideTeams').hidden = false;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !catalog.loaded || Date.now() - (catalog.loadedAt || 0) <= 60000) return;
-    loadCatalog().then(() => { loadShared(); if (sharedOpen && S.cur === sharedOpen.id) openShared(sharedOpen.id); });
+    loadCatalog().then(() => { loadShared(); loadTeams().then(teamPull); if (sharedOpen && S.cur === sharedOpen.id) openShared(sharedOpen.id); });
   });
-  const linked = () => { const m = /^#share\/([0-9a-f-]{36})$/i.exec(location.hash); if (m && S.cur !== m[1]) openShared(m[1]); };
+  const linked = () => {
+    const m = /^#share\/([0-9a-f-]{36})$/i.exec(location.hash); if (m && S.cur !== m[1]) openShared(m[1]);
+    const j = /^#join\/([A-Za-z0-9-]{4,40})$/.exec(location.hash);
+    if (j) { history.replaceState(null, '', location.pathname + location.search); openJoin(j[1]); }
+  };
   window.addEventListener('hashchange', linked);
-  document.addEventListener('submit', e => { if (e.target.id === 'shareForm') { e.preventDefault(); shareAdd($('#shareEmail').value); } });
+  document.addEventListener('submit', e => {
+    const id = e.target.id;
+    if (id === 'shareForm') { e.preventDefault(); shareAdd($('#shareEmail').value); }
+    else if (id === 'teamCreateForm') { e.preventDefault(); teamCreate($('#teamName').value); }
+    else if (id === 'teamJoinForm') { e.preventDefault(); teamJoin($('#teamCode').value); }
+    else if (id === 'teamRenameForm') { e.preventDefault(); teamRename($('#teamRename').value); }
+  });
+  document.addEventListener('change', e => { const sel = e.target.closest('[data-team-role]'); if (sel) teamSetRole(sel.dataset.user, sel.value, sel); });
   if (DK.enabled) DK.init();
   let narrow = window.innerWidth < 760;
   if (narrow) $('#app').classList.add('nosb');
@@ -3577,7 +3976,7 @@ async function init() {
   });
   $('#wsBody').addEventListener('input', e => {
     const inp = e.target.closest('[data-cell]'); if (!inp) return;
-    const chat = cur(), sh = chat.ws.sheet; if (!sh || chat.readOnly) return;
+    const chat = cur(), sh = chat.ws.sheet; if (!sh || chat.readOnly || lockedByOther(chat)) return;
     const rc = inp.dataset.cell.split(',').map(Number), col = sh.cols[rc[1]], v = inp.value;
     sh.rows[rc[0]][rc[1]] = col.type === 'num' ? (v.trim() === '' ? '' : numOr0(v)) : v;
     updateSheet(chat); scheduleSave();
@@ -3597,7 +3996,8 @@ async function init() {
   if (interruptedRuns.length) scheduleSave();
   renderAll();
   input.focus();
-  loadCatalog().then(() => { loadShared(); linked(); });
+  loadCatalog().then(() => { loadShared(); linked(); loadTeams().then(teamPull); });
+  watchLive();
   window.addEventListener('online', () => { loadCatalog(); });
 }
 init();

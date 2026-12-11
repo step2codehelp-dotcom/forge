@@ -33,6 +33,7 @@ const ICONS = {
   refresh: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/>',
   up: '<path d="m18 15-6-6-6 6"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
+  team: '<circle cx="12" cy="8" r="3"/><circle cx="5" cy="10" r="2.2"/><circle cx="19" cy="10" r="2.2"/><path d="M7 20v-1a5 5 0 0 1 10 0v1M2 19v-.5A3.5 3.5 0 0 1 5.5 15M22 19v-.5a3.5 3.5 0 0 0-3.5-3.5"/>',
   fwd: '<path d="m9 18 6-6-6-6"/>',
   cal: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
@@ -172,6 +173,7 @@ const VIEWS = [
   ['overview', 'grid', 'Overview'],
   ['cloud', 'cloud', 'Forge Cloud'],
   ['users', 'users', 'Users'],
+  ['teams', 'team', 'Teams'],
   ['access', 'sliders', 'Limits and access'],
   ['guardrails', 'shield', 'Guardrails'],
   ['database', 'db', 'Database'],
@@ -188,6 +190,7 @@ function route() {
   const v = (location.hash || '#overview').slice(1), [base, sub] = v.split('/');
   S.view = VIEWS.some(x => x[0] === base) ? base : 'overview';
   S.userId = S.view === 'users' && sub ? decodeURIComponent(sub) : null;   // #users/<id>: one person's usage
+  S.teamId = S.view === 'teams' && sub ? decodeURIComponent(sub) : null;   // #teams/<id>: one team's people and usage
   clearInterval(refreshTimer);
   closeMenu();
   closeAllModals();
@@ -321,6 +324,7 @@ async function load() {
     if (v === 'overview') await loadOverview();
     else if (v === 'cloud') await loadCloud();
     else if (v === 'users') await (S.userId ? loadUserDetail(S.userId) : loadUsers());
+    else if (v === 'teams') await (S.teamId ? loadTeam(S.teamId) : loadTeams());
     else if (v === 'access') await loadAccess();
     else if (v === 'guardrails') await loadGuardrails();
     else if (v === 'database') await loadDatabase();
@@ -718,6 +722,65 @@ function userActions(x) {
   }
   return items;
 }
+// ---------------------------------------------------------------- teams (#teams, #teams/<id>)
+// Teams people made themselves. Numbers only: who is in each one and the Forge Cloud prompts and estimated cost of
+// work on the team's chats and projects. Never titles, messages or files.
+const TEAM_ROLE = { admin: 'Admin', edit: 'Can edit', view: 'Can view' };
+let teamsData = null, teamData = null;
+async function loadTeams() {
+  const d = await api.admin('GET', '/teams');
+  if (S.view !== 'teams' || S.teamId) return;
+  teamsData = d; renderTeams();
+}
+function renderTeams() {
+  const d = teamsData, t = d.total;
+  const stat = (k, v, s2) => '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="s">' + s2 + '</div></div>';
+  view(head('Teams', 'Teams people made to work together, such as a class or a small business. Its admin invites people; chats and projects are private until their owner shares them with a team. ' +
+    'Prompts and cost count Forge Cloud answers on the team\'s shared work, whoever sent them. Numbers only: you never see titles, messages or files.',
+    '<button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
+    '<div class="stats">' +
+    stat('Teams', fmtNum(d.teams.length), d.teams.length ? plural(t.members, 'membership') : 'None yet') +
+    stat('Shared with teams', fmtNum(t.items), 'chats and projects') +
+    stat('Prompts today', fmtNum(t.prompts_day), 'Forge Cloud, on team work') +
+    stat('Cost today', fmtUsd(t.cost_day), 'estimated') +
+    stat('Cost this month', fmtUsd(t.cost_month), fmtNum(t.prompts_month) + ' prompts') + '</div>' +
+    '<div class="card">' + (d.teams.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Team</th><th>Made by</th><th>Created</th><th class="r">People</th><th class="r">Shared</th>' +
+      '<th class="r">Prompts today</th><th class="r">Cost today</th><th class="r">Prompts this month</th><th class="r">Cost this month</th></tr></thead><tbody>' +
+      d.teams.map(x => '<tr><td><a class="ulink" href="#teams/' + x.id + '">' + esc(x.name) + '</a></td><td>' + (x.creator ? esc(x.creator) : '<span class="hint">Account deleted</span>') + '</td>' +
+        '<td>' + esc(agoText(x.created_at)) + '</td><td class="r">' + fmtNum(x.members) + '</td><td class="r">' + fmtNum(x.items) + '</td>' +
+        '<td class="r">' + fmtNum(x.prompts_day) + '</td><td class="r">' + fmtUsd(x.cost_day) + '</td><td class="r">' + fmtNum(x.prompts_month) + '</td><td class="r">' + fmtUsd(x.cost_month) + '</td></tr>').join('') +
+      '</tbody></table></div>' : '<div class="empty"><b>No teams yet</b>People create a team in the app (Teams, in the sidebar) and invite others with a link.</div>') + '</div>');
+  $('#refresh').addEventListener('click', e => busy(e.currentTarget, loadTeams));
+}
+async function loadTeam(id) {
+  let d;
+  try { d = await api.admin('GET', '/teams/' + encodeURIComponent(id)); }
+  catch (e) { if (e.status === 404) { location.hash = '#teams'; return; } throw e; }
+  if (S.view !== 'teams' || S.teamId !== id) return;
+  teamData = d; renderTeam();
+}
+function renderTeam() {
+  const d = teamData, u = d.usage;
+  const stat = (k, v, s2) => '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="s">' + s2 + '</div></div>';
+  view('<a class="back-link" href="#teams">' + ic('back') + 'All teams</a>' +
+    head(esc(d.name), 'Made by ' + (d.creator ? esc(d.creator) : 'an account that was deleted') + ', ' + esc(agoText(d.created_at)) + '. Numbers only: you never see titles, messages or files.',
+      '<button class="btn danger" id="delTeam">' + ic('trash') + 'Delete team</button>') +
+    '<div class="stats">' +
+    stat('People', fmtNum(d.members.length), plural(d.members.filter(m => m.role === 'admin').length, 'admin')) +
+    stat('Shared', fmtNum(d.shared.projects + d.shared.chats), plural(d.shared.projects, 'project') + ' · ' + plural(d.shared.chats, 'chat')) +
+    stat('Prompts today', fmtNum(u.prompts_day), 'Forge Cloud') +
+    stat('Cost today', fmtUsd(u.cost_day), 'estimated') +
+    stat('This month', fmtUsd(u.cost_month), fmtNum(u.prompts_month) + ' prompts') + '</div>' +
+    '<div class="card"><div class="card-head"><div><h2>People</h2><p>Each person\'s Forge Cloud use on this team\'s shared work. Their own private work isn\'t counted here.</p></div></div>' +
+    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th><th>Role</th><th>Joined</th><th class="r">Prompts today</th><th class="r">Cost today</th><th class="r">Prompts this month</th><th class="r">Cost this month</th></tr></thead><tbody>' +
+    d.members.map(m => '<tr><td>' + esc(m.email) + '</td><td>' + (m.role === 'admin' ? '<span class="chip accent">Admin</span>' : esc(TEAM_ROLE[m.role] || m.role)) + '</td><td>' + esc(agoText(m.joined_at)) + '</td>' +
+      '<td class="r">' + fmtNum(m.prompts_day) + '</td><td class="r">' + fmtUsd(m.cost_day) + '</td><td class="r">' + fmtNum(m.prompts_month) + '</td><td class="r">' + fmtUsd(m.cost_month) + '</td></tr>').join('') +
+    '</tbody></table></div></div>');
+  $('#delTeam').addEventListener('click', () => confirmBox('Delete ' + d.name + '?',
+    'Its ' + d.members.length + (d.members.length === 1 ? ' person loses' : ' people lose') + ' access to what was shared with it. Everyone\'s chats and projects stay with their owners. This can\'t be undone.',
+    async () => { await api.admin('DELETE', '/teams/' + encodeURIComponent(d.id)); toast('Team deleted'); location.hash = '#teams'; }, true));
+}
+
 // ---------------------------------------------------------------- one person's usage and estimated cost (#users/<id>)
 let ud = null;
 // The time the page shows, kept while you move between people: a day (by hour), a month, or the last N days.
@@ -1723,7 +1786,7 @@ const ACTIONS = {
   'model.remove': 'Removed a model', 'model.reorder': 'Reordered models', 'settings.update': 'Changed settings',
   'guardrails.on': 'Turned on guardrails', 'guardrails.off': 'Turned off guardrails', 'guardrails.update': 'Changed guardrails',
   'maintenance.on': 'Turned maintenance on', 'maintenance.off': 'Turned maintenance off',
-  'auto_delete.on': 'Turned auto-delete on', 'auto_delete.off': 'Turned auto-delete off', 'auto_delete.run': 'Auto-delete ran', 'auto_delete.run_now': 'Ran auto-delete', 'forge_cloud.clear_resting': 'Retried resting models',
+  'team.delete': 'Deleted a team', 'auto_delete.on': 'Turned auto-delete on', 'auto_delete.off': 'Turned auto-delete off', 'auto_delete.run': 'Auto-delete ran', 'auto_delete.run_now': 'Ran auto-delete', 'forge_cloud.clear_resting': 'Retried resting models',
   'data.backup': 'Downloaded a backup', 'data.delete': 'Deleted data', 'password_request.dismiss': 'Dismissed a password request',
   'metrics.token_create': 'Made a Grafana token', 'metrics.token_delete': 'Removed the Grafana token',
   'monitoring.dashboard': 'Changed the Grafana link', 'errors.fixed': 'Marked an error fixed', 'errors.clear': 'Cleared the error log'

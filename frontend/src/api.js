@@ -162,6 +162,7 @@ export const api = {
   upsertChat: chat => request('/api/chats', { method: 'POST', body: chat }),
   deleteChat: id => request('/api/chats/' + id, { method: 'DELETE' }),
   listMessages: chatId => request('/api/chats/' + chatId + '/messages'),
+  getChat: chatId => request('/api/chats/' + chatId),
   saveMessage: (chatId, msg) => request('/api/chats/' + chatId + '/messages', { method: 'POST', body: msg }),
 
   getFiles: projectId => request('/api/projects/' + projectId + '/files'),
@@ -179,6 +180,23 @@ export const api = {
   /** What other people shared with you ({on, items}), and one of them: {chat, messages, files}. */
   sharedList: () => request('/api/shared'),
   sharedChat: chatId => request('/api/shared/' + chatId),
+  // Teams
+  teams: () => request('/api/teams'),
+  teamCreate: name => request('/api/teams', { method: 'POST', body: { name: name } }),
+  team: id => request('/api/teams/' + id),
+  teamUpdate: (id, body) => request('/api/teams/' + id, { method: 'PATCH', body: body }),
+  teamNewCode: id => request('/api/teams/' + id + '/code', { method: 'POST' }),
+  teamDelete: id => request('/api/teams/' + id, { method: 'DELETE' }),
+  teamJoinInfo: code => request('/api/teams/join/' + encodeURIComponent(code)),
+  teamJoin: code => request('/api/teams/join', { method: 'POST', body: { code: code } }),
+  teamRole: (id, userId, role) => request('/api/teams/' + id + '/members/' + userId, { method: 'PATCH', body: { role: role } }),
+  teamRemove: (id, userId) => request('/api/teams/' + id + '/members/' + userId, { method: 'DELETE' }),
+  chatTeams: chatId => request('/api/chats/' + chatId + '/teams'),
+  chatTeamAdd: (chatId, teamId) => request('/api/chats/' + chatId + '/teams/' + teamId, { method: 'PUT' }),
+  chatTeamRemove: (chatId, teamId) => request('/api/chats/' + chatId + '/teams/' + teamId, { method: 'DELETE' }),
+  chatLive: chatId => request('/api/chats/' + chatId + '/live'),
+  chatLock: (chatId, note) => request('/api/chats/' + chatId + '/lock', { method: 'POST', body: { note: note || '' } }),
+  chatUnlock: chatId => request('/api/chats/' + chatId + '/lock', { method: 'DELETE' }),
 
   createRun: run => request('/api/runs', { method: 'POST', body: run }),
   getRun: id => request('/api/runs/' + id),

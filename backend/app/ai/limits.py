@@ -190,6 +190,40 @@ def usage_counts(db, user_ids, now: datetime | None = None) -> dict:
     return out
 
 
+def usage_by(db, column, keys, where=(), now: datetime | None = None) -> dict:
+    """Forge Cloud use grouped by a column (a team, or a person within a team), like usage_counts:
+    {key: {"prompts_day", "prompts_month", "tokens_day", "tokens_month", "cost_day", "cost_month"}}."""
+    now = now or datetime.now(timezone.utc)
+    keys = list(keys)
+    out = {k: dict(empty_usage(), prompts_month=0) for k in keys}
+    if not keys:
+        return out
+    today = Usage.created_at >= _day_start(now)
+    first = Usage.extra_part.is_(False)
+    rows = db.execute(
+        select(column, Usage.model,
+               func.count(case((and_(today, first), 1))),
+               func.count(case((first, 1))),
+               func.coalesce(func.sum(case((today, Usage.tokens_in), else_=0)), 0),
+               func.coalesce(func.sum(case((today, Usage.tokens_out), else_=0)), 0),
+               func.coalesce(func.sum(Usage.tokens_in), 0),
+               func.coalesce(func.sum(Usage.tokens_out), 0))
+        .where(column.in_(keys), Usage.mode == "platform", Usage.created_at >= _month_start(now), *where)
+        .group_by(column, Usage.model)).all()
+    price = pricing.prices()
+    for key, model, p_day, p_month, in_day, out_day, in_month, out_month in rows:
+        u = out[key]
+        u["prompts_day"] += int(p_day)
+        u["prompts_month"] += int(p_month)
+        u["tokens_day"] += int(in_day) + int(out_day)
+        u["tokens_month"] += int(in_month) + int(out_month)
+        u["cost_day"] += price.cost(model, int(in_day), int(out_day))
+        u["cost_month"] += price.cost(model, int(in_month), int(out_month))
+    for u in out.values():
+        u["cost_day"], u["cost_month"] = round(u["cost_day"], 6), round(u["cost_month"], 6)
+    return out
+
+
 def _left(limit, used):
     return None if limit is None else max(0, int(limit) - used)
 
@@ -253,7 +287,8 @@ def _later_part(user_id: uuid.UUID, doc_id: uuid.UUID, purpose: str | None) -> b
     return 0 < parts < rule["answers"] and started > 0
 
 
-def reserve_prompt(user_id: uuid.UUID, doc_id: uuid.UUID | None = None, purpose: str | None = None) -> uuid.UUID:
+def reserve_prompt(user_id: uuid.UUID, doc_id: uuid.UUID | None = None, purpose: str | None = None,
+                   team_id: uuid.UUID | None = None) -> uuid.UUID:
     """Count one Forge Cloud prompt now (so parallel requests can't slip past the limits).
 
     Token limits are checked before the answer starts; an answer already running may finish past them.
@@ -279,20 +314,20 @@ def reserve_prompt(user_id: uuid.UUID, doc_id: uuid.UUID | None = None, purpose:
         row_id = uuid.uuid4()
         with SessionLocal() as db:
             db.add(Usage(id=row_id, user_id=user_id, mode="platform", provider="pending", model="pending",
-                         doc_id=doc_id, extra_part=extra))
+                         doc_id=doc_id, extra_part=extra, team_id=team_id))
             db.commit()
     return row_id
 
 
 def finish_usage(row_id: uuid.UUID | None, *, user_id: uuid.UUID, mode: str, provider: str, model: str,
-                 tokens_in: int, tokens_out: int) -> None:
+                 tokens_in: int, tokens_out: int, team_id: uuid.UUID | None = None) -> None:
     with SessionLocal() as db:
         if row_id is not None:
             db.execute(update(Usage).where(Usage.id == row_id).values(
                 provider=provider[:64], model=model[:128], tokens_in=tokens_in, tokens_out=tokens_out))
         else:
             db.add(Usage(user_id=user_id, mode=mode, provider=provider[:64], model=model[:128],
-                         tokens_in=tokens_in, tokens_out=tokens_out))
+                         tokens_in=tokens_in, tokens_out=tokens_out, team_id=team_id))
         db.commit()
 
 

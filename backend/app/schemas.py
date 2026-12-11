@@ -70,6 +70,9 @@ class ChatOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     changed_at: datetime | None = None   # in the list: the newest change to the chat or its project
+    role: Literal["owner", "edit", "view"] = "owner"   # yours, or a team's chat you can change or only read
+    owner: str | None = None                          # the owner's email, when it isn't you
+    teams: list[uuid.UUID] = Field(default_factory=list)   # your teams it is shared with
 
 
 class MessageIn(BaseModel):
@@ -162,6 +165,7 @@ class StreamIn(BaseModel):
     run_id: uuid.UUID | None = None
     step: int | None = None
     doc_id: uuid.UUID | None = None   # the long document or the build this answer belongs to (one prompt for all of it)
+    chat_id: uuid.UUID | None = None  # a team's chat: the answer counts for the team on the admin's Teams page
     request: str | None = Field(default=None, max_length=20000)   # the person's own words, for the guardrails
 
 

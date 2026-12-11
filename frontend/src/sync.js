@@ -39,6 +39,9 @@ function messagePayload(m, seq) {
 }
 
 const chatMetaHash = c => hash(JSON.stringify([c.title, c.mode]));
+// JSON with sorted keys: the server's database may hand back message details in another key order.
+const canon = v => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
+  : v && typeof v === 'object' ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v === undefined ? null : v);
 
 async function pool(items, size, fn) {
   const out = new Array(items.length);
@@ -62,13 +65,19 @@ export function toLocalChat(c, msgs, filesOut, prev) {
   const pws = prev && prev.ws;
   if (pws) WS_UI.forEach(k => { if (pws[k] !== undefined) ws[k] = pws[k]; });
   ws.active = pws && pws.active && pws.active in files ? pws.active : (order.indexOf('index.html') >= 0 ? 'index.html' : (order[0] || null));
-  return {
+  const out = {
     id: c.id, title: c.title, mode: c.mode, created: Date.parse(c.created_at) || Date.now(), projectId: c.project_id,
     updated: Date.parse(c.changed_at || c.updated_at) || Date.now(),   // auto-delete counts from the last change
+    serverAt: c.changed_at || c.updated_at || null,                   // a team's chat: reload when this moves
     messages: msgs.map(m => Object.assign({}, m.meta || {}, { id: m.id, role: m.role, text: m.content, model: m.model || undefined })),
     ws: ws
   };
+  // Shared with a team: your role (owner, edit or view), the owner when it isn't you, and the teams.
+  if (c.teams && c.teams.length) out.teams = c.teams.slice();
+  if (c.role && c.role !== 'owner') { out.role = c.role; out.owner = c.owner || null; if (c.role === 'view') out.readOnly = true; }
+  return out;
 }
+const notMine = c => !!c.role && c.role !== 'owner';
 
 export function createSync(api, user) {
   const LOCAL = 'forge.state.' + user.id;
@@ -90,10 +99,11 @@ export function createSync(api, user) {
     const ops = [];
     // Oldest first, so the server's creation order matches the sidebar (newest at the top).
     for (const c of chats.slice().reverse()) {
-      if (!UUID_RE.test(c.id)) continue;
+      if (!UUID_RE.test(c.id) || c.readOnly) continue;   // a team's chat you can only read: nothing to send
       const s = snap.chats[c.id];
       const metaH = chatMetaHash(c);
-      if (!s || s.meta !== metaH) ops.push({ kind: 'chat', chat: c, h: metaH });
+      // Someone else's chat (a team's): only its owner renames it.
+      if ((!s || s.meta !== metaH) && !(notMine(c) && s)) ops.push({ kind: 'chat', chat: c, h: metaH });
       // While a chat is running, its last (unfinished) answer and its files wait until it is done.
       const busy = !!c.running;
       const last = busy ? c.messages.length - 1 : c.messages.length;
@@ -259,6 +269,7 @@ export function createSync(api, user) {
     /** Make sure the chat (and its project) exist on the server. Returns the project id, or null offline. */
     async ensureChat(chat) {
       if (closed || !UUID_RE.test(chat.id)) return null;
+      if (notMine(chat)) return chat.projectId || null;   // a team's chat: it is on the server already
       try {
         const s = snap.chats[chat.id], h = chatMetaHash(chat);
         if (!s || s.meta !== h || !s.projectId) { await apply({ kind: 'chat', chat: chat, h: h }); saveSnap(); }
@@ -287,7 +298,29 @@ export function createSync(api, user) {
       if (!live) return true;
       try { await push(live.chats); status('ok', 'Saved'); return true; } catch (e) { return false; }
     },
-    clearLocal() { closed = true; clearTimeout(timer); clearTimeout(retry); removeKey(LOCAL); removeKey(SNAP); }
+    clearLocal() { closed = true; clearTimeout(timer); clearTimeout(retry); removeKey(LOCAL); removeKey(SNAP); },
+    /** True while this chat has changes the server doesn't have yet. */
+    pending(chat) { return diff([chat]).some(op => op.chat && op.chat.id === chat.id); },
+    /** A chat as the server has it now (a team's chat someone else changed, or one just shared with your team).
+     *  With `into`, that chat is updated in place, unless nothing changed; returns whether it changed. */
+    async fetchChat(id, into) {
+      const c = await api.getChat(id);
+      const [msgs, files] = await Promise.all([api.listMessages(id), c.project_id ? api.getFiles(c.project_id) : Promise.resolve({ files: {} })]);
+      const fresh = toLocalChat(c, msgs, files, into);
+      const s = snapshotOf([fresh]).chats[id];
+      if (!into) { snap.chats[id] = s; saveSnap(); return fresh; }
+      const content = ch => canon([ch.messages.map((m, i) => messagePayload(m, i)), snapshotOf([ch]).chats[id].files]);
+      const same = content(into) === content(fresh);
+      ['title', 'serverAt', 'updated', 'teams', 'role', 'owner', 'readOnly', 'projectId'].forEach(k => {
+        if (fresh[k] === undefined) delete into[k]; else into[k] = fresh[k];
+      });
+      if (!same) {
+        into.messages = fresh.messages;
+        Object.keys(fresh.ws).forEach(k => { into.ws[k] = fresh.ws[k]; });
+      }
+      snap.chats[id] = s; saveSnap();
+      return !same;
+    }
   };
 
   async function run() {

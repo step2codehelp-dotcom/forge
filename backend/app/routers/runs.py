@@ -9,9 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from ..access import chat_for, project_for, team_role
 from ..db import get_db
 from ..deps import get_current_user
-from ..models import AgentRun, Chat, Project, RunStep, User, utcnow
+from ..models import AgentRun, RunStep, User, utcnow
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -88,8 +89,9 @@ def _out(db: Session, run: AgentRun) -> RunOut:
 
 
 def _own(db: Session, user: User, run_id: uuid.UUID) -> AgentRun:
+    """Your run, or a run on a team's chat you can change (a teammate approves or continues a plan)."""
     run = db.get(AgentRun, run_id)
-    if run is None or run.user_id != user.id:
+    if run is None or (run.user_id != user.id and (run.chat_id is None or team_role(db, user.id, run.chat_id) != "edit")):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found.")
     return run
 
@@ -107,15 +109,14 @@ def create_run(body: RunIn, response: Response, user: User = Depends(get_current
     if body.id is not None:
         existing = db.get(AgentRun, body.id)
         if existing is not None:
-            if existing.user_id != user.id:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found.")
+            _own(db, user, existing.id)
             response.status_code = status.HTTP_200_OK
             return _out(db, existing)
-    for model, key in ((Chat, body.chat_id), (Project, body.project_id)):
-        if key is not None:
-            row = db.get(model, key)
-            if row is None or row.user_id != user.id:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, f"{model.__name__} not found.")
+    # Your own chat and project, or a team's that you can change.
+    if body.chat_id is not None:
+        chat_for(db, user, body.chat_id, "edit")
+    if body.project_id is not None:
+        project_for(db, user, body.project_id, "edit")
     run = AgentRun(id=body.id or uuid.uuid4(), user_id=user.id, chat_id=body.chat_id, project_id=body.project_id,
                    goal=body.goal, status="planning")
     db.add(run)

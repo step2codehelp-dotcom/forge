@@ -186,7 +186,11 @@ class Usage(Base):
     # its id, and the later ones are extra_part (their tokens and cost count, not as a prompt).
     doc_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     extra_part: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
-    __table_args__ = (Index("ix_usage_user_created", "user_id", "created_at"),)
+    # Work on a chat or project shared with a team counts for that team too (the admin's Teams page). No foreign
+    # key: a deleted team's usage stays in the person's history.
+    team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    __table_args__ = (Index("ix_usage_user_created", "user_id", "created_at"),
+                      Index("ix_usage_team_created", "team_id", "created_at"))
 
 
 # ---------------------------------------------------------------- admin console
@@ -294,6 +298,46 @@ class Share(Base):
     email: Mapped[str] = mapped_column(String(320), index=True)   # lower case
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     __table_args__ = (UniqueConstraint("chat_id", "email", name="uq_shares_chat_email"),)
+
+
+class Team(Base):
+    """A group people make themselves (a class, a small business). Its admin invites others with a code; chats and
+    projects stay private until their owner shares them with the team."""
+    __tablename__ = "teams"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(80))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    invite_code: Mapped[str] = mapped_column(String(16), unique=True)
+    join_role: Mapped[str] = mapped_column(String(8), default="edit", server_default="edit")   # what joining gives
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TeamMember(Base):
+    __tablename__ = "team_members"
+    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+    role: Mapped[str] = mapped_column(String(8))   # admin | edit | view
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TeamChat(Base):
+    """A chat (with its project) its owner shared with a team."""
+    __tablename__ = "team_chats"
+    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), primary_key=True)
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), primary_key=True, index=True)
+    shared_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    shared_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ChatLock(Base):
+    """Who is changing a team's chat or project with AI right now: one change at a time. It runs out unless the
+    person's app keeps renewing it, so a closed tab never blocks the others for long."""
+    __tablename__ = "chat_locks"
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str] = mapped_column(String(200), default="")
 
 
 class ErrorReport(Base):

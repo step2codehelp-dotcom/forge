@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..access import project_for
 from ..db import get_db
 from ..deps import get_current_user
 from ..models import Project, ProjectVersion, User, utcnow
@@ -49,7 +50,7 @@ def create_project(body: ProjectIn, response: Response, user: User = Depends(get
 
 @router.get("/{project_id}", response_model=ProjectOut)
 def read_project(project_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return own_project(db, user, project_id)
+    return project_for(db, user, project_id)[0]
 
 
 @router.patch("/{project_id}", response_model=ProjectOut)
@@ -73,7 +74,7 @@ def remove_project(project_id: uuid.UUID, user: User = Depends(get_current_user)
 @router.get("/{project_id}/files", response_model=FilesOut)
 def read_files(project_id: uuid.UUID, version: int | None = None, user: User = Depends(get_current_user),
                db: Session = Depends(get_db)):
-    project = own_project(db, user, project_id)
+    project, _ = project_for(db, user, project_id)
     v = get_version(db, project.id, version) if version is not None else latest_version(db, project.id)
     if version is not None and v is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That version no longer exists.")
@@ -83,7 +84,7 @@ def read_files(project_id: uuid.UUID, version: int | None = None, user: User = D
 @router.post("/{project_id}/versions", response_model=SaveVersionOut)
 def create_version(project_id: uuid.UUID, body: VersionIn, response: Response,
                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    project = own_project(db, user, project_id)
+    project, _ = project_for(db, user, project_id, "edit")
     created, version = save_version(db, project, body.files, body.deleted, body.replace,
                                     message_id=body.message_id, run_id=body.run_id)
     response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
@@ -92,7 +93,7 @@ def create_version(project_id: uuid.UUID, body: VersionIn, response: Response,
 
 @router.get("/{project_id}/versions", response_model=list[VersionOut])
 def list_versions(project_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    project = own_project(db, user, project_id)
+    project, _ = project_for(db, user, project_id)
     return db.scalars(select(ProjectVersion).where(ProjectVersion.project_id == project.id)
                       .order_by(ProjectVersion.version_no.desc())).all()
 
@@ -100,7 +101,7 @@ def list_versions(project_id: uuid.UUID, user: User = Depends(get_current_user),
 @router.post("/{project_id}/restore/{version_no}", response_model=SaveVersionOut)
 def restore_version(project_id: uuid.UUID, version_no: int, user: User = Depends(get_current_user),
                     db: Session = Depends(get_db)):
-    project = own_project(db, user, project_id)
+    project, _ = project_for(db, user, project_id, "edit")
     old = get_version(db, project.id, version_no)
     if old is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That version no longer exists.")

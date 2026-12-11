@@ -93,6 +93,8 @@ async function start(notice) {
     ensureChat: chat => sync.ensureChat(chat),
     checkpoint: (chat, runId) => sync.checkpoint(chat, runId),
     flush: () => sync.flush(),
+    fetchChat: (id, into) => sync.fetchChat(id, into),
+    pending: chat => sync.pending(chat),
     signOut: () => signOut(sync),
     changePassword: api.changePassword && !session.user.local ? (current, next) => api.changePassword(current, next) : null
   });

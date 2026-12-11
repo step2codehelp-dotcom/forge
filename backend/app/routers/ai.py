@@ -15,7 +15,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import appsettings, metrics
+from .. import access, appsettings, metrics
 from ..ai import gateway, guardrails, limits, registry
 from ..ai.errors import FALLBACK_CODES, GatewayError
 from ..ai.secrets import KeyStoreUnavailable, UnsafeUrl, check_base_url, decrypt
@@ -150,14 +150,24 @@ def _estimate(messages: list[dict], out_chars: int) -> dict:
     return {"in": sum(len(m["content"]) for m in messages) // 4, "out": out_chars // 4}
 
 
-def _record(row_id, user_id, mode, target, usage) -> None:
+def _team_of(user_id, chat_id):
+    try:
+        with SessionLocal() as db:
+            return access.usage_team(db, user_id, chat_id)
+    except Exception:  # noqa: BLE001 - counting for a team must never stop an answer
+        log.exception("couldn't find the chat's team")
+        return None
+
+
+def _record(row_id, user_id, mode, target, usage, team_id=None) -> None:
     """Runs after the answer (or after the user left): never awaited, so it survives cancellation."""
     try:
         if usage is None:
             limits.release_prompt(row_id)
         else:
             limits.finish_usage(row_id, user_id=user_id, mode=mode, provider=target.provider if target else "?",
-                                model=target.model if target else "?", tokens_in=usage["in"], tokens_out=usage["out"])
+                                model=target.model if target else "?", tokens_in=usage["in"], tokens_out=usage["out"],
+                                team_id=team_id)
     except Exception:  # noqa: BLE001
         log.exception("couldn't record AI usage")
 
@@ -171,6 +181,7 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
     stream_limit = appsettings.effective_limits(user)["limit_streams"] or 1000   # None or 0 = no limit
     is_admin = user.is_admin
     guard = guardrails.active(is_admin)   # None: guardrails are off (or skip admins)
+    team_id = await asyncio.to_thread(_team_of, user_id, body.chat_id) if body.chat_id else None
 
     async def events():
         nonlocal messages
@@ -207,7 +218,7 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                     targets = [await _byok_target(user_id, body.provider, body.model)]
                 else:
                     targets = _platform_targets(body.model)
-                    row_id = await asyncio.to_thread(limits.reserve_prompt, user_id, body.doc_id, body.purpose)
+                    row_id = await asyncio.to_thread(limits.reserve_prompt, user_id, body.doc_id, body.purpose, team_id)
                     async with aclosing(limits.gate.wait(settings.queue_max_wait_s)) as waiting:
                         async for position, eta in waiting:
                             yield sse({"type": "queue", "position": position, "eta_s": eta})
@@ -286,7 +297,7 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
             usage = (final_usage or _estimate(messages, out_chars)) if out_chars else None
             metrics.observe_answer(mode, outcome, usage)
             if row_id is not None or usage is not None:
-                asyncio.get_running_loop().run_in_executor(None, partial(_record, row_id, user_id, mode, target, usage))
+                asyncio.get_running_loop().run_in_executor(None, partial(_record, row_id, user_id, mode, target, usage, team_id))
             guard_events += flt.events if flt is not None else []
             if guard_events:
                 asyncio.get_running_loop().run_in_executor(

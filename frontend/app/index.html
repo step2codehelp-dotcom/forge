@@ -24,6 +24,7 @@
     <nav class="history" id="history" aria-label="Projects and chats"></nav>
     <div class="side-foot">
       <a class="side-btn" href="/"><i data-i="home"></i>Home</a>
+      <button class="side-btn" data-act="teams" id="sideTeams" hidden><i data-i="users"></i>Teams</button>
       <button class="side-btn" data-act="open-settings"><i data-i="key"></i>Models and keys</button>
       <a class="side-btn" href="/admin/" id="sideAdmin" hidden><i data-i="shield"></i>Admin console</a>
       <button class="side-btn" data-act="theme" id="sideTheme"></button>
@@ -56,6 +57,7 @@
     <div class="content" id="content">
       <section class="chat">
         <div class="messages" id="messages"></div>
+        <div class="team-bar" id="teamBar" role="status" hidden></div>
         <div class="composer-wrap">
           <div class="composer">
             <textarea id="input" rows="1" aria-label="Message"></textarea>

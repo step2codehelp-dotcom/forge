@@ -19,8 +19,8 @@ from .. import __version__, dbusage, metrics
 from ..db import engine, get_db
 from ..deps import client_ip, require_admin
 from ..models import (
-    AgentRun, ApiKey, AuditEntry, Base, Chat, ErrorReport, Feedback, FileBlob, GuardrailEvent, Message, PasswordRequest,
-    Project, ProjectVersion, RefreshToken, RunStep, Share, Usage, User, VersionFile,
+    AgentRun, ApiKey, AuditEntry, Base, Chat, ChatLock, ErrorReport, Feedback, FileBlob, GuardrailEvent, Message, PasswordRequest,
+    Project, ProjectVersion, RefreshToken, RunStep, Share, Team, TeamChat, TeamMember, Usage, User, VersionFile,
 )
 from ..ratelimit import failed_logins
 from ..security import verify_password
@@ -51,12 +51,16 @@ ABOUT = {
     "guardrail_events": "Guardrail log (what was stopped or hidden, never the text)",
     "feedback": "Thumbs up and down on answers (never the text)",
     "shares": "Who a chat or project is shared with (view only), by email",
+    "teams": "Teams people made",
+    "team_members": "Who is in each team, and their role",
+    "team_chats": "Which chats and projects are shared with each team",
+    "chat_locks": "Who is changing a team's chat or project with AI right now",
 }
 
 # Tables the admin can empty, what else goes with them, and what a click deletes. Settings, Forge Cloud keys
 # and models, sessions and the audit log are not offered: they are managed elsewhere or must stay.
 CLEARABLE: dict[str, dict] = {
-    "chats": {"also": ["messages", "agent_runs", "run_steps", "shares"],
+    "chats": {"also": ["messages", "agent_runs", "run_steps", "shares", "team_chats", "chat_locks"],
               "what": "Every chat, with its messages and agent runs. Projects and their files stay."},
     "messages": {"also": [], "what": "Every chat message. The chats themselves stay, empty."},
     "agent_runs": {"also": ["run_steps"], "what": "Every agent run and its steps. Chats and projects stay."},
@@ -71,13 +75,15 @@ CLEARABLE: dict[str, dict] = {
     "guardrail_events": {"also": [], "what": "Every entry in the guardrail log. The guardrails themselves stay."},
     "feedback": {"also": [], "what": "Every thumbs up and down. People's chats stay."},
     "shares": {"also": [], "what": "Every share: nobody sees other people's chats or projects any more. The chats stay."},
+    "teams": {"also": ["team_members", "team_chats"],
+              "what": "Every team, its members and what was shared with it. Everyone's chats and projects stay."},
     "users": {"also": ["chats", "messages", "agent_runs", "run_steps", "projects", "project_versions", "version_files",
                        "file_blobs", "api_keys", "usage", "refresh_tokens", "password_requests", "guardrail_events",
-                       "feedback", "shares"],
+                       "feedback", "shares", "team_members", "team_chats", "chat_locks"],
               "what": "Every account that is not an admin, with all their chats, projects, keys and usage. Admin accounts stay."},
 }
 ALL_ORDER = ["chats", "projects", "usage", "api_keys", "password_requests", "error_reports", "guardrail_events", "feedback",
-             "shares", "users", "file_blobs"]
+             "shares", "teams", "users", "file_blobs"]
 SKIP_IN_BACKUP = {"refresh_tokens"}   # sign-in sessions: useless in a backup, and better not copied
 
 
@@ -206,7 +212,8 @@ def _clear_agent_runs(db: Session, runs=None) -> dict:
 
 
 def _clear_chats(db: Session) -> dict:
-    out = {"messages": _n(db, delete(Message)), "shares": _n(db, delete(Share))}
+    out = {"messages": _n(db, delete(Message)), "shares": _n(db, delete(Share)), "team_chats": _n(db, delete(TeamChat)),
+           "chat_locks": _n(db, delete(ChatLock))}
     out.update(_clear_agent_runs(db))
     out["chats"] = _n(db, delete(Chat))
     return out
@@ -238,6 +245,11 @@ def _clear_users(db: Session) -> dict:
     out["project_versions"] = _n(db, delete(ProjectVersion).where(ProjectVersion.project_id.in_(their_projects)))
     out.update(_clear_agent_runs(db, their_runs))
     out["shares"] = _n(db, delete(Share).where(Share.chat_id.in_(their_chats)))
+    out["team_chats"] = _n(db, delete(TeamChat).where(TeamChat.chat_id.in_(their_chats) | TeamChat.shared_by.in_(people)))
+    out["chat_locks"] = _n(db, delete(ChatLock).where(ChatLock.chat_id.in_(their_chats) | ChatLock.user_id.in_(people)))
+    out["team_members"] = _n(db, delete(TeamMember).where(TeamMember.user_id.in_(people)))
+    _n(db, update(Team).where(Team.created_by.in_(people)).values(created_by=None))
+    _n(db, delete(Team).where(~exists().where(TeamMember.team_id == Team.id)))   # nobody left in it
     out["chats"] = _n(db, delete(Chat).where(Chat.user_id.in_(people)))
     out["projects"] = _n(db, delete(Project).where(Project.user_id.in_(people)))
     for model, key in ((Usage, "usage"), (ApiKey, "api_keys"), (RefreshToken, "refresh_tokens"),
@@ -264,6 +276,8 @@ CLEAR = {
     "guardrail_events": lambda db: {"guardrail_events": _n(db, delete(GuardrailEvent))},
     "feedback": lambda db: {"feedback": _n(db, delete(Feedback))},
     "shares": lambda db: {"shares": _n(db, delete(Share))},
+    "teams": lambda db: {"team_chats": _n(db, delete(TeamChat)), "team_members": _n(db, delete(TeamMember)),
+                         "teams": _n(db, delete(Team))},
     "users": _clear_users,
 }
 

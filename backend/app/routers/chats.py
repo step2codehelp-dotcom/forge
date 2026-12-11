@@ -7,10 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..access import chat_for
 from ..config import get_settings
 from ..db import get_db
 from ..deps import get_current_user
-from ..models import Chat, Message, Project, ProjectVersion, User, utcnow
+from ..models import Chat, Message, Project, ProjectVersion, TeamChat, TeamMember, User, utcnow
 from ..schemas import ChatIn, ChatOut, ChatPatch, MessageIn, MessageOut
 from ..storage import remove_chat
 
@@ -33,15 +34,48 @@ def _rename_project(db: Session, chat: Chat) -> None:
         project.updated_at = utcnow()
 
 
+def _changed(chat: Chat, project_changed) -> None:
+    # The last change to the chat or its files: auto-delete counts from it, and team members see who changed it.
+    chat.changed_at = max(chat.updated_at, project_changed) if project_changed else chat.updated_at
+
+
+def with_team(db: Session, user: User, chat: Chat, role: str) -> Chat:
+    """Add what the app shows about a chat: its last change, your role, its owner (when not you) and its teams."""
+    _changed(chat, db.scalar(select(Project.updated_at).where(Project.id == chat.project_id)) if chat.project_id else None)
+    chat.role = role
+    chat.teams = list(db.scalars(select(TeamChat.team_id).join(TeamMember, TeamMember.team_id == TeamChat.team_id)
+                                 .where(TeamChat.chat_id == chat.id, TeamMember.user_id == user.id)))
+    if role != "owner":
+        chat.owner = db.scalar(select(User.email).where(User.id == chat.user_id))
+    return chat
+
+
 @router.get("", response_model=list[ChatOut])
 def list_chats(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Your chats, then the chats other people shared with your teams."""
     rows = db.execute(select(Chat, Project.updated_at).outerjoin(Project, Project.id == Chat.project_id)
                       .where(Chat.user_id == user.id).order_by(Chat.updated_at.desc())).all()
+    teams: dict[uuid.UUID, list] = {}
+    roles: dict[uuid.UUID, set] = {}
+    for chat_id, team_id, role in db.execute(
+            select(TeamChat.chat_id, TeamChat.team_id, TeamMember.role)
+            .join(TeamMember, TeamMember.team_id == TeamChat.team_id).where(TeamMember.user_id == user.id)):
+        teams.setdefault(chat_id, []).append(team_id)
+        roles.setdefault(chat_id, set()).add(role)
     out = []
     for chat, project_changed in rows:
-        # The last change to the chat or its files: auto-delete counts from it.
-        chat.changed_at = max(chat.updated_at, project_changed) if project_changed else chat.updated_at
+        _changed(chat, project_changed)
+        chat.teams = teams.get(chat.id, [])
         out.append(chat)
+    others = [cid for cid in teams if cid not in {c.id for c in out}]
+    if others:
+        for chat, project_changed, email in db.execute(
+                select(Chat, Project.updated_at, User.email).outerjoin(Project, Project.id == Chat.project_id)
+                .join(User, User.id == Chat.user_id).where(Chat.id.in_(others)).order_by(Chat.updated_at.desc())):
+            _changed(chat, project_changed)
+            chat.teams, chat.owner = teams[chat.id], email
+            chat.role = "edit" if roles[chat.id] & {"edit", "admin"} else "view"
+            out.append(chat)
     return out
 
 
@@ -53,7 +87,10 @@ def create_chat(body: ChatIn, response: Response, user: User = Depends(get_curre
         existing = db.get(Chat, body.id)
         if existing is not None:
             if existing.user_id != user.id:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "Chat not found.")
+                # A team's chat: members can't rename it, so saving it again changes nothing.
+                _, role = chat_for(db, user, existing.id)
+                response.status_code = status.HTTP_200_OK
+                return with_team(db, user, existing, role)
             existing.title, existing.mode, existing.updated_at = body.title, body.mode, utcnow()
             _rename_project(db, existing)
             db.commit()
@@ -87,7 +124,8 @@ def create_chat(body: ChatIn, response: Response, user: User = Depends(get_curre
 
 @router.get("/{chat_id}", response_model=ChatOut)
 def read_chat(chat_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return own_chat(db, user, chat_id)
+    chat, role = chat_for(db, user, chat_id)
+    return with_team(db, user, chat, role)
 
 
 @router.patch("/{chat_id}", response_model=ChatOut)
@@ -115,7 +153,7 @@ def delete_chat(chat_id: uuid.UUID, user: User = Depends(get_current_user), db: 
 
 @router.get("/{chat_id}/messages", response_model=list[MessageOut])
 def list_messages(chat_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    chat = own_chat(db, user, chat_id)
+    chat, _ = chat_for(db, user, chat_id)
     return db.scalars(select(Message).where(Message.chat_id == chat.id)
                       .order_by(Message.seq, Message.created_at)).all()
 
@@ -123,8 +161,8 @@ def list_messages(chat_id: uuid.UUID, user: User = Depends(get_current_user), db
 @router.post("/{chat_id}/messages", response_model=MessageOut, status_code=status.HTTP_201_CREATED)
 def save_message(chat_id: uuid.UUID, body: MessageIn, response: Response,
                  user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Add a message, or update it if this id was saved before."""
-    chat = own_chat(db, user, chat_id)
+    """Add a message, or update it if this id was saved before. Team members with "Can edit" can too."""
+    chat, _ = chat_for(db, user, chat_id, "edit")
     size = len(body.content.encode("utf-8")) + len(json.dumps(body.meta, ensure_ascii=False).encode("utf-8"))
     if size > settings.max_message_bytes:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "This message is too large to save.")

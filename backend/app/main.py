@@ -14,8 +14,8 @@ from .config import get_settings
 from .db import engine
 from .ai import gateway, registry
 from .routers import (
-    admin, admin_autodelete, admin_data, admin_feedback, admin_guardrails, admin_monitor, ai, auth, chats, feedback, keys, monitor, projects, runs,
-    search, shares,
+    admin, admin_autodelete, admin_data, admin_feedback, admin_guardrails, admin_monitor, admin_teams, ai, auth, chats,
+    feedback, keys, monitor, projects, runs, search, shares, teams,
 )
 
 settings = get_settings()
@@ -112,6 +112,7 @@ app.include_router(keys.router)
 app.include_router(runs.router)
 app.include_router(feedback.router)
 app.include_router(shares.router)
+app.include_router(teams.router)
 app.include_router(search.router)
 app.include_router(admin.router)
 app.include_router(admin_data.router)
@@ -119,4 +120,5 @@ app.include_router(admin_monitor.router)
 app.include_router(admin_guardrails.router)
 app.include_router(admin_feedback.router)
 app.include_router(admin_autodelete.router)
+app.include_router(admin_teams.router)
 app.include_router(monitor.router)

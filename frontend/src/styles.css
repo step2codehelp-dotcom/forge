@@ -939,3 +939,37 @@ a.brand{color:inherit;text-decoration:none}
 .dialog.share .input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 15%,transparent)}
 .dialog.share .share-link .input{font-family:var(--mono);font-size:12px;color:var(--text-2)}
 @media (max-width:520px){.share-add,.share-link{flex-direction:column}.share-add .btn,.share-link .btn{width:100%}.share-add .input,.share-link .input{height:38px;flex:none}}
+
+/* Teams: the bar above the composer, team sections in the sidebar, and the Teams dialog */
+.team-bar{display:flex;align-items:center;gap:10px;margin:0 16px 10px;padding:10px 12px 10px 14px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line-2));border-radius:14px;background:var(--accent-bg);font-size:13px;line-height:1.45;color:var(--text-2)}
+.team-bar[hidden]{display:none}
+.team-bar .tb-t{flex:1;min-width:0;display:flex;flex-direction:column}
+.team-bar b{color:var(--text);font-weight:600}
+.team-bar small{font-size:12px;color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hgroup.team .hg-team{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hgroup.team .hg-team svg.i{width:13px;height:13px;flex:none;color:var(--accent)}
+.share-sec{display:flex;flex-direction:column;gap:2px;padding-top:6px}
+.share-sec b{display:flex;align-items:center;gap:7px;font-size:13.5px;font-weight:600;color:var(--text)}
+.share-sec b svg.i{width:15px;height:15px;color:var(--accent)}
+.share-sec small{font-size:12.5px;line-height:1.45;color:var(--text-3)}
+.share-person .btn{height:32px;padding:0 12px;font-size:13px}
+.share-person .btn.on{border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--accent-text);background:var(--accent-bg)}
+.share-person .btn svg.i{width:14px;height:14px}
+.sp-av.team{border-radius:9px}
+.sp-av.ic{background:var(--hover);color:var(--text-2)}
+.sp-av.ic svg.i{width:15px;height:15px}
+.share-empty a{color:var(--accent-text);text-decoration:underline;cursor:pointer}
+button.tm-row{width:100%;border:0;background:none;text-align:left;color:inherit;font:inherit;cursor:pointer}
+.tm-row>svg.i{width:16px;height:16px;color:var(--text-3)}
+.tm-item{cursor:pointer}
+.tm-back{align-self:flex-start;margin:-4px 0 -4px -6px}
+.tm-code{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;font-size:13px;color:var(--text-2)}
+.tm-code b{font-family:var(--mono);letter-spacing:.06em;color:var(--text)}
+.tm-jr{display:inline-flex;align-items:center;gap:8px}
+.seg.sm button{padding:4px 10px;font-size:12.5px}
+.tm-role{height:30px;border:1px solid var(--line-2);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:12.5px;padding:0 6px}
+.tm-role-t{font-size:12.5px;color:var(--text-3);white-space:nowrap}
+.tm-foot{display:flex;justify-content:space-between;gap:10px;padding-top:12px;border-top:1px solid var(--line)}
+.tm-foot .btn.danger{color:var(--err)}
+.dialog.share .dlg-body>*{flex-shrink:0}
+.tm-foot{flex-wrap:wrap}
