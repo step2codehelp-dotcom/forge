@@ -4,6 +4,8 @@ titles, messages or files. The admin can delete a team; everyone's chats and pro
 import uuid
 from typing import Literal
 
+from pydantic import BaseModel, Field
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -32,7 +34,8 @@ def teams(db: Session = Depends(get_db)):
     items = _counts(db, TeamChat, ids)
     use = limits.usage_by(db, Usage.team_id, ids)
     out = [{"id": str(t.id), "name": t.name, "creator": email, "created_at": _iso(t.created_at),
-            "members": members.get(t.id, 0), "items": items.get(t.id, 0), **use[t.id]} for t, email in rows]
+            "members": members.get(t.id, 0), "items": items.get(t.id, 0), "limit_cost_day": t.limit_cost_day,
+            **use[t.id]} for t, email in rows]
     total = {k: sum(x[k] for x in out) for k in ("members", "items", "prompts_day", "prompts_month")}
     total.update({k: round(sum(x[k] for x in out), 6) for k in ("cost_day", "cost_month")})
     return {"teams": out, "total": total}
@@ -65,9 +68,12 @@ def team_usage(team_id: uuid.UUID, days: int = Query(default=30, ge=7, le=90),
         for k in gone:
             gone[k] += x[k]
     gone["cost"] = round(gone["cost"], 6)
+    today = limits.usage_by(db, Usage.team_id, [t.id], now=now)[t.id]
     return {"team": {"id": str(t.id), "name": t.name, "creator": creator, "created_at": _iso(t.created_at),
                      "people": len(rows), "admins": sum(1 for m, _ in rows if m.role == "admin"),
-                     "shared": {"chats": shared.get("agent", 0), "projects": shared.get("code", 0)}},
+                     "shared": {"chats": shared.get("agent", 0), "projects": shared.get("code", 0)},
+                     "limit": {"cost_day": t.limit_cost_day, "used_today": today["cost_day"],
+                               "warn_at": limits.COST_WARN_AT, "stop_at": limits.COST_STOP_AT}},
             "period": period_json(per, now),
             "buckets": rep["buckets"],
             "totals": rep["totals"],
@@ -75,6 +81,25 @@ def team_usage(team_id: uuid.UUID, days: int = Query(default=30, ge=7, le=90),
             "own_keys": rep["own_keys"],
             "members": members,
             "former": gone if any(gone[k] for k in ("prompts", "own_answers", "tokens_in")) else None}
+
+
+class TeamLimitIn(BaseModel):
+    limit_cost_day: float | None = Field(default=None, ge=0, le=100_000)
+
+
+@router.patch("/{team_id}")
+def set_team_limit(team_id: uuid.UUID, body: TeamLimitIn, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """A daily Forge Cloud cost limit for the team's shared work (estimated US dollars, UTC day); null = no limit.
+    People in the team are warned at 80%, and Forge Cloud stops on the team's chats and projects at 97%."""
+    t = db.get(Team, team_id)
+    if t is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Team not found.")
+    before = t.limit_cost_day
+    t.limit_cost_day = round(body.limit_cost_day, 4) if body.limit_cost_day is not None else None
+    if before != t.limit_cost_day:
+        audit(db, admin, "team.limits", t.name, cost_day=t.limit_cost_day, before=before)
+    db.commit()
+    return {"id": str(t.id), "limit_cost_day": t.limit_cost_day}
 
 
 @router.delete("/{team_id}", status_code=status.HTTP_204_NO_CONTENT)

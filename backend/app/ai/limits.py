@@ -17,7 +17,7 @@ from sqlalchemy import and_, case, delete, func, select, update
 from .. import appsettings
 from ..config import get_settings
 from ..db import SessionLocal
-from ..models import Usage, User
+from ..models import Team, Usage, User
 from . import pricing
 from .errors import GatewayError, next_utc_midnight
 
@@ -262,6 +262,17 @@ def quota_status(user_id: uuid.UUID) -> dict:
     }
 
 
+def team_cost_status(team_id: uuid.UUID) -> dict | None:
+    """Today's Forge Cloud cost on a team's shared work against its daily limit; None if the team has no limit."""
+    with SessionLocal() as db:
+        team = db.get(Team, team_id)
+        if team is None or team.limit_cost_day is None:
+            return None
+        used = usage_by(db, Usage.team_id, [team_id])[team_id]["cost_day"]
+        return {"name": team.name, "limit": float(team.limit_cost_day), "used": used,
+                "left": _cost_left(team.limit_cost_day, used), "warn_at": COST_WARN_AT, "stop_at": COST_STOP_AT}
+
+
 _quota_lock = threading.Lock()  # one server process: makes "check, then count" atomic
 KEEP_GOING = "Switch to My key or Local to keep going."
 
@@ -311,6 +322,12 @@ def reserve_prompt(user_id: uuid.UUID, doc_id: uuid.UUID | None = None, purpose:
         if q["tokens_month"]["left"] is not None and q["tokens_month"]["left"] <= 0:
             raise GatewayError("quota_exceeded", f"You've used this month's Forge Cloud token allowance. {KEEP_GOING}",
                                next_month_start())
+        team = team_cost_status(team_id) if team_id else None
+        if team and team["used"] >= team["limit"] * COST_STOP_AT:
+            pct = round(team["used"] / team["limit"] * 100) if team["limit"] else 100
+            raise GatewayError("quota_exceeded", f"The team \"{team['name']}\" has used {pct}% of today's Forge Cloud limit "
+                               f"(${team['limit']:.2f}) for its shared work, so Forge Cloud stops on the team's chats and "
+                               f"projects until tomorrow. Your own chats still work. {KEEP_GOING}", next_utc_midnight())
         row_id = uuid.uuid4()
         with SessionLocal() as db:
             db.add(Usage(id=row_id, user_id=user_id, mode="platform", provider="pending", model="pending",

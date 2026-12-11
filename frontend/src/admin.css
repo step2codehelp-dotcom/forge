@@ -651,3 +651,12 @@ a.ov-item:hover+.ov-item{border-top-color:transparent}
 [data-theme="light"] .chart-tip{box-shadow:0 8px 24px rgba(60,40,10,.18)}
 [data-theme="light"] .cal-pop{box-shadow:0 22px 60px rgba(60,40,10,.22)}
 [data-theme="light"] .gr-words button:hover{background:rgba(194,59,51,.1)}
+
+/* a team's daily limit: today's use of it */
+.tl-banner{align-items:center;margin-bottom:16px}
+.tl-banner .grow{display:flex;flex-direction:column;gap:2px}
+.tl-banner .grow span{font-size:12.5px;opacity:.85}
+.tl-meter{flex:none;width:140px;height:6px;border-radius:999px;background:color-mix(in srgb,currentColor 16%,transparent);overflow:hidden}
+.tl-meter i{display:block;height:100%;border-radius:999px;background:currentColor}
+@media (max-width:760px){.tl-meter{display:none}}
+

@@ -310,6 +310,8 @@ class Team(Base):
     invite_code: Mapped[str] = mapped_column(String(16), unique=True)
     join_role: Mapped[str] = mapped_column(String(8), default="edit", server_default="edit")   # what joining gives
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Estimated US dollars a day of Forge Cloud on the team's shared work (UTC); None = no limit. Set by a site admin.
+    limit_cost_day: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
 class TeamMember(Base):

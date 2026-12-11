@@ -893,12 +893,50 @@ function renderTeams() {
     stat('Cost today', fmtUsd(t.cost_day), 'estimated') +
     stat('Cost this month', fmtUsd(t.cost_month), fmtNum(t.prompts_month) + ' prompts') + '</div>' +
     '<div class="card">' + (d.teams.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Team</th><th>Made by</th><th>Created</th><th class="r">People</th><th class="r">Shared</th>' +
-      '<th class="r">Prompts today</th><th class="r">Cost today</th><th class="r">Prompts this month</th><th class="r">Cost this month</th></tr></thead><tbody>' +
+      '<th class="r">Prompts today</th><th class="r">Cost today</th><th class="r">Daily limit</th><th class="r">Prompts this month</th><th class="r">Cost this month</th></tr></thead><tbody>' +
       d.teams.map(x => '<tr><td><a class="ulink" href="#teams/' + x.id + '">' + esc(x.name) + '</a></td><td>' + (x.creator ? esc(x.creator) : '<span class="hint">Account deleted</span>') + '</td>' +
         '<td>' + esc(agoText(x.created_at)) + '</td><td class="r">' + fmtNum(x.members) + '</td><td class="r">' + fmtNum(x.items) + '</td>' +
-        '<td class="r">' + fmtNum(x.prompts_day) + '</td><td class="r">' + fmtUsd(x.cost_day) + '</td><td class="r">' + fmtNum(x.prompts_month) + '</td><td class="r">' + fmtUsd(x.cost_month) + '</td></tr>').join('') +
+        '<td class="r">' + fmtNum(x.prompts_day) + '</td><td class="r">' + fmtUsd(x.cost_day) + '</td>' +
+        '<td class="r">' + (x.limit_cost_day == null ? '<span class="hint">None</span>' : teamLimitChip(x.cost_day, x.limit_cost_day)) + '</td>' +
+        '<td class="r">' + fmtNum(x.prompts_month) + '</td><td class="r">' + fmtUsd(x.cost_month) + '</td></tr>').join('') +
       '</tbody></table></div>' : '<div class="empty"><b>No teams yet</b>People create a team in the app (Teams, in the sidebar) and invite others with a link.</div>') + '</div>');
   $('#refresh').addEventListener('click', e => busy(e.currentTarget, loadTeams));
+}
+// A team's daily Forge Cloud cost limit (on its shared work): today's use of it, as a chip in the list and a
+// banner on the team page. Warned at 80%, stopped at 97%, like a person's limit.
+function teamLimitChip(used, limit) {
+  const pct = limit ? used / limit : 1, cls = pct >= 0.97 ? 'err' : pct >= 0.8 ? 'warn' : '';
+  return '<span class="chip ' + cls + '" title="' + fmtUsd(used) + ' of ' + fmtUsd(limit) + ' used today">' + fmtUsd(limit) + ' · ' + Math.min(999, Math.round(pct * 100)) + '%</span>';
+}
+function teamLimitBanner(l) {
+  if (!l || l.cost_day == null) return '';
+  const pct = l.cost_day ? l.used_today / l.cost_day : 1, stop = pct >= (l.stop_at || 0.97), warn = pct >= (l.warn_at || 0.8);
+  return '<div class="banner ' + (stop ? 'err' : warn ? 'warn' : 'info') + ' tl-banner">' + ic(stop || warn ? 'alert' : 'sliders') + '<div class="grow">' +
+    '<b>' + (stop ? 'Forge Cloud has stopped on this team\'s work until midnight UTC' : 'Daily limit: ' + fmtUsd(l.cost_day) + ' of Forge Cloud on this team\'s shared work') + '</b>' +
+    '<span>' + fmtUsd(l.used_today) + ' used today (' + Math.round(pct * 100) + '%). ' + (stop ? 'People in the team can still use their own chats, their own keys or Local.' : 'People in the team are warned at ' + Math.round((l.warn_at || 0.8) * 100) + '%, and Forge Cloud stops on the team\'s chats and projects at ' + Math.round((l.stop_at || 0.97) * 100) + '%.') + '</span></div>' +
+    '<div class="tl-meter" aria-hidden="true"><i style="width:' + Math.min(100, Math.round(pct * 100)) + '%"></i></div></div>';
+}
+function editTeamLimit(x) {
+  const cur = x.limit && x.limit.cost_day != null ? x.limit.cost_day : '';
+  modal({
+    title: 'Daily limit for ' + x.name,
+    sub: 'The most Forge Cloud this team\'s shared chats and projects can use in a day (UTC), at your estimated prices. Everyone\'s own chats keep their own limits.',
+    body: '<div class="field"><label for="tlCost">Cost per day ($)</label><input class="input" id="tlCost" type="number" min="0" step="0.01" value="' + cur + '" placeholder="No limit">' +
+      '<span class="hint">Leave it empty for no limit. People in the team are warned at 80%; Forge Cloud stops on the team\'s work at 97% and starts again at midnight UTC. ' +
+      'They can keep going with their own keys or Local.</span></div>' +
+      (x.limit ? '<p class="hint" style="margin:4px 0 0">Used today: ' + fmtUsd(x.limit.used_today) + '.</p>' : ''),
+    foot: (cur !== '' ? '<button class="btn ghost" id="tlClear">Remove the limit</button>' : '') + '<span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="tlSave">Save limit</button>',
+    onMount: (el, close) => {
+      const save = v => busy($('#tlSave', el), async () => {
+        try { await api.admin('PATCH', '/teams/' + x.id, { limit_cost_day: v }); close(); toast(v == null ? 'Limit removed' : 'Limit saved'); await loadTeam(x.id); } catch (e) { fail(e); }
+      });
+      const input = $('#tlCost', el);
+      input.focus();
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') $('#tlSave', el).click(); });
+      $('#tlSave', el).addEventListener('click', () => { const v = input.value.trim(); save(v === '' ? null : Number(v)); });
+      if ($('#tlClear', el)) $('#tlClear', el).addEventListener('click', () => save(null));
+    }
+  });
 }
 // One team, laid out like a person's page: the period, four numbers and charts, who did what, the models and keys.
 const tdPer = () => S.tdPer || (S.tdPer = { kind: 'days', days: 30 });
@@ -930,7 +968,8 @@ function renderTeam() {
     '<div class="page-head ud-head"><div class="ud-ava team" aria-hidden="true">' + esc((x.name.trim()[0] || '?').toUpperCase()) + '</div><div class="grow"><h1>' + esc(x.name) + '</h1>' +
       '<div class="ud-meta"><span class="chip accent">' + (x.people === 1 ? '1 person' : fmtNum(x.people) + ' people') + '</span><span class="chip">' + plural(shared, 'shared item') + '</span>' +
       '<span>Made by ' + (x.creator ? esc(x.creator) : 'an account that was deleted') + '</span><span>Created ' + esc(agoText(x.created_at)) + '</span></div></div>' +
-      '<div class="actions"><button class="btn" id="tdCsv" data-menu aria-haspopup="menu">' + ic('download') + 'Download CSV</button><button class="btn danger" id="delTeam">' + ic('trash') + 'Delete team</button></div></div>' +
+      '<div class="actions"><button class="btn" id="tdCsv" data-menu aria-haspopup="menu">' + ic('download') + 'Download CSV</button><button class="btn" id="tdLimit">' + ic('sliders') + 'Daily limit</button><button class="btn danger" id="delTeam">' + ic('trash') + 'Delete team</button></div></div>' +
+    teamLimitBanner(x.limit) +
     periodBar(per) +
     '<div class="stats">' +
     vzStat('Estimated cost', fmtUsd(tot.cost), perDay(tot.cost, fmtUsd, 'Forge Cloud, on team work'), VIZ.cost) +
@@ -950,6 +989,7 @@ function renderTeam() {
     numbersCard(b, hourly));
   charts.draw();
   wirePeriod(per, new Date(x.created_at || per.start).toISOString().slice(0, 10), p => { S.tdPer = p; }, () => loadTeam(x.id));
+  $('#tdLimit').addEventListener('click', () => editTeamLimit(x));
   const tdCsv = $('#tdCsv'), tq = '&team_id=' + encodeURIComponent(x.id);
   tdCsv.addEventListener('click', () => openMenu(tdCsv, [
     { icon: 'cal', label: 'Every ' + (hourly ? 'hour' : 'day'), run: () => downloadCSV(tdCsv, 'day', tdPer(), tq, slug(x.name)) },
@@ -2010,7 +2050,7 @@ const ACTIONS = {
   'model.remove': 'Removed a model', 'model.reorder': 'Reordered models', 'settings.update': 'Changed settings',
   'guardrails.on': 'Turned on guardrails', 'guardrails.off': 'Turned off guardrails', 'guardrails.update': 'Changed guardrails',
   'maintenance.on': 'Turned maintenance on', 'maintenance.off': 'Turned maintenance off',
-  'team.delete': 'Deleted a team', 'export.usage': 'Downloaded a CSV', 'auto_delete.on': 'Turned auto-delete on', 'auto_delete.off': 'Turned auto-delete off', 'auto_delete.run': 'Auto-delete ran', 'auto_delete.run_now': 'Ran auto-delete', 'forge_cloud.clear_resting': 'Retried resting models',
+  'team.delete': 'Deleted a team', 'team.limits': 'Changed a team\'s daily limit', 'export.usage': 'Downloaded a CSV', 'auto_delete.on': 'Turned auto-delete on', 'auto_delete.off': 'Turned auto-delete off', 'auto_delete.run': 'Auto-delete ran', 'auto_delete.run_now': 'Ran auto-delete', 'forge_cloud.clear_resting': 'Retried resting models',
   'data.backup': 'Downloaded a backup', 'data.delete': 'Deleted data', 'password_request.dismiss': 'Dismissed a password request',
   'metrics.token_create': 'Made a Grafana token', 'metrics.token_delete': 'Removed the Grafana token',
   'monitoring.dashboard': 'Changed the Grafana link', 'errors.fixed': 'Marked an error fixed', 'errors.clear': 'Cleared the error log'

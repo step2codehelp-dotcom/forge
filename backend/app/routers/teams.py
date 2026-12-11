@@ -21,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..access import chat_for
+from ..ai import limits
 from ..db import get_db
 from ..deps import get_current_user
 from ..models import Chat, ChatLock, Project, Team, TeamChat, TeamMember, User, utcnow
@@ -108,6 +109,10 @@ def _summary(db: Session, team: Team, role: str) -> dict:
            "created_at": team.created_at.isoformat()}
     if role == "admin":
         out.update(invite_code=team.invite_code, join_role=team.join_role)
+    if team.limit_cost_day is not None:   # a site admin set a daily limit on the team's Forge Cloud use
+        lim = limits.team_cost_status(team.id)
+        if lim:
+            out["limit"] = {"cost_day": lim["limit"], "used_today": lim["used"], "warn_at": lim["warn_at"], "stop_at": lim["stop_at"]}
     return out
 
 

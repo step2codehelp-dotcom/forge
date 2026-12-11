@@ -2384,6 +2384,7 @@ function renderTeams() {
       '<div class="tm-code"><span>Code <b>' + esc(d.invite_code) + '</b></span><span class="tm-jr">People who join get<span class="seg sm" role="group" aria-label="Role for people who join">' +
       ['edit', 'view'].map(r => '<button class="' + (d.join_role === r ? 'on' : '') + '" data-act="team-joinrole" data-role="' + r + '">' + ROLE_NAME[r] + '</button>').join('') + '</span></span>' +
       '<button class="mini ghost" data-act="team-newcode" title="The old link and code stop working">' + ic('refresh') + ' New link</button></div>' : '') +
+    teamLimitHTML(d.limit) +
     '<div class="share-sec"><b>' + ic('users') + 'People</b>' + (admin ? '<small>Admins invite people and change roles. Can edit: change shared work. Can view: read it.</small>' : '') + '</div>' +
     '<div class="share-people">' + d.members.map(m => '<div class="share-person"><span class="sp-av">' + esc(m.email.charAt(0).toUpperCase()) + '</span><span class="sp-t"><b>' + esc(m.email) + (m.you ? ' (you)' : '') + '</b><small>Joined ' + esc(agoDate(m.joined_at)) + '</small></span>' +
       (admin && !m.you ? '<select class="tm-role" data-team-role data-user="' + m.user_id + '" aria-label="Role of ' + esc(m.email) + '">' + ['admin', 'edit', 'view'].map(r => '<option value="' + r + '"' + (m.role === r ? ' selected' : '') + '>' + ROLE_NAME[r] + '</option>').join('') + '</select>' +
@@ -2396,6 +2397,14 @@ function renderTeams() {
       : '<p class="share-empty">Nothing yet. Open a chat or project, press Share at the top and pick this team.</p>') + '</div>' +
     (admin ? '<form class="share-add" id="teamRenameForm"><input class="input" id="teamRename" maxlength="80" value="' + esc(d.name) + '" aria-label="Team name" required><button class="btn" type="submit">Rename</button></form>' : '') +
     '<div class="tm-foot"><button class="btn ghost" data-act="team-leave">' + ic('logout') + ' Leave team</button>' + (admin ? '<button class="btn danger" data-act="team-delete">' + ic('trash') + ' Delete team</button>' : '') + '</div>';
+}
+// A daily Forge Cloud limit the Forge admin set on this team's shared work, and how much of it is used today.
+function teamLimitHTML(l) {
+  if (!l || l.cost_day == null) return '';
+  const pct = l.cost_day ? l.used_today / l.cost_day : 1, stop = pct >= (l.stop_at || 0.97), warn = pct >= (l.warn_at || 0.8);
+  return '<div class="tm-limit' + (stop ? ' stop' : warn ? ' warn' : '') + '"><div class="tm-limit-t"><b>' + (stop ? 'Forge Cloud has stopped on this team\'s work for today' : 'Team limit: $' + l.cost_day.toFixed(2) + ' of Forge Cloud a day') + '</b>' +
+    '<small>' + Math.round(pct * 100) + '% used today, shared by everyone working on the team\'s chats and projects. ' + (stop ? 'Your own chats still work, and so do your own keys and Local. It starts again at midnight UTC.' : 'It starts again at midnight UTC.') + '</small></div>' +
+    '<div class="tm-meter" role="meter" aria-label="Team limit used today" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.min(100, Math.round(pct * 100)) + '"><i style="width:' + Math.min(100, Math.round(pct * 100)) + '%"></i></div></div>';
 }
 function agoDate(iso) {
   const t = Date.parse(iso); if (!t) return '';

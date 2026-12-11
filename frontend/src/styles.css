@@ -1026,3 +1026,16 @@ button.tm-row{width:100%;border:0;background:none;text-align:left;color:inherit;
 @keyframes palIn{from{opacity:0;transform:translateY(-6px) scale(.99)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.palette,.pal-box{animation:none}}
 @media (max-width:760px){.palette{padding-top:10px}.pal-meta span{display:none}}
+
+/* a team's daily Forge Cloud limit, in the team dialog */
+.tm-limit{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-radius:12px;border:1px solid var(--line-2);background:var(--panel-2)}
+.tm-limit-t{display:flex;flex-direction:column;gap:3px}
+.tm-limit-t b{font-size:13px;font-weight:600}
+.tm-limit-t small{font-size:12px;color:var(--text-3);line-height:1.45}
+.tm-meter{height:6px;border-radius:999px;background:var(--line);overflow:hidden}
+.tm-meter i{display:block;height:100%;border-radius:999px;background:var(--accent)}
+.tm-limit.warn{border-color:color-mix(in srgb,var(--warn) 45%,var(--line-2));background:var(--warn-bg)}
+.tm-limit.warn .tm-meter i{background:var(--warn)}
+.tm-limit.stop{border-color:color-mix(in srgb,var(--err) 45%,var(--line-2));background:var(--err-bg)}
+.tm-limit.stop .tm-meter i{background:var(--err)}
+
