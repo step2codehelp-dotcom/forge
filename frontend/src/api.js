@@ -183,6 +183,8 @@ export const api = {
   deleteKey: provider => request('/api/keys/' + encodeURIComponent(provider), { method: 'DELETE' }),
   /** Every chat model the saved key can use: {listed, models: [{id, name}], message, error, suggested}. */
   keyModels: (provider, fresh) => request('/api/keys/' + encodeURIComponent(provider) + '/models' + (fresh ? '?fresh=1' : ''), { timeout: 30000 }),
+  /** For each saved key: {providers: {id: {today, month: {requests, tokens}, balance, balance_error}}}. */
+  keyUsage: fresh => request('/api/keys/usage' + (fresh ? '?fresh=1' : ''), { timeout: 20000 }),
   /** Checks the saved key (and the model): {ok, model_ok, detail}. */
   testKey: (provider, model) => request('/api/keys/' + encodeURIComponent(provider) + '/test', { method: 'POST', body: { model: model || '' }, timeout: 45000 }),
 

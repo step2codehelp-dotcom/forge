@@ -119,3 +119,52 @@ async def list_models(provider: registry.Provider, values: dict[str, str]) -> Li
             raise ListError(f"Couldn't connect to {provider.name}. Check the address and the server's internet access.") from None
         except ValueError:
             raise ListError(f"{provider.name} answered with something that isn't a model list.") from None
+
+
+# ---------------------------------------------------------------- what is left on a key
+# Only some providers tell a normal key how much is left; the others need their dashboard.
+BALANCE_PROVIDERS = ("openrouter", "deepseek")
+
+
+def _num(v) -> float | None:
+    try:
+        return None if v is None else round(float(v), 4)
+    except (TypeError, ValueError):
+        return None
+
+
+async def balance(provider: registry.Provider, values: dict[str, str]) -> dict | None:
+    """What the provider says is left on this key: OpenRouter (credit limit, spend, free-model requests
+    today) and DeepSeek (account balance). None for providers that don't say. Raises ListError."""
+    if provider.id not in BALANCE_PROVIDERS or values.get("api_base"):
+        return None
+    key = values.get("api_key", "")
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as http:
+        try:
+            if provider.id == "openrouter":
+                r = await http.get("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {key}"})
+                if r.status_code != 200:
+                    raise ListError(_explain(r))
+                d = r.json().get("data") or {}
+                free = d.get("free_model_daily_requests") or {}
+                budget = d.get("effective_budget") or {}
+                left = d.get("limit_remaining")
+                return {"currency": "USD",
+                        "left": _num(left if left is not None else budget.get("remaining_usd")),
+                        "spent_today": _num(d.get("usage_daily")), "spent_month": _num(d.get("usage_monthly")),
+                        "free_left": _num(free.get("remaining")), "free_limit": _num(free.get("limit")),
+                        "free_tier": bool(d.get("is_free_tier"))}
+            r = await http.get("https://api.deepseek.com/user/balance", headers={"Authorization": f"Bearer {key}"})
+            if r.status_code != 200:
+                raise ListError(_explain(r))
+            d = r.json()
+            infos = [i for i in d.get("balance_infos") or [] if isinstance(i, dict)]
+            pick = next((i for i in infos if i.get("currency") == "USD"), infos[0] if infos else {})
+            return {"currency": str(pick.get("currency") or "USD")[:8], "left": _num(pick.get("total_balance")) or 0.0,
+                    "available": bool(d.get("is_available"))}
+        except httpx.TimeoutException:
+            raise ListError(f"{provider.name} didn't answer in time.") from None
+        except httpx.HTTPError:
+            raise ListError(f"Couldn't reach {provider.name}.") from None
+        except (ValueError, AttributeError):
+            raise ListError(f"{provider.name} answered with something unexpected.") from None

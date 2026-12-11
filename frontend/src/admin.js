@@ -383,12 +383,15 @@ function renderCloud() {
     esc(cloud.in_use.map(m => m.name).join(', ')) + '. When you turn on a model below, Forge Cloud uses the models here instead.</span></div>';
   else if (cloud.source === 'none') banner = '<div class="banner info">' + ic('info') + '<span class="grow">Forge Cloud isn\'t set up yet. Add a provider key, then choose the models everyone can use.</span></div>';
 
+  // The first model that is on (and has a key) is the primary; the rest that are on are fallbacks, in order.
+  const live = models.filter(m => m.enabled && m.has_key);
+  const role = m => { const i = live.indexOf(m); return i < 0 ? '' : i === 0 ? '<span class="chip accent">Primary</span>' : '<span class="chip">Fallback ' + i + '</span>'; };
   const modelRows = models.map((m, i) => '<div class="row ' + (m.enabled && m.has_key ? '' : 'off') + '" data-id="' + m.id + '">' +
     '<div class="updown"><button class="btn" data-move="-1" ' + (i === 0 ? 'disabled' : '') + ' aria-label="Move up">' + ic('up') + '</button>' +
     '<button class="btn" data-move="1" ' + (i === models.length - 1 ? 'disabled' : '') + ' aria-label="Move down">' + ic('down') + '</button></div>' +
     '<span class="num">' + (i + 1) + '</span>' +
     '<div class="grow"><div class="t">' + esc(m.label || m.model) + '</div><div class="sub mono">' + esc(m.model) + (m.max_output ? ' · up to ' + fmtNum(m.max_output) + ' output tokens' : '') + '</div></div>' +
-    (m.has_key ? '' : '<span class="chip err">No key</span>') +
+    (m.has_key ? '' : '<span class="chip err">No key</span>') + role(m) +
     '<span class="chip">' + esc(m.provider_name) + '</span>' +
     '<button class="switch" role="switch" aria-checked="' + m.enabled + '" data-toggle aria-label="Show in Forge Cloud"></button>' +
     '<button class="btn ghost icon" data-menu data-model-menu aria-label="More">' + ic('more') + '</button></div>').join('');
@@ -405,7 +408,7 @@ function renderCloud() {
 
   view(head('Forge Cloud', 'The provider keys and models everyone uses through Forge Cloud. Keys are encrypted on the server; only their last four characters are shown.',
     '<button class="btn primary" id="addKey">' + ic('plus') + 'Add a provider key</button>') + banner +
-    '<div class="card"><div class="card-head"><div><h2>Models in Forge Cloud</h2><p>People see these in the model menu, in this order, under “Auto”. If one is busy, Forge moves on to the next.</p></div></div>' +
+    '<div class="card"><div class="card-head"><div><h2>Models in Forge Cloud</h2><p>The first model that is on is the <b>primary</b>: everyone starts with it, and the model menu shows it by name. If it is busy, Forge tries the <b>fallbacks</b> in order. Move a model to the top to make it the primary.</p></div></div>' +
     (models.length ? '<div class="rows" id="models">' + modelRows + '</div>' : '<div class="empty"><b>No models yet</b>Add a provider key, then choose models from its list.</div>') + '</div>' +
     '<div class="card"><div class="card-head"><div><h2>Provider keys</h2><p>Forge Cloud answers use these keys, so their cost is yours. Each person\'s limits are under Limits and access.</p></div></div>' +
     (saved.length ? keyCards : '<div class="empty"><b>No keys yet</b>Add a key from OpenAI, Anthropic, Groq, OpenRouter, your own vLLM server and 40 more.</div>') + '</div>');

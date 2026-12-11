@@ -1,6 +1,7 @@
 """Users' own provider keys ("My key"). Stored encrypted; only the last 4 characters ever leave the server.
 
 A saved key can also list the provider's chat models and be tested, both with the person's own key."""
+import asyncio
 import dataclasses
 import hashlib
 import time
@@ -8,7 +9,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from .. import appsettings
@@ -18,7 +19,7 @@ from ..ratelimit import SlidingWindow
 from ..ai.secrets import KeyStoreUnavailable, UnsafeUrl, check_base_url, decrypt, encrypt, last4
 from ..db import get_db
 from ..deps import get_current_user
-from ..models import ApiKey, User
+from ..models import ApiKey, Usage, User
 from ..schemas import KeyIn, KeyOut
 
 router = APIRouter(prefix="/api/keys", tags=["keys"])
@@ -89,6 +90,51 @@ def _out(row: ApiKey) -> KeyOut:
 def list_keys(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(ApiKey).where(ApiKey.user_id == user.id).order_by(ApiKey.provider)).all()
     return [_out(r) for r in rows if registry.get_provider(r.provider)]
+
+
+# ---------------------------------------------------------------- how much each key was used
+BALANCE_TTL = 60                                            # a provider's balance is asked at most once a minute,
+BALANCE_TTL_FRESH = 10                                      # or every 10 seconds right after an answer
+_balances: dict[tuple, tuple[float, dict | None, str]] = {}
+
+
+async def _balance(user: User, provider: registry.Provider, row: ApiKey, fresh: bool) -> tuple[dict | None, str]:
+    cache_key = (user.id, provider.id, hashlib.sha256(row.ciphertext.encode()).hexdigest()[:16])
+    hit = _balances.get(cache_key)
+    if hit and time.monotonic() - hit[0] < (BALANCE_TTL_FRESH if fresh else BALANCE_TTL):
+        return hit[1], hit[2]
+    try:
+        out, err = await catalog.balance(provider, decrypt(row.ciphertext)), ""
+    except catalog.ListError as e:
+        out, err = None, str(e)
+    except KeyStoreUnavailable:
+        out, err = None, "Keys can't be read on this server right now."
+    if len(_balances) > 2000:
+        _balances.clear()
+    _balances[cache_key] = (time.monotonic(), out, err)
+    return out, err
+
+
+@router.get("/usage")
+async def key_usage(fresh: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """For each saved key: answers and tokens that went through Forge today and this month (UTC), and what
+    the provider says is left, for the providers that tell a normal key (OpenRouter, DeepSeek)."""
+    rows = [r for r in db.scalars(select(ApiKey).where(ApiKey.user_id == user.id)) if registry.get_provider(r.provider)]
+    now = datetime.now(timezone.utc)
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    month = day.replace(day=1)
+
+    def counted(since: datetime) -> dict[str, dict]:
+        q = (select(Usage.provider, func.count(), func.coalesce(func.sum(Usage.tokens_in + Usage.tokens_out), 0))
+             .where(Usage.user_id == user.id, Usage.mode == "byok", Usage.created_at >= since).group_by(Usage.provider))
+        return {p: {"requests": int(n), "tokens": int(t)} for p, n, t in db.execute(q)}
+
+    today, this_month = counted(day), counted(month)
+    balances = await asyncio.gather(*(_balance(user, registry.get_provider(r.provider), r, fresh) for r in rows))
+    zero = {"requests": 0, "tokens": 0}
+    return {"providers": {r.provider: {"today": today.get(r.provider, zero), "month": this_month.get(r.provider, zero),
+                                       "balance": b, "balance_error": err}
+                          for r, (b, err) in zip(rows, balances)}}
 
 
 @router.put("/{provider_id}", response_model=KeyOut)

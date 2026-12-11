@@ -1,7 +1,7 @@
 // Forge app UI (moved from the v1 single file). startApp() is called after sign-in.
 import { SAMPLES } from './samples.js';
 import { markSVG } from './brand.js';
-import { keyHelpHTML, startsFree } from './keyhelp.js';
+import { keyHelpHTML, startsFree, keyHelp, hostOf } from './keyhelp.js';
 import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK } from './engine/blocks.js';
 import { runChecks } from './engine/checks.js';
 import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest } from './engine/preview.js';
@@ -114,20 +114,21 @@ function quotaText() {
   else if (tm && tm.left != null) parts.push(fmtTok(tm.left) + ' tokens left this month');
   return parts.join(' · ');
 }
-// Auto uses the admin's Forge Cloud models in their order and moves on when one is busy.
-function autoText() {
-  const first = (catalog.platform.models || [])[0];
-  return first ? 'Starts with ' + first.name + ', then the next if it is busy · ' : 'Uses the Forge Cloud models in order · ';
-}
 const quotaShort = () => { const q = catalog.platform.quota; return q && q.left != null ? q.left + ' left' : ''; };
 const allowKeys = () => catalog.allow_byok !== false;
 const allowLocal = () => catalog.allow_local !== false;
 function modelList() {
-  const out = [{ id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: 'Forge Cloud', menuName: 'Auto', tag: 'Recommended', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
-    desc: catalog.noAccount ? 'Needs a Forge account · sign in to use it' : catalog.loaded && !catalog.platform.available ? 'Not set up on this server yet' : autoText() + quotaText() }];
-  // Each Forge Cloud model the admin turned on: the chosen one is tried first, then the rest in order.
-  if (catalog.platform.available) (catalog.platform.models || []).forEach(x => out.push({ id: 'forge:' + x.id, mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: x.name, model: x.id,
-    tag: x.provider || 'Forge Cloud', color: SOURCE_COLORS.forge, speed: 1.4, live: true, desc: '' }));
+  // The admin's first Forge Cloud model is the primary: everyone starts with it ("forge:auto", so a new
+  // primary applies to everyone who didn't pick a model). The rest are fallbacks, tried in order when the
+  // chosen one is busy. "Auto" shows only while no Forge Cloud model is set up.
+  const pm = catalog.platform.available ? (catalog.platform.models || []) : [], primary = pm[0], fb = pm.slice(1);
+  const out = [primary
+    ? { id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: primary.name, primary: true, tag: 'Primary', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
+      desc: (fb.length === 1 ? 'Then ' + fb[0].name + ' if busy' : fb.length ? 'Then ' + fb.length + ' fallbacks if busy' : 'Forge Cloud') + ' · ' + quotaText() }
+    : { id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: 'Forge Cloud', menuName: 'Auto', tag: 'Recommended', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
+      desc: catalog.noAccount ? 'Needs a Forge account · sign in to use it' : catalog.loaded && !catalog.platform.available ? 'Not set up on this server yet' : 'Picks a Forge Cloud model · ' + quotaText() }];
+  fb.forEach((x, i) => out.push({ id: 'forge:' + x.id, mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: x.name, model: x.id,
+    tag: 'Fallback', color: SOURCE_COLORS.forge, speed: 1.4, live: true, desc: 'Fallback ' + (i + 1) + (x.provider ? ' · ' + x.provider : '') }));
   if (catalog.mock) out.push({ id: 'forge:mock', mode: 'mock', provider: 'forge', group: 'Forge Cloud', name: 'Forge test model', tag: 'Test', color: SOURCE_COLORS.forge, speed: 1.6, live: true, desc: 'Instant test answers. Uses no quota.' });
   if (allowKeys()) catalog.providers.filter(p => p.saved).forEach(p => {
     const ids = [...new Set([byokModelFor(p)].concat(p.models.map(m => m.id)))].filter(Boolean).slice(0, 4);
@@ -182,6 +183,52 @@ async function loadCatalog() {
   return true;
 }
 function setQuota(q) { if (!q) return; catalog.platform.quota = q; renderTop(); }
+
+// ---------------------------------------------------------------- how much each saved key was used
+// From /api/keys/usage: answers and tokens through Forge (today, this month), plus what the provider says
+// is left for OpenRouter and DeepSeek. Keys kept on this PC (Forge for Windows) aren't counted here.
+const keyUse = { data: null, at: 0, busy: false };
+function loadKeyUsage(fresh) {
+  if (keyUse.busy || !hooks.api || !hooks.api.keyUsage || catalog.noAccount || !catalog.providers.some(p => p.saved)) return;
+  if (!fresh && Date.now() - keyUse.at < 60000) return;
+  keyUse.busy = true; keyUse.at = Date.now();
+  hooks.api.keyUsage(fresh).then(r => { keyUse.data = r.providers || {}; paintKeyUsage(); })
+    .catch(() => { /* offline: keep the last numbers */ }).finally(() => { keyUse.busy = false; });
+}
+const money = (v, c) => (c === 'USD' ? '$' : c === 'CNY' ? '¥' : '') + v.toFixed(v > 0 && v < 0.1 ? 3 : 2) + (c === 'USD' || c === 'CNY' ? '' : ' ' + c);
+function useShort(pid, model) {
+  const u = keyUse.data && keyUse.data[pid], b = u && u.balance;
+  if (!u) return '';
+  if (b && b.free_left != null && /:free$/.test(model || '')) return b.free_left + ' free left today';
+  if (b && b.left != null) return money(b.left, b.currency) + ' left';
+  if (b && b.spent_today) return money(b.spent_today, b.currency) + ' spent today';
+  return u.today.requests ? plural(u.today.requests, 'answer') + ' today' : '';
+}
+function useLong(pid) {
+  const u = keyUse.data && keyUse.data[pid], b = u && u.balance;
+  if (!u) return '';
+  const out = [];
+  if (b && b.free_left != null && b.free_limit != null) out.push(b.free_left + ' of ' + b.free_limit + ' free-model requests left today');
+  if (b && b.left != null) out.push(money(b.left, b.currency) + (pid === 'deepseek' ? ' left in your balance' : ' left on this key'));
+  if (b && b.spent_today != null) out.push(money(b.spent_today, b.currency) + ' spent today, ' + money(b.spent_month || 0, b.currency) + ' this month');
+  out.push('Through Forge: ' + plural(u.today.requests, 'answer') + ' (' + fmtTok(u.today.tokens) + ' tokens) today, ' + plural(u.month.requests, 'answer') + ' this month');
+  return out.join(' · ');
+}
+// The line under a saved key in My keys, with a link to the provider's own page when it doesn't say what is left.
+function useRowHTML(p) {
+  const u = keyUse.data && keyUse.data[p.id];
+  if (!u) return keyUse.data ? '' : '<span class="muted">Checking usage…</span>';
+  const h = keyHelp(p), url = h && h.url;
+  const label = 'Balance on ' + esc(hostOf(url || ''));
+  const link = u.balance || !url ? '' : ' · ' + (DK.enabled
+    ? '<button type="button" class="kk-link" data-act="dk-open-url" data-url="' + esc(url) + '">' + label + '</button>'
+    : '<a class="kk-link" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>');
+  return esc(useLong(p.id)) + (u.balance_error ? ' · <span class="kk-warn">' + esc(u.balance_error) + '</span>' : '') + link;
+}
+function paintKeyUsage() {
+  renderTop();
+  document.querySelectorAll('[data-use]').forEach(el => { const p = providerInfo(el.dataset.use); if (p) el.innerHTML = useRowHTML(p); });
+}
 function refreshQuota() { hooks.api.aiQuota().then(setQuota).catch(() => { /* offline */ }); }
 
 // ---------------------------------------------------------------- app state
@@ -865,6 +912,7 @@ async function* gatewayStream(o) {
     else if (d.type === 'done') {
       finished = true;
       if (d.quota) setQuota(d.quota);
+      if (m.mode === 'byok') setTimeout(() => loadKeyUsage(true), 1500);
       if (d.usage && o.onUsage) o.onUsage(d.usage);
       o.onStop(d.stop_reason === 'length' ? 'max_tokens' : d.stop_reason === 'refusal' ? 'refusal' : 'end_turn');
     } else if (d.type === 'error') {
@@ -977,7 +1025,7 @@ async function runLive(ctx) {
     }
   }
   const system = SYS_AGENT + '\n' + (msg.sources && msg.sources.length ? sourcesBlock(msg.sources) : SYS_NO_SEARCH);
-  const s1 = addStep(ctx, { label: (resume ? 'Continuing with ' : 'Connecting to ') + sourceName(model), detail: model.mode === 'platform' ? (model.model || 'Auto') : apiId });
+  const s1 = addStep(ctx, { label: (resume ? 'Continuing with ' : 'Connecting to ') + sourceName(model), detail: model.mode === 'platform' ? (model.model || model.name) : apiId });
   let sThink = null, sGen = null;
   const opts = {
     model: model, apiId: apiId, system: system, purpose: 'agent', messages: history, signal: ctx.ac.signal,
@@ -1781,9 +1829,11 @@ function renderTop() {
   renderMenuList();
   const pill = $('#statusPill');
   pill.className = 'pill live';
-  const left = m.mode === 'platform' ? quotaShort() : '';
-  pill.innerHTML = ic(m.mode === 'local' ? 'monitor' : m.mode === 'byok' ? 'key' : 'globe') + sourceName(m) + (left ? ' · ' + left : '');
-  pill.title = 'Models and keys';
+  const mine = m.mode === 'byok' && !m.onPc;
+  if (mine) loadKeyUsage();
+  const left = m.mode === 'platform' ? quotaShort() : mine ? useShort(m.provider, m.model) : '';
+  pill.innerHTML = ic(m.mode === 'local' ? 'monitor' : m.mode === 'byok' ? 'key' : 'globe') + sourceName(m) + (left ? ' · ' + esc(left) : '');
+  pill.title = (mine && useLong(m.provider)) || 'Models and keys';
   updateComposer();
 }
 function ensureMenu() {
@@ -1863,7 +1913,10 @@ function updateComposer() {
   let hint;
   if (m.mode === 'platform') hint = ic('globe') + '<span>Forge Cloud · ' + esc(catalog.loaded && !catalog.platform.available ? 'not set up on this server' : quotaText()) + '</span>';
   else if (m.mode === 'mock') hint = ic('globe') + '<span>Forge test model · test answers, no quota</span>';
-  else if (m.mode === 'byok') hint = ic('key') + '<span>' + (m.onPc ? 'My key on this PC · ' : 'My key · ') + esc(m.providerName) + ' · ' + esc(m.model) + '</span>';
+  else if (m.mode === 'byok') {
+    const used = m.onPc ? '' : useShort(m.provider, m.model);
+    hint = ic('key') + '<span>' + (m.onPc ? 'My key on this PC · ' : 'My key · ') + esc(m.providerName) + ' · ' + esc(m.model) + (used ? ' · ' + esc(used) : '') + '</span>';
+  }
   else hint = ic('monitor') + '<span>Local · ' + esc(sourceName(m)) + ' · ' + esc(m.model) + '</span>';
   $('#compHint').innerHTML = hint;
 }
@@ -2420,6 +2473,7 @@ function renderKeys() {
     '<div class="kd-note">' + ic('shield') + '<span>' + (DK.enabled ? 'Keys stay on this PC in Windows Credential Manager' + (provs.length && provs[0].pcOnly ? '' : ', or encrypted on the Forge server') + '. Forge never shows them again.'
       : 'Keys are encrypted on the Forge server and never sent back to your browser.') + '</span></div></nav>';
   const off = name => '<div><h4>' + name + '</h4></div><div class="kd-warn">The admin of this Forge server turned this off. Use Forge Cloud instead.</div>';
+  if (tab === 'keys' && saved.length) loadKeyUsage();
   const pane = tab === 'keys' ? (!allowKeys() && !DK.enabled ? off('My keys') : keysPaneHTML(saved)) : tab === 'local' ? (allowLocal() ? localPaneHTML() : off('Local')) : tab === 'account' ? accountPaneHTML() : cloudPaneHTML(pl);
   $('#keysBody').innerHTML = nav + '<div class="kd-pane" role="tabpanel">' + pane + '</div>';
   const more = $('#kMore');
@@ -2445,7 +2499,7 @@ function renderKeys() {
 }
 function cloudPaneHTML(pl) {
   const q = pl.quota, on = getModel().mode === 'platform';
-  let h = '<div><h4>Forge Cloud</h4><p>Models run by this Forge server, free for you, with a limit for each person. If a model is busy or out of quota, Forge moves to the next one on its own.</p></div>';
+  let h = '<div><h4>Forge Cloud</h4><p>Models run by this Forge server, free for you, with a limit for each person. It starts with the primary model your admin chose. If that one is busy or out of quota, Forge moves to the fallbacks on its own.</p></div>';
   if (catalog.loaded && !pl.available) return h + '<div class="kd-warn">Forge Cloud is not set up on this server yet. Use My keys or Local for now.</div>';
   if (q) {
     const bar = (left, limit) => '<div class="kd-bar"><i style="width:' + (limit ? Math.max(0, Math.min(100, Math.round(left / limit * 100))) : 0) + '%"></i></div>';
@@ -2458,9 +2512,9 @@ function cloudPaneHTML(pl) {
   }
   if (pl.notice) h += '<div class="kd-warn">' + esc(pl.notice) + '</div>';
   if (pl.models && pl.models.length) {
-    h += '<div class="kd-sec">Models, tried in this order</div><div class="kd-card kd-list">' + pl.models.map((m, i) =>
+    h += '<div class="kd-sec">Primary model, then fallbacks</div><div class="kd-card kd-list">' + pl.models.map((m, i) =>
       '<div class="kd-row"><span class="dot" style="background:' + SOURCE_COLORS.forge + '"></span><span class="kd-n">' + esc(m.name) + '</span>' +
-      '<span class="spacer"></span><code>' + esc(m.provider || (i === 0 ? 'first' : 'then #' + (i + 1))) + '</code></div>').join('') + '</div>';
+      '<span class="spacer"></span><code>' + esc(m.provider || '') + '</code><span class="pill' + (i ? '' : ' live') + '">' + (i ? 'Fallback ' + i : 'Primary') + '</span></div>').join('') + '</div>';
   }
   h += '<div class="row-end"><button class="btn' + (on ? '' : ' primary') + '" data-act="use-model" data-id="forge:auto"' + (on ? ' disabled' : '') + '>' +
     (on ? ic('check') + 'In use' : 'Use Forge Cloud') + '</button></div>';
@@ -2505,7 +2559,8 @@ function keysPaneHTML(saved) {
         '<datalist id="dl-' + esc(p.id) + '">' + modelOptions(p) + '</datalist>' +
         (canListKey(p) ? '<button class="btn" data-act="test-key" data-id="' + esc(p.id) + '" title="Check the key and the model">Test</button>' : '') +
         '<button class="btn' + (on ? '' : ' primary') + '" data-act="use-key" data-id="' + esc(p.id) + '">' + (on ? 'In use' : 'Use') + '</button>' +
-        '<button class="btn ghost danger" data-act="del-key" data-id="' + esc(p.id) + '" title="Remove this key" aria-label="Remove the ' + esc(p.name) + ' key">' + ic('trash') + '</button></div>';
+        '<button class="btn ghost danger" data-act="del-key" data-id="' + esc(p.id) + '" title="Remove this key" aria-label="Remove the ' + esc(p.name) + ' key">' + ic('trash') + '</button>' +
+        '<div class="kk-use" data-use="' + esc(p.id) + '">' + useRowHTML(p) + '</div></div>';
     }).join('') + '</div>';
   }
   if (!provs.length) {
