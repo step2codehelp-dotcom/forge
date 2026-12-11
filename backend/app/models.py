@@ -267,6 +267,23 @@ class GuardrailEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class Feedback(Base):
+    """A thumbs up or down on one AI answer, for the admin's Feedback page. Never what anyone wrote: only the
+    rating, a short reason, which model answered and in which mode."""
+    __tablename__ = "feedback"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    message_id: Mapped[uuid.UUID] = mapped_column(Uuid)   # no link: the rating stays when the chat is deleted
+    mode: Mapped[str] = mapped_column(String(8))           # agent | code
+    source: Mapped[str] = mapped_column(String(8))         # platform | byok | local | mock
+    model: Mapped[str] = mapped_column(String(120), default="")
+    rating: Mapped[str] = mapped_column(String(4))         # up | down
+    reason: Mapped[str | None] = mapped_column(String(12), nullable=True)   # wrong | short | format | slow
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    __table_args__ = (UniqueConstraint("user_id", "message_id", name="uq_feedback_user_message"),)
+
+
 class ErrorReport(Base):
     """An error from the server, the website or the Windows app, for the admin console's error log.
     The same error is one row with a count. Masked before it is stored: no prompts, keys, tokens or emails."""

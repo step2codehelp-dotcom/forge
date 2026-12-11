@@ -169,6 +169,9 @@ export const api = {
   listVersions: projectId => request('/api/projects/' + projectId + '/versions'),
   restore: (projectId, versionNo) => request('/api/projects/' + projectId + '/restore/' + versionNo, { method: 'POST' }),
 
+  /** Thumbs up or down on an answer ({rating, reason, source, model}); null takes the rating away. Never the text. */
+  rateAnswer: (messageId, body) => request('/api/feedback/' + messageId, body ? { method: 'PUT', body: body } : { method: 'DELETE' }),
+
   createRun: run => request('/api/runs', { method: 'POST', body: run }),
   getRun: id => request('/api/runs/' + id),
   listRuns: chatId => request('/api/runs' + (chatId ? '?chat_id=' + encodeURIComponent(chatId) : '')),

@@ -33,6 +33,8 @@ function readJSON(k, d) { try { const v = localStorage.getItem(k); return v ? JS
 function writeJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage full or blocked */ } }
 
 const ICONS = {
+  thumbUp: '<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>',
+  thumbDown: '<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>',
   bolt: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
   cloud: '<path d="M17.5 19H7a5 5 0 1 1 .9-9.9A6 6 0 0 1 19 10a4.5 4.5 0 0 1-1.5 9z"/>',
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
@@ -2212,8 +2214,11 @@ function msgHTML(chat, m) {
   if (m.error) h += '<div class="errbox">' + ic('alert') + '<span>' + esc(m.error) + '</span></div>';
   if (m.paused && !running && !(m.kind === 'run' && m.run)) h += pausedHTML(m);
   if (m.guard && !running) h += guardNoteHTML(m.guard);
+  const rate = !running && canRate(m);
   if (!running && m.text) h += '<div class="msg-actions"><button class="mini ghost" data-act="copy-msg" data-id="' + m.id + '">' + ic('copy') + ' Copy</button>' +
-    (m.output ? '' : '<button class="mini ghost only-narrow" data-act="open-ws">' + ic(chat.mode === 'code' ? 'eye' : 'panelR') + (chat.mode === 'code' ? ' Open preview' : ' Open workspace') + '</button>') + '</div>';
+    (m.output ? '' : '<button class="mini ghost only-narrow" data-act="open-ws">' + ic(chat.mode === 'code' ? 'eye' : 'panelR') + (chat.mode === 'code' ? ' Open preview' : ' Open workspace') + '</button>') +
+    (rate ? rateHTML(m) : '') + '</div>';
+  if (rate && m.text && m.feedback && m.feedback.r === 'down') h += rateWhyHTML(m);
   return h + '</div>';
 }
 function pausedHTML(m) {
@@ -2230,6 +2235,48 @@ function pausedHTML(m) {
     '<button class="mini" data-act="switch-model">Switch model</button>' +
     (p.code === 'auth_failed' || p.code === 'model_not_found' ? '<button class="mini" data-act="open-settings">' + ic('key') + ' Models and keys</button>' : '') +
     '</div></div>';
+}
+// Thumbs up or down on a finished answer. The server keeps only the rating, a short reason, the model and
+// the mode, for the admin's Feedback page: never the question or the answer.
+const RATE_WHY = [['wrong', 'Wrong or made up'], ['short', 'Too short'], ['format', 'Ignored the format'], ['slow', 'Too slow']];
+function canRate(m) {
+  if (!m.live || m.paused || m.error || m.streaming || !hooks.api || !hooks.api.rateAnswer || hooks.user.local) return false;
+  return m.kind !== 'run' || !!(m.run && m.run.status === 'done');
+}
+function rateHTML(m) {
+  const f = m.feedback || {};
+  const b = (r, icon, label) => '<button class="mini ghost rate-btn' + (f.r === r ? ' on ' + r : '') + '" data-act="rate" data-id="' + m.id + '" data-r="' + r + '" aria-pressed="' + (f.r === r) + '" title="' + label + '" aria-label="' + label + '">' + ic(icon) + '</button>';
+  return '<span class="rate" role="group" aria-label="Rate this answer">' + b('up', 'thumbUp', 'Good answer') + b('down', 'thumbDown', 'Bad answer') + '</span>';
+}
+function rateWhyHTML(m) {
+  const why = m.feedback.why;
+  return '<div class="rate-why" role="group" aria-label="What went wrong?"><span>' + (why ? 'Thanks. This helps pick better models.' : 'What went wrong?') + '</span>' +
+    RATE_WHY.map(([k, label]) => '<button class="rw-chip' + (why === k ? ' on' : '') + '" data-act="rate-why" data-id="' + m.id + '" data-why="' + k + '" aria-pressed="' + (why === k) + '">' + label + '</button>').join('') + '</div>';
+}
+let rateQueue = Promise.resolve();
+function sendRating(m) {
+  const f = m.feedback, id = String(m.model || '');
+  const source = id === 'forge:mock' ? 'mock' : id.startsWith('key:') ? 'byok' : id.startsWith('local') ? 'local' : 'platform';
+  const body = f ? { rating: f.r, reason: f.r === 'down' ? f.why || null : null, source: source,
+    model: String(m.modelLabel || getModel(m.model).name || '').slice(0, 200) } : null;
+  const go = () => hooks.api.rateAnswer(m.id, body);
+  // One at a time, in click order. A new answer may not be on the server yet: save the chat, then try again.
+  rateQueue = rateQueue.then(() => go().catch(e => {
+    if (e && e.status === 404 && hooks.flush) return hooks.flush().then(ok => (ok ? go() : null));
+    throw e;
+  })).catch(() => { /* offline: the rating stays on the answer in the chat */ });
+}
+function rateAnswer(chat, id, r) {
+  const m = chat.messages.find(x => x.id === id); if (!m || !canRate(m)) return;
+  m.feedback = m.feedback && m.feedback.r === r ? null : { r: r };
+  if (!m.feedback) delete m.feedback;
+  renderMsg(chat, m); scheduleSave(); sendRating(m);
+  if (r === 'up' && m.feedback) toast('Thanks for the feedback');
+}
+function rateWhy(chat, id, why) {
+  const m = chat.messages.find(x => x.id === id); if (!m || !m.feedback || m.feedback.r !== 'down') return;
+  m.feedback = m.feedback.why === why ? { r: 'down' } : { r: 'down', why: why };
+  renderMsg(chat, m); scheduleSave(); sendRating(m);
 }
 function renderMessages() {
   const chat = cur(), box = $('#messages');
@@ -3147,6 +3194,8 @@ function onClick(e) {
     case 'switch-model': openModelMenu(true); break;
     case 'show-key': { const inp = $('#' + t.dataset.for); const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; t.textContent = show ? 'Hide' : 'Show'; break; }
     case 'toggle-steps': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) { m.collapsed = !m.collapsed; renderMsg(chat, m); scheduleSave(); } break; }
+    case 'rate': rateAnswer(chat, t.dataset.id, t.dataset.r); break;
+    case 'rate-why': rateWhy(chat, t.dataset.id, t.dataset.why); break;
     case 'copy-msg': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) copyText(m.text); break; }
     case 'open-editor':
       if (window.innerWidth <= 1000) $('#content').classList.add('wsfocus'); else $('#content').classList.remove('nows');

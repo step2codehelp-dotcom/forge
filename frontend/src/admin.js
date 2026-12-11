@@ -18,6 +18,7 @@ const ICONS = {
   sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
   activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
   chart: '<path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 5-6"/>',
+  thumb: '<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>',
   bug: '<path d="M8 2l1.9 1.9M16 2l-1.9 1.9M9 7.1V6a3 3 0 0 1 6 0v1.1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6zM12 20v-9M6 13H2M22 13h-4M6.5 8.5 3 7M17.5 8.5 21 7M6.5 17.5 3 19M17.5 17.5 21 19"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
@@ -176,6 +177,7 @@ const VIEWS = [
   ['database', 'db', 'Database'],
   ['system', 'activity', 'System'],
   ['monitoring', 'chart', 'Monitoring'],
+  ['feedback', 'thumb', 'Feedback'],
   ['errors', 'bug', 'Errors'],
   ['audit', 'list', 'Audit log'],
   ['account', 'user', 'Account']
@@ -324,6 +326,7 @@ async function load() {
     else if (v === 'database') await loadDatabase();
     else if (v === 'system') await loadSystem();
     else if (v === 'monitoring') await loadMonitoring();
+    else if (v === 'feedback') await loadFeedback();
     else if (v === 'errors') await loadErrors();
     else if (v === 'audit') await loadAudit(true);
     else if (v === 'account') renderAccount();
@@ -1495,6 +1498,57 @@ function drawChart(box, o) {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(cur < 0 ? n - 1 : cur + (e.key === 'ArrowRight' ? 1 : -1)); }
     else if (e.key === 'Escape') hide();
   });
+}
+
+// ---------------------------------------------------------------- feedback
+// Thumbs up and down on answers, per day, per model and per mode. Only counts: no questions or answers are kept.
+let fb = null, fbDays = 30;
+const FB_WHY = { wrong: 'Wrong or made up', short: 'Too short', format: 'Ignored the format', slow: 'Too slow' };
+async function loadFeedback() {
+  fb = await api.admin('GET', '/feedback?days=' + fbDays);
+  if (S.view === 'feedback') renderFeedback();
+}
+const fbPct = c => (c.up + c.down ? Math.round(c.up / (c.up + c.down) * 100) + '%' : '—');
+function fbTop(c) {
+  const top = Object.entries(c.reasons).filter(x => x[1]).sort((a, b) => b[1] - a[1])[0];
+  return top ? esc(FB_WHY[top[0]]) + ' <span class="hint">· ' + fmtNum(top[1]) + '</span>' : '<span class="hint">—</span>';
+}
+function renderFeedback() {
+  const d = fb, t = d.total, n = t.up + t.down;
+  const tableOpen = !!($('.fb-table') && $('.fb-table').open);
+  const stat = (k, v, s) => '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="s">' + s + '</div></div>';
+  const row = (name, sub, c) => '<tr><td>' + name + (sub ? '<div class="hint">' + sub + '</div>' : '') + '</td><td class="r">' + fmtNum(c.up) + '</td><td class="r">' + fmtNum(c.down) + '</td><td class="r"><b>' + fbPct(c) + '</b></td><td>' + fbTop(c) + '</td></tr>';
+  const thead = first => '<thead><tr><th>' + first + '</th><th class="r">Thumbs up</th><th class="r">Thumbs down</th><th class="r">Good</th><th>Most common problem</th></tr></thead>';
+  const why = Object.entries(t.reasons).sort((a, b) => b[1] - a[1]);
+  const noReason = t.down - why.reduce((a, x) => a + x[1], 0);
+  const charts = [
+    ['up', 'Thumbs up', 'Answers people marked good, each day.', 'var(--ok)', d.series.map(x => ({ t: x.date, v: x.up }))],
+    ['down', 'Thumbs down', 'Answers people marked bad, each day.', 'var(--warn)', d.series.map(x => ({ t: x.date, v: x.down }))]
+  ];
+  view(head('Feedback', 'What people think of the answers: the thumbs up and down under each answer, in Agent and Code. Only the rating, the reason, the model and the mode are kept, never the question or the answer. Days are in UTC.',
+    '<button class="btn" id="refresh">' + ic('refresh') + 'Refresh</button>') +
+    '<div class="mon-filters"><div class="seg" role="group" aria-label="Time range">' + [7, 30, 90].map(x => '<button data-days="' + x + '" class="' + (x === fbDays ? 'on' : '') + '" aria-pressed="' + (x === fbDays) + '">' + x + ' days</button>').join('') + '</div></div>' +
+    '<div class="stats">' +
+    stat('Ratings', fmtNum(n), 'last ' + d.days + ' days') +
+    stat('Good', fbPct(t), n ? fmtNum(t.up) + ' thumbs up' : 'No ratings yet') +
+    stat('Thumbs down', fmtNum(t.down), !t.down ? 'None in this time' : why[0][1] ? 'Most often: ' + esc(FB_WHY[why[0][0]]).toLowerCase() : 'No reasons given') +
+    stat('Agent', fbPct(d.modes.agent), fmtNum(d.modes.agent.up + d.modes.agent.down) + ' ratings') +
+    stat('Code', fbPct(d.modes.code), fmtNum(d.modes.code.up + d.modes.code.down) + ' ratings') + '</div>' +
+    '<div class="mon-grid">' + charts.map(c => '<div class="card chart-card"><div class="chart-head"><h2>' + esc(c[1]) + ' <span class="unit">a day</span></h2><p>' + esc(c[2]) + '</p></div><div class="chart-box" data-chart="' + c[0] + '"></div></div>').join('') + '</div>' +
+    '<div class="card"><div class="card-head"><div><h2>By model</h2><p>The model that wrote the answer. Forge Cloud models are the ones you run; My key and Local are people\'s own.</p></div></div>' +
+      (d.models.length ? '<div class="tbl-wrap"><table class="tbl">' + thead('Model') + '<tbody>' + d.models.map(m => row(esc(m.model), esc(m.source_name), m)).join('') + '</tbody></table></div>'
+        : '<div class="empty"><b>No ratings yet</b>People rate answers with the thumbs under each answer.</div>') + '</div>' +
+    '<div class="card"><div class="card-head"><div><h2>By mode</h2><p>Agent: research, documents, slides and spreadsheets. Code: apps and sites.</p></div></div>' +
+      '<div class="tbl-wrap"><table class="tbl">' + thead('Mode') + '<tbody>' + row('Agent', '', d.modes.agent) + row('Code', '', d.modes.code) + '</tbody></table></div></div>' +
+    (t.down ? '<div class="card"><div class="card-head"><div><h2>What went wrong</h2><p>The reason people picked after a thumbs down. Picking one is optional.</p></div></div><div class="chips">' +
+      why.map(([k, c]) => '<span class="chip' + (c ? ' warn' : '') + '">' + esc(FB_WHY[k]) + ' · ' + fmtNum(c) + '</span>').join(' ') +
+      (noReason > 0 ? ' <span class="chip">No reason given · ' + fmtNum(noReason) + '</span>' : '') + '</div></div>' : '') +
+    '<details class="card mon-table fb-table"' + (tableOpen ? ' open' : '') + '><summary>Numbers <span class="hint">each day, as a table</span></summary><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Day</th><th class="r">Thumbs up</th><th class="r">Thumbs down</th><th class="r">Good</th></tr></thead><tbody>' +
+      d.series.slice().reverse().map(x => '<tr><td>' + esc(dayLabel(x.date)) + '</td><td class="r">' + x.up + '</td><td class="r">' + x.down + '</td><td class="r">' + fbPct(x) + '</td></tr>').join('') +
+      '</tbody></table></div></details>');
+  charts.forEach(c => drawChart($('[data-chart="' + c[0] + '"]'), { kind: 'column', color: c[3], label: c[1] + ' a day', unit: '', points: c[4], whole: true, xLabel: dayLabel }));
+  $('#refresh').addEventListener('click', e => busy(e.currentTarget, loadFeedback));
+  $$('[data-days]').forEach(btn => btn.addEventListener('click', e => { fbDays = +btn.dataset.days; busy(e.currentTarget, loadFeedback); }));
 }
 
 function renderMonitoring() {
