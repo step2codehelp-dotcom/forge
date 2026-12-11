@@ -2610,6 +2610,95 @@ function guardStopHTML(message, kept) {
     '<div class="p-tip">Your admin set this. ' + esc(kept) + ' Change your message and send it again.</div>' +
     '<div class="p-actions"><button class="mini" data-act="guardrails">' + ic('shield') + ' See guardrails</button></div></div>';
 }
+// Search: any project or chat, yours, your teams' or shared with you, by its name or by the words in its messages.
+// Ctrl+K (⌘K on a Mac) or the search button opens it; with nothing typed it shows the most recent ones.
+const PAL = { hits: [], sel: 0, back: null };
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform || '');
+function palWords(q) { return q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8); }
+// The text with each word found marked, escaped piece by piece.
+function palMark(text, words) {
+  if (!words.length) return esc(text);
+  const re = new RegExp('(' + words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi');
+  return text.split(re).map((part, i) => i % 2 ? '<mark>' + esc(part) + '</mark>' : esc(part)).join('');
+}
+function palSearch(q) {
+  const words = palWords(q), out = [];
+  const titleOf = c => c.mode === 'code' && c.title === 'New chat' ? 'New project' : (c.title || 'New chat');
+  S.chats.forEach(c => {
+    const title = titleOf(c), when = c.updated || c.created || 0, low = title.toLowerCase();
+    const team = (c.teams || []).map(teamName).filter(Boolean)[0];
+    const sub = !mineChat(c) ? (c.owner || '') + (c.readOnly ? ' · view only' : '') : team ? team : '';
+    if (!words.length) { out.push({ kind: 'chat', c, title, sub, when, score: 0 }); return; }
+    let score = 0, snippet = '';
+    const inTitle = words.filter(w => low.includes(w)).length;
+    score += inTitle * 10 + (low.startsWith(words[0]) ? 5 : 0);
+    if (inTitle < words.length) {   // the other words must be in a message
+      const need = words.filter(w => !low.includes(w));
+      const m = (c.messages || []).find(x => { const t = String(x.text || '').toLowerCase(); return need.every(w => t.includes(w)); });
+      if (!m) return;
+      const t = String(m.text).replace(/<<<[^>]*>>>|```[a-z]*/gi, ' ').replace(/\s+/g, ' ').trim(), at = Math.max(0, t.toLowerCase().indexOf(need[0]));
+      const from = Math.max(0, at - 40);
+      snippet = (from ? '…' : '') + t.slice(from, from + 120) + (from + 120 < t.length ? '…' : '');
+      score += 1;
+    }
+    out.push({ kind: 'chat', c, title, sub, when, score, snippet });
+  });
+  (S.shared || []).forEach(x => {
+    if (S.chats.some(c => c.id === x.id)) return;
+    const low = String(x.title || '').toLowerCase();
+    if (words.length && !words.every(w => low.includes(w))) return;
+    out.push({ kind: 'shared', id: x.id, mode: x.mode, title: x.title, sub: 'Shared by ' + x.owner + ' · view only', when: 0, score: words.length ? 8 : -1 });
+  });
+  out.sort((a, b) => b.score - a.score || b.when - a.when);
+  return out.slice(0, words.length ? 40 : 8);
+}
+function renderPalette() {
+  const q = $('#palQ').value, words = palWords(q);
+  PAL.hits = palSearch(q);
+  PAL.sel = Math.min(PAL.sel, Math.max(0, PAL.hits.length - 1));
+  const mode = h => h.kind === 'chat' ? h.c.mode : h.mode;
+  $('#palList').innerHTML = (words.length ? '' : '<div class="pal-label">Recent</div>') + (PAL.hits.length ? PAL.hits.map((h, i) =>
+    '<div class="pal-item' + (i === PAL.sel ? ' on' : '') + '" role="option" id="pal' + i + '" data-i="' + i + '" aria-selected="' + (i === PAL.sel) + '">' +
+      '<span class="pal-ic">' + ic(h.kind === 'shared' ? 'users' : mode(h) === 'code' ? 'code' : 'sparkles') + '</span>' +
+      '<span class="pal-t"><span class="pal-name">' + palMark(h.title, words) + '</span>' +
+      (h.snippet ? '<span class="pal-snip">' + palMark(h.snippet, words) + '</span>' : '') + '</span>' +
+      '<span class="pal-meta">' + (h.sub ? '<span>' + esc(h.sub) + '</span>' : '') + '<em>' + (mode(h) === 'code' ? 'Project' : 'Chat') + '</em></span></div>').join('')
+    : '<div class="pal-empty">' + (words.length ? 'Nothing matches <b>' + esc(q) + '</b>. Try fewer words.' : 'No projects or chats yet.') + '</div>');
+  $('#palCount').textContent = words.length ? (PAL.hits.length === 40 ? '40+' : PAL.hits.length) + (PAL.hits.length === 1 ? ' result' : ' results') : '';
+  $('#palQ').setAttribute('aria-activedescendant', PAL.hits.length ? 'pal' + PAL.sel : '');
+  const on = $('#palList .pal-item.on'); if (on) on.scrollIntoView({ block: 'nearest' });
+}
+function openPalette() {
+  const pal = $('#palette');
+  if (!pal.hidden) { $('#palQ').select(); return; }
+  PAL.back = document.activeElement; PAL.sel = 0;
+  pal.hidden = false; $('#palQ').value = '';
+  renderPalette();
+  $('#palQ').focus();
+}
+function closePalette() {
+  const pal = $('#palette'); if (pal.hidden) return;
+  pal.hidden = true;
+  if (PAL.back && PAL.back.focus && document.contains(PAL.back)) PAL.back.focus();
+}
+function palOpen(i) {
+  const h = PAL.hits[i]; if (!h) return;
+  PAL.back = null; closePalette();
+  $('#content').classList.remove('wsfocus');
+  if (window.innerWidth < 760) $('#app').classList.add('nosb');
+  if (h.kind === 'shared') openShared(h.id); else switchChat(h.c.id);
+}
+function palKey(e) {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!PAL.hits.length) return;
+    PAL.sel = (PAL.sel + (e.key === 'ArrowDown' ? 1 : -1) + PAL.hits.length) % PAL.hits.length;
+    renderPalette();
+  } else if (e.key === 'Enter') { e.preventDefault(); palOpen(PAL.sel); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePalette(); }
+  else if (e.key === 'Tab') e.preventDefault();   // the box keeps focus while it is open
+}
+
 // Settings and account: the menu above your name at the bottom of the sidebar. Arrow keys move through it;
 // Esc or a click anywhere else closes it.
 const acctOpen = () => !$('#acctMenu').hidden;
@@ -3708,6 +3797,7 @@ function onClick(e) {
     case 'share': openShare(); break;
     case 'share-team': shareTeamToggle(t.dataset.id); break;
     case 'acct': openAcct(); break;
+    case 'search': openPalette(); break;
     case 'teams': openTeams({ kind: 'list' }); break;
     case 'team-open': e.stopPropagation(); openTeams({ kind: 'team', id: t.dataset.id }); break;
     case 'team-copy': copyText(t.dataset.link); break;
@@ -3818,6 +3908,7 @@ function onClick(e) {
 function onKey(e) {
   const presentOpen = $('#present').classList.contains('open');
   if (e.key === 'Escape' && $('#guardPop')) { closeGuardPop(true); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); openPalette(); return; }
   if (e.key === 'Escape' && acctOpen()) { openAcct(false); $('#acctBtn').focus(); return; }
   if (e.key === 'Escape') {
     if (presentOpen) $('#present').classList.remove('open');
@@ -3955,6 +4046,12 @@ async function init() {
   $('#sideUser').title = hooks.user.email;
   $('#acctBtn').setAttribute('aria-label', 'Settings and account: ' + hooks.user.email);
   $('#acctMenu').addEventListener('keydown', acctKey);
+  $('#palQ').addEventListener('input', () => { PAL.sel = 0; renderPalette(); });
+  $('#palQ').addEventListener('keydown', palKey);
+  $('#palList').addEventListener('mousemove', e => { const it = e.target.closest('.pal-item'); if (it && +it.dataset.i !== PAL.sel) { PAL.sel = +it.dataset.i; $$('#palList .pal-item').forEach(x => { const on = +x.dataset.i === PAL.sel; x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); }); } });
+  $('#palList').addEventListener('click', e => { const it = e.target.closest('.pal-item'); if (it) palOpen(+it.dataset.i); });
+  $('#palette').addEventListener('mousedown', e => { if (e.target.id === 'palette') closePalette(); });
+  if (isMac) { $('#sideSearch').title = 'Search (⌘K)'; $('#sideSearch').setAttribute('aria-keyshortcuts', 'Meta+K'); }
   // The account at the bottom of the sidebar: an initial, the email, and badges for the role and saving.
   const who = hooks.user;
   const role = who.local ? ['local', 'This PC'] : who.role === 'admin' ? ['admin', 'Admin'] : ['plan', who.plan === 'pro' ? 'Pro' : 'Free'];
