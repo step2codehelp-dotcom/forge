@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import __version__, appsettings, dbusage, metrics
-from ..ai import catalog, gateway, limits, platform, registry
+from ..ai import catalog, gateway, limits, platform, pricing, registry
 from ..ai.errors import GatewayError
 from ..ai.secrets import KeyStoreUnavailable, decrypt, encrypt, last4
 from ..config import get_settings
@@ -172,6 +172,10 @@ class SettingsPatch(BaseModel):
     limit_tokens_day: int | None = Field(default=None, ge=0, le=10**12)
     limit_tokens_month: int | None = Field(default=None, ge=0, le=10**13)
     limit_streams: int | None = Field(default=None, ge=1, le=50)
+    limit_cost_day: float | None = Field(default=None, ge=0, le=100_000)    # estimated US dollars a day
+    # Estimated price of Forge Cloud models without their own, in US dollars per million tokens.
+    price_in: float | None = Field(default=None, ge=0, le=10_000)
+    price_out: float | None = Field(default=None, ge=0, le=10_000)
 
 
 @router.get("/settings")
@@ -194,6 +198,7 @@ def patch_settings(body: SettingsPatch, admin: User = Depends(require_admin), db
     if not changes:
         return before
     after = appsettings.save(changes)
+    pricing.clear_cache()
     if "maintenance" in changes:
         audit(db, admin, "maintenance.on" if changes["maintenance"] else "maintenance.off",
               message=after["maintenance_message"][:200])
@@ -224,6 +229,7 @@ def _model_json(row: PlatformModelRow, keys: set[str]) -> dict:
     return {"id": str(row.id), "provider": row.provider, "provider_name": provider.name if provider else row.provider,
             "model": row.model, "label": row.label, "enabled": row.enabled, "position": row.position,
             "max_output": row.max_output, "has_key": row.provider in keys,
+            "price_in": row.price_in, "price_out": row.price_out,
             "menu_id": platform.model_id(row.provider, row.model)}
 
 
@@ -354,6 +360,9 @@ class ModelPatch(BaseModel):
     enabled: bool | None = None
     label: str | None = Field(default=None, max_length=200)
     max_output: int | None = Field(default=None, ge=16, le=1_000_000)   # explicit null = provider default
+    # US dollars per million tokens; explicit null = the default price.
+    price_in: float | None = Field(default=None, ge=0, le=10_000)
+    price_out: float | None = Field(default=None, ge=0, le=10_000)
 
 
 class ModelOrder(BaseModel):
@@ -413,12 +422,15 @@ def patch_model(model_id: uuid.UUID, body: ModelPatch, admin: User = Depends(req
             changes["label"] = value.strip()
         elif key == "max_output" and value != row.max_output:
             changes["max_output"] = value
+        elif key in ("price_in", "price_out") and value != getattr(row, key):
+            changes[key] = value
     for k, v in changes.items():
         setattr(row, k, v)
     if changes:
         audit(db, admin, "model.update", f"{row.provider}:{row.model}", changes=changes)
         db.commit()
         _forget_cached_models()
+        pricing.clear_cache()
     return _model_json(row, set(db.scalars(select(PlatformKey.provider))))
 
 
@@ -459,6 +471,7 @@ class UserPatch(BaseModel):
     limit_tokens_day: int | None = Field(default=None, ge=0, le=10**12)
     limit_tokens_month: int | None = Field(default=None, ge=0, le=10**13)
     limit_streams: int | None = Field(default=None, ge=1, le=50)
+    limit_cost_day: float | None = Field(default=None, ge=0, le=100_000)
 
 
 def _temp_password() -> str:
@@ -527,7 +540,7 @@ def create_user(body: UserCreate, admin: User = Depends(require_admin), db: Sess
         raise HTTPException(status.HTTP_409_CONFLICT, "There is already an account with this email.") from None
     audit(db, admin, "user.create", email, role=body.role)
     db.commit()
-    return {"user": _user_json(user, {"prompts_day": 0, "tokens_day": 0, "tokens_month": 0}),
+    return {"user": _user_json(user, limits.empty_usage()),
             "password": None if body.password else password}
 
 
@@ -571,6 +584,66 @@ def give_temp_password(db: Session, admin: User, u: User, via: str = "users") ->
                .execution_options(synchronize_session=False))
     audit(db, admin, "user.reset_password", u.email, via=via)
     return password
+
+
+@router.get("/users/{user_id}/usage")
+def user_usage(user_id: uuid.UUID, days: int = Query(default=30, ge=7, le=90), db: Session = Depends(get_db)):
+    """One person's use by day (UTC) for the user page: Forge Cloud prompts, tokens and estimated cost, which
+    Forge Cloud models they used, and answers from their own keys (no cost to the admin)."""
+    u = _user_or_404(db, user_id)
+    now = _now()
+    first = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    price = pricing.prices()
+    names = {m.litellm_model: m.label for m in registry.platform_models()}
+    series = {}
+    for i in range(days):
+        d = (first + timedelta(days=i)).date().isoformat()
+        series[d] = {"date": d, "prompts": 0, "tokens_in": 0, "tokens_out": 0, "cost": 0.0, "own_answers": 0, "own_tokens": 0}
+    by_model: dict[str, dict] = {}
+    own: dict[str, dict] = {}
+    rows = db.execute(select(Usage.created_at, Usage.mode, Usage.provider, Usage.model, Usage.tokens_in, Usage.tokens_out)
+                      .where(Usage.user_id == u.id, Usage.created_at >= first, Usage.mode.in_(("platform", "byok")))
+                      .limit(200_000)).all()
+    for at, mode, provider, model, t_in, t_out in rows:
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        day = series.get(at.astimezone(timezone.utc).date().isoformat())
+        if day is None:
+            continue
+        t_in, t_out = int(t_in or 0), int(t_out or 0)
+        if mode == "platform":
+            cost = price.cost(model, t_in, t_out)
+            day["prompts"] += 1
+            day["tokens_in"] += t_in
+            day["tokens_out"] += t_out
+            day["cost"] += cost
+            if model == "pending":      # an answer still running
+                continue
+            p_in, p_out = price.of(model)
+            m = by_model.setdefault(model, {"model": model, "name": names.get(model) or model.split("/", 1)[-1],
+                                            "prompts": 0, "tokens_in": 0, "tokens_out": 0, "cost": 0.0,
+                                            "price_in": p_in, "price_out": p_out})
+            m["prompts"] += 1
+            m["tokens_in"] += t_in
+            m["tokens_out"] += t_out
+            m["cost"] += cost
+        else:
+            day["own_answers"] += 1
+            day["own_tokens"] += t_in + t_out
+            provider_info = registry.get_provider(provider)
+            o = own.setdefault(provider, {"provider": provider, "name": provider_info.name if provider_info else provider,
+                                          "answers": 0, "tokens": 0})
+            o["answers"] += 1
+            o["tokens"] += t_in + t_out
+    for x in list(series.values()) + list(by_model.values()):
+        x["cost"] = round(x["cost"], 6)
+    a = appsettings.get_all()
+    return {"user": _user_json(u, limits.usage_counts(db, [u.id])[u.id]),
+            "limits": appsettings.effective_limits(u),
+            "defaults": {k: a[k] for k in appsettings.LIMIT_KEYS},
+            "price_default": {"in": a["price_in"], "out": a["price_out"]},
+            "days": list(series.values()),
+            "models": sorted(by_model.values(), key=lambda m: (-m["cost"], -m["prompts"])),
+            "own_keys": sorted(own.values(), key=lambda o: -o["answers"])}
 
 
 @router.post("/users/{user_id}/reset-password")

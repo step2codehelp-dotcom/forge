@@ -31,6 +31,7 @@ const ICONS = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
   refresh: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5"/>',
   up: '<path d="m18 15-6-6-6 6"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
@@ -48,6 +49,10 @@ const ic = n => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + (ICON
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (sel, el) => (el || document).querySelector(sel);
 const $$ = (sel, el) => [...(el || document).querySelectorAll(sel)];
+// Estimated dollars: cents, or four decimals for amounts under a cent.
+const fmtUsd = v => v == null ? '—' : '$' + (v > 0 && v < 0.01 ? Number(v).toFixed(4) : Number(v).toFixed(2));
+const fmtPrice = v => '$' + (v > 0 && v < 0.1 ? Number(v).toFixed(3) : Number(v).toFixed(2));
+const fmtTokens = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'K' : fmtNum(n);
 function fmtNum(n) {
   if (n == null) return '—';
   if (n >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + 'B';
@@ -175,8 +180,9 @@ const VIEWS = [
 let refreshTimer = null;
 
 function route() {
-  const v = (location.hash || '#overview').slice(1);
-  S.view = VIEWS.some(x => x[0] === v) ? v : 'overview';
+  const v = (location.hash || '#overview').slice(1), [base, sub] = v.split('/');
+  S.view = VIEWS.some(x => x[0] === base) ? base : 'overview';
+  S.userId = S.view === 'users' && sub ? decodeURIComponent(sub) : null;   // #users/<id>: one person's usage
   clearInterval(refreshTimer);
   closeMenu();
   closeAllModals();
@@ -309,7 +315,7 @@ async function load() {
   try {
     if (v === 'overview') await loadOverview();
     else if (v === 'cloud') await loadCloud();
-    else if (v === 'users') await loadUsers();
+    else if (v === 'users') await (S.userId ? loadUserDetail(S.userId) : loadUsers());
     else if (v === 'access') renderAccess();
     else if (v === 'database') await loadDatabase();
     else if (v === 'system') await loadSystem();
@@ -390,7 +396,7 @@ function renderCloud() {
     '<div class="updown"><button class="btn" data-move="-1" ' + (i === 0 ? 'disabled' : '') + ' aria-label="Move up">' + ic('up') + '</button>' +
     '<button class="btn" data-move="1" ' + (i === models.length - 1 ? 'disabled' : '') + ' aria-label="Move down">' + ic('down') + '</button></div>' +
     '<span class="num">' + (i + 1) + '</span>' +
-    '<div class="grow"><div class="t">' + esc(m.label || m.model) + '</div><div class="sub mono">' + esc(m.model) + (m.max_output ? ' · up to ' + fmtNum(m.max_output) + ' output tokens' : '') + '</div></div>' +
+    '<div class="grow"><div class="t">' + esc(m.label || m.model) + '</div><div class="sub mono">' + esc(m.model) + (m.max_output ? ' · up to ' + fmtNum(m.max_output) + ' output tokens' : '') + ' · ' + esc(priceText(m)) + '</div></div>' +
     (m.has_key ? '' : '<span class="chip err">No key</span>') + role(m) +
     '<span class="chip">' + esc(m.provider_name) + '</span>' +
     '<button class="switch" role="switch" aria-checked="' + m.enabled + '" data-toggle aria-label="Show in Forge Cloud"></button>' +
@@ -410,6 +416,7 @@ function renderCloud() {
     '<button class="btn primary" id="addKey">' + ic('plus') + 'Add a provider key</button>') + banner +
     '<div class="card"><div class="card-head"><div><h2>Models in Forge Cloud</h2><p>The first model that is on is the <b>primary</b>: everyone starts with it, and the model menu shows it by name. If it is busy, Forge tries the <b>fallbacks</b> in order. Move a model to the top to make it the primary.</p></div></div>' +
     (models.length ? '<div class="rows" id="models">' + modelRows + '</div>' : '<div class="empty"><b>No models yet</b>Add a provider key, then choose models from its list.</div>') + '</div>' +
+    pricesCard() +
     '<div class="card"><div class="card-head"><div><h2>Provider keys</h2><p>Forge Cloud answers use these keys, so their cost is yours. Each person\'s limits are under Limits and access.</p></div></div>' +
     (saved.length ? keyCards : '<div class="empty"><b>No keys yet</b>Add a key from OpenAI, Anthropic, Groq, OpenRouter, your own vLLM server and 40 more.</div>') + '</div>');
 
@@ -427,6 +434,7 @@ function renderCloud() {
     }));
     $('[data-model-menu]', row).addEventListener('click', e => openMenu(e.currentTarget, [
       { icon: 'edit', label: 'Rename or set output limit', run: () => editModel(m) },
+      { icon: 'sliders', label: 'Set estimated price', run: () => editPrice(m) },
       '-',
       { icon: 'trash', label: 'Remove from Forge Cloud', danger: true, run: async () => {
         if (!await confirmBox('Remove ' + (m.label || m.model) + '?', 'People will no longer see it in Forge Cloud. You can add it again later.', 'Remove', true)) return;
@@ -434,6 +442,11 @@ function renderCloud() {
       } }
     ]));
   });
+  $('#savePrices').addEventListener('click', e => busy(e.currentTarget, () => {
+    const pin = $('#pin').value.trim(), pout = $('#pout').value.trim();
+    if (pin === '' || pout === '' || Number(pin) < 0 || Number(pout) < 0) { toast('Enter both prices (0 or more)', true); return; }
+    return saveSettings({ price_in: Number(pin), price_out: Number(pout) }, 'Prices saved');
+  }));
   $$('.keycard').forEach(card => {
     const p = cloud.providers.find(x => x.id === card.dataset.p);
     $('[data-test]', card).addEventListener('click', e => busy(e.currentTarget, () => testKey(p)));
@@ -561,6 +574,34 @@ function pickModels(p) {
     }
   });
 }
+// Estimated prices, in US dollars per million tokens: a model's own, or the default.
+function priceText(m) {
+  const a = S.settings || {}, own = m.price_in != null || m.price_out != null;
+  const pi = m.price_in != null ? m.price_in : a.price_in, po = m.price_out != null ? m.price_out : a.price_out;
+  if (pi == null || po == null) return '';
+  return fmtPrice(pi) + ' in · ' + fmtPrice(po) + ' out per 1M tokens' + (own ? '' : ' (default)');
+}
+function pricesCard() {
+  const a = S.settings || {};
+  return '<div class="card"><div class="card-head"><div><h2>Estimated prices</h2><p>Forge estimates what Forge Cloud costs you: tokens times these prices, in US dollars per million tokens. ' +
+    'Models without their own price use these (set one with <b>⋯ → Set estimated price</b>). The estimate shows on the Users page, and the daily cost limit under Limits and access uses it.</p></div></div>' +
+    '<div class="grid two" style="gap:14px"><div class="field"><label for="pin">Input tokens, $ per 1M</label><input class="input" id="pin" type="number" min="0" step="0.01" value="' + (a.price_in != null ? a.price_in : '') + '"></div>' +
+    '<div class="field"><label for="pout">Output tokens, $ per 1M</label><input class="input" id="pout" type="number" min="0" step="0.01" value="' + (a.price_out != null ? a.price_out : '') + '"></div></div>' +
+    '<div class="form-foot"><span class="grow">Free models really cost nothing; this is a price you choose so usage is easy to compare.</span><button class="btn primary" id="savePrices">Save prices</button></div></div>';
+}
+function editPrice(m) {
+  const a = S.settings || {};
+  modal({
+    title: 'Estimated price for ' + (m.label || m.model), sub: 'US dollars per million tokens. Leave a box empty to use the default price (' + fmtPrice(a.price_in || 0) + ' in, ' + fmtPrice(a.price_out || 0) + ' out).',
+    body: '<div class="grid two" style="gap:14px"><div class="field"><label for="mpi">Input tokens, $ per 1M</label><input class="input" id="mpi" type="number" min="0" step="0.01" placeholder="Default: ' + fmtPrice(a.price_in || 0) + '" value="' + (m.price_in != null ? m.price_in : '') + '"></div>' +
+      '<div class="field"><label for="mpo">Output tokens, $ per 1M</label><input class="input" id="mpo" type="number" min="0" step="0.01" placeholder="Default: ' + fmtPrice(a.price_out || 0) + '" value="' + (m.price_out != null ? m.price_out : '') + '"></div></div>',
+    foot: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="mps">Save</button>',
+    onMount: (el, close) => $('#mps', el).addEventListener('click', e => busy(e.currentTarget, async () => {
+      const v = id => { const x = $(id, el).value.trim(); return x === '' ? null : Number(x); };
+      try { await api.admin('PATCH', '/models/' + m.id, { price_in: v('#mpi'), price_out: v('#mpo') }); close(); toast('Price saved'); await loadCloud(); } catch (err) { fail(err); }
+    }))
+  });
+}
 function editModel(m) {
   modal({
     title: 'Edit ' + (m.label || m.model), sub: esc(m.provider_name) + ' · <span class="mono">' + esc(m.model) + '</span>',
@@ -582,8 +623,12 @@ const LIMIT_FIELDS = [
   ['limit_prompts_day', 'Prompts per day', 'Forge Cloud answers each day (UTC)'],
   ['limit_tokens_day', 'Tokens per day', 'Input and output tokens each day'],
   ['limit_tokens_month', 'Tokens per month', 'Resets on the 1st (UTC)'],
-  ['limit_streams', 'Answers at once', 'Answers running at the same time']
+  ['limit_streams', 'Answers at once', 'Answers running at the same time'],
+  ['limit_cost_day', 'Cost per day ($)', 'Estimated Forge Cloud cost each day (UTC). People are warned at 80%; Forge Cloud stops for them at 97%.']
 ];
+const isCost = f => f[0] === 'limit_cost_day';
+const limitVal = (f, v) => isCost(f) ? fmtUsd(v) : fmtNum(v);
+const stepOf = f => isCost(f) ? '0.01' : '1';
 async function loadUsers() {
   const u = S.users;
   const qs = '?q=' + encodeURIComponent(u.q) + '&show=' + u.show + '&sort=' + u.sort + '&offset=' + u.offset + '&limit=50';
@@ -591,36 +636,40 @@ async function loadUsers() {
   u.data = data;
   u.requests = reqs;
   if (reqs && S.alerts && S.alerts.password_requests_open !== reqs.open) { S.alerts.password_requests_open = reqs.open; paintAlerts(); }
-  if (S.view === 'users') renderUsers();
+  if (S.view === 'users' && !S.userId) renderUsers();
 }
 function limitText(user, defaults) {
   const custom = LIMIT_FIELDS.filter(f => user.limits[f[0]] != null);
-  return custom.length ? '<span class="chip accent" title="' + esc(custom.map(f => f[1] + ': ' + fmtNum(user.limits[f[0]])).join('\n')) + '">Custom</span>' : '<span class="muted">Default</span>';
+  return custom.length ? '<span class="chip accent" title="' + esc(custom.map(f => f[1] + ': ' + limitVal(f, user.limits[f[0]])).join('\n')) + '">Custom</span>' : '<span class="muted">Default</span>';
 }
 function renderUsers() {
   const u = S.users, d = u.data;
   const pl = id => { const x = d.items.find(i => i.id === id); return x; };
   const rows = d.items.map(x => {
     const lim = x.limits.limit_prompts_day != null ? x.limits.limit_prompts_day : d.defaults.limit_prompts_day;
-    return '<tr data-id="' + x.id + '"><td><div class="email">' + esc(x.email) + (x.id === S.me.id ? ' <span class="chip">You</span>' : '') + '</div></td>' +
+    const cl = x.limits.limit_cost_day != null ? x.limits.limit_cost_day : d.defaults.limit_cost_day;
+    const pct = cl ? x.usage.cost_day / cl : 0;
+    return '<tr data-id="' + x.id + '"><td><div class="email"><a class="ulink" href="#users/' + x.id + '" title="Usage and estimated cost">' + esc(x.email) + '</a>' + (x.id === S.me.id ? ' <span class="chip">You</span>' : '') + '</div></td>' +
       '<td>' + (x.role === 'admin' ? '<span class="chip accent">' + ic('shield') + 'Admin</span>' : '<span class="muted">User</span>') + '</td>' +
       '<td>' + (x.disabled ? '<span class="chip err"><span class="dot"></span>Turned off</span>' : '<span class="chip ok"><span class="dot"></span>Active</span>') +
       (x.must_change_password ? ' <span class="chip warn" title="They signed in with a temporary password, or will: Forge asks them for a new one.">Temporary password</span>' : '') + '</td>' +
       '<td class="muted">' + ago(x.last_seen_at) + '</td>' +
       '<td class="muted">' + ago(x.created_at) + '</td>' +
       '<td class="r">' + fmtNum(x.usage.prompts_day) + '<span class="muted"> / ' + (lim == null ? '∞' : fmtNum(lim)) + '</span></td>' +
-      '<td class="r">' + fmtNum(x.usage.tokens_month) + '</td>' +
+      '<td class="r">' + fmtTokens(x.usage.tokens_day) + '</td>' +
+      '<td class="r' + (cl && pct >= 0.97 ? ' txt-err' : cl && pct >= 0.8 ? ' txt-warn' : '') + '"' + (cl ? ' title="' + Math.round(pct * 100) + '% of the daily cost limit"' : '') + '>' + fmtUsd(x.usage.cost_day) + (cl != null ? '<span class="muted"> / ' + fmtUsd(cl) + '</span>' : '') + '</td>' +
+      '<td class="r">' + fmtTokens(x.usage.tokens_month) + '</td>' +
       '<td>' + limitText(x, d.defaults) + '</td>' +
       '<td class="r"><button class="btn ghost icon" data-menu aria-label="Actions for ' + esc(x.email) + '">' + ic('more') + '</button></td></tr>';
   }).join('');
   const filters = [['all', 'All'], ['active', 'Active today'], ['admins', 'Admins'], ['disabled', 'Turned off']];
-  view(head('Users', 'Everyone with a Forge account. Usage shows Forge Cloud only: answers from people\'s own keys and local models cost you nothing.',
+  view(head('Users', 'Everyone with a Forge account. Usage shows Forge Cloud only: answers from people\'s own keys and local models cost you nothing. Cost is an estimate from your prices. Click an email for that person\'s history and charts.',
     '<button class="btn primary" id="addUser">' + ic('plus') + 'Add a user</button>') +
     requestsCard(u.requests) +
     '<div class="card"><div class="toolbar"><div class="search">' + ic('search') + '<input class="input" id="uq" placeholder="Search by email" value="' + esc(u.q) + '"></div>' +
     '<div class="seg" role="tablist">' + filters.map(f => '<button data-show="' + f[0] + '" class="' + (u.show === f[0] ? 'on' : '') + '">' + f[1] + '</button>').join('') + '</div>' +
     '<select class="select" id="usort" style="width:auto;height:36px"><option value="created">Newest first</option><option value="last_seen">Recently active</option><option value="email">Email A–Z</option></select></div>' +
-    (d.items.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Last active</th><th>Joined</th><th class="r">Prompts today</th><th class="r">Tokens this month</th><th>Limits</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+    (d.items.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Email</th><th>Role</th><th>Status</th><th>Last active</th><th>Joined</th><th class="r">Prompts today</th><th class="r">Tokens today</th><th class="r">Cost today</th><th class="r">Tokens this month</th><th>Limits</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
       : '<div class="empty"><b>No users found</b>' + (u.q || u.show !== 'all' ? 'Try another search or filter.' : 'Add the first one with “Add a user”.') + '</div>') +
     '<div class="pager"><span>' + (d.total ? 'Showing ' + (u.offset + 1) + '–' + (u.offset + d.items.length) + ' of ' + d.total : '') + '</span><span style="display:flex;gap:8px">' +
     '<button class="btn sm" id="prev" ' + (u.offset ? '' : 'disabled') + '>Previous</button><button class="btn sm" id="next" ' + (u.offset + d.items.length < d.total ? '' : 'disabled') + '>Next</button></span></div></div>');
@@ -641,7 +690,8 @@ function renderUsers() {
 function userActions(x) {
   const self = x.id === S.me.id;
   const patch = async (body, msg) => { try { await api.admin('PATCH', '/users/' + x.id, body); toast(msg); await loadUsers(); } catch (e) { fail(e); } };
-  const items = [{ icon: 'sliders', label: 'Set limits', run: () => editLimits(x) }];
+  const items = [{ icon: 'chart', label: 'Usage and cost', run: () => { location.hash = '#users/' + x.id; } },
+    { icon: 'sliders', label: 'Set limits', run: () => editLimits(x) }];
   if (!self) {
     items.push({ icon: 'key', label: 'Reset password', run: async () => {
       if (!await confirmBox('Reset the password for ' + x.email + '?', 'Forge makes a temporary password and signs them out everywhere. You send it to them; at their next sign-in Forge asks them to choose their own.', 'Make temporary password')) return;
@@ -661,10 +711,74 @@ function userActions(x) {
   }
   return items;
 }
-function editLimits(x) {
-  const d = S.users.data.defaults;
+// ---------------------------------------------------------------- one person's usage and estimated cost (#users/<id>)
+let ud = null;
+async function loadUserDetail(id) {
+  const d = await api.admin('GET', '/users/' + encodeURIComponent(id) + '/usage?days=' + (S.udDays || 30));
+  if (S.view !== 'users' || S.userId !== id) return;
+  ud = d;
+  renderUserDetail();
+}
+// Chart colors, checked on the dark cards (3:1 contrast or more) and for color-blind separation:
+// cost, tokens and prompts tell apart from each other for every kind of color vision.
+const VIZ = { cost: '#e76624', tokens: '#338ced', prompts: '#00a888', own: '#9a9184' };
+// Models, in a fixed order (the first model always gets blue); past eight, the rest share a gray.
+const MODEL_HUES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+const modelHue = i => i < MODEL_HUES.length ? MODEL_HUES[i] : '#6f685f';
+const dayLabel = d => new Date(d + 'T00:00:00Z').toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' });
+function renderUserDetail() {
+  const d = ud, x = d.user, u = x.usage, lim = d.limits, days = d.days, n = days.length;
+  const cl = lim.limit_cost_day, pl = lim.limit_prompts_day;
+  const pct = cl ? u.cost_day / cl : null;
+  const level = pct == null ? '' : pct >= 0.97 ? 'err' : pct >= 0.8 ? 'warn' : '';
+  const sum = k => days.reduce((a, b) => a + b[k], 0);
+  const stat = (k, v, sub, c) => '<div class="stat vz" style="--c:' + c + '"><div class="k"><i class="dot"></i>' + k + '</div><div class="v">' + v + '</div><div class="s">' + sub + '</div></div>';
+  const meter = (used, limit, lv) => '<div class="meter ' + (lv || '') + '"><i style="width:' + Math.min(100, Math.round(used / limit * 100)) + '%"></i></div>';
+  const maxCost = Math.max(0, ...d.models.map(m => m.cost)), allCost = d.models.reduce((a, m) => a + m.cost, 0);
+  const charts = [
+    ['cost', 'Estimated cost', cl != null ? 'Forge Cloud, at your prices. The line is the daily limit; Forge Cloud stops at 97% of it.' : 'Forge Cloud, at your estimated prices.', days.map(p => ({ t: p.date, v: p.cost })), fmtUsd, cl != null ? { v: cl, label: fmtUsd(cl) + ' a day' } : null, VIZ.cost, fmtUsd(sum('cost'))],
+    ['tokens', 'Tokens', 'Forge Cloud input and output tokens.', days.map(p => ({ t: p.date, v: p.tokens_in + p.tokens_out })), null, lim.limit_tokens_day != null ? { v: lim.limit_tokens_day, label: 'daily limit' } : null, VIZ.tokens, fmtTokens(sum('tokens_in') + sum('tokens_out'))],
+    ['prompts', 'Prompts', 'Forge Cloud answers.', days.map(p => ({ t: p.date, v: p.prompts })), null, pl != null ? { v: pl, label: fmtNum(pl) + ' a day' } : null, VIZ.prompts, fmtNum(sum('prompts'))],
+    ['own', 'Answers with their own keys', 'They pay their provider, so these cost you nothing.', days.map(p => ({ t: p.date, v: p.own_answers })), null, null, VIZ.own, fmtNum(sum('own_answers'))]
+  ];
+  const roleText = x.role === 'admin' ? 'Admin' : 'User';
+  view('<a class="back-link" href="#users">' + ic('back') + 'All users</a>' +
+    '<div class="page-head ud-head"><div class="ud-ava" aria-hidden="true">' + esc((x.email[0] || '?').toUpperCase()) + '</div><div class="grow"><h1>' + esc(x.email) + '</h1>' +
+      '<div class="ud-meta"><span class="chip' + (x.role === 'admin' ? ' accent' : '') + '">' + roleText + '</span><span class="chip ' + (x.disabled ? 'err' : 'ok') + '">' + (x.disabled ? 'Turned off' : 'Active') + '</span>' +
+      '<span>Joined ' + esc(ago(x.created_at).toLowerCase()) + '</span><span>Last active ' + esc(ago(x.last_seen_at).toLowerCase()) + '</span></div></div>' +
+      '<div class="actions"><button class="btn" id="udLimits">' + ic('sliders') + 'Set limits</button></div></div>' +
+    (level === 'err' ? '<div class="banner err">' + ic('alert') + '<span class="grow">They have used ' + Math.round(pct * 100) + '% of today\'s cost limit, so Forge Cloud is stopped for them until tomorrow (UTC). Raise their limit with Set limits to let them go on.</span></div>'
+      : level === 'warn' ? '<div class="banner warn">' + ic('alert') + '<span class="grow">They have used ' + Math.round(pct * 100) + '% of today\'s cost limit and have been warned. Forge Cloud stops for them at 97%.</span></div>' : '') +
+    '<div class="stats">' +
+    stat('Cost today', fmtUsd(u.cost_day), cl != null ? 'of ' + fmtUsd(cl) + ' · ' + Math.round(pct * 100) + '%' + meter(u.cost_day, cl, level) : 'No daily cost limit', VIZ.cost) +
+    stat('Prompts today', fmtNum(u.prompts_day), pl != null ? 'of ' + fmtNum(pl) + meter(u.prompts_day, pl, u.prompts_day >= pl ? 'err' : '') : 'No daily limit', VIZ.prompts) +
+    stat('Tokens today', fmtTokens(u.tokens_day), lim.limit_tokens_day != null ? 'of ' + fmtTokens(lim.limit_tokens_day) + meter(u.tokens_day, lim.limit_tokens_day, u.tokens_day >= lim.limit_tokens_day ? 'err' : '') : 'Forge Cloud', VIZ.tokens) +
+    stat('Cost this month', fmtUsd(u.cost_month), fmtTokens(u.tokens_month) + ' tokens this month', VIZ.cost) + '</div>' +
+    '<div class="mon-filters"><div class="seg" role="group" aria-label="Time range">' + [7, 30, 90].map(k => '<button data-days="' + k + '" class="' + (k === n ? 'on' : '') + '" aria-pressed="' + (k === n) + '">' + k + ' days</button>').join('') + '</div>' +
+    '<span class="hint">Days are UTC. In these ' + n + ' days: ' + fmtNum(sum('prompts')) + ' prompts, ' + fmtTokens(sum('tokens_in') + sum('tokens_out')) + ' tokens, ' + fmtUsd(sum('cost')) + ' estimated.</span></div>' +
+    '<div class="mon-grid">' + charts.map(c => '<div class="card chart-card vz" style="--c:' + c[6] + '"><div class="chart-head vz-head"><div><h2><i class="dot"></i>' + esc(c[1]) + ' <span class="unit">per day</span></h2><p>' + esc(c[2]) + '</p></div>' +
+      '<div class="vz-total"><b>' + esc(c[7]) + '</b><span>in ' + n + ' days</span></div></div><div class="chart-box" data-chart="' + c[0] + '"></div></div>').join('') + '</div>' +
+    '<div class="card"><div class="card-head"><div><h2>Forge Cloud models they used</h2><p>The last ' + n + ' days, at your estimated prices (US dollars per million tokens).</p></div></div>' +
+    (d.models.length && allCost > 0 ? '<div class="split" role="img" aria-label="Estimated cost split by model; every value is in the table below">' + d.models.map((m, i) => m.cost > 0 ? '<i style="flex:' + m.cost + ' 1 0;background:' + modelHue(i) + '" title="' + esc(m.name + ': ' + fmtUsd(m.cost) + ' (' + Math.round(m.cost / allCost * 100) + '%)') + '"></i>' : '').join('') + '</div>' : '') +
+    (d.models.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Model</th><th class="r">Prompts</th><th class="r">Tokens in</th><th class="r">Tokens out</th><th class="r">Price in · out</th><th>Estimated cost</th></tr></thead><tbody>' +
+      d.models.map((m, i) => '<tr style="--c:' + modelHue(i) + '"><td><div class="email"><i class="mdot"></i>' + esc(m.name) + '</div><div class="sub mono">' + esc(m.model) + '</div></td><td class="r">' + fmtNum(m.prompts) + '</td><td class="r">' + fmtTokens(m.tokens_in) + '</td><td class="r">' + fmtTokens(m.tokens_out) + '</td>' +
+        '<td class="r">' + fmtPrice(m.price_in) + ' · ' + fmtPrice(m.price_out) + '</td><td><div class="share"><span><i style="width:' + (maxCost ? Math.max(2, Math.round(m.cost / maxCost * 100)) : 0) + '%"></i></span><b>' + fmtUsd(m.cost) + '</b><em>' + (allCost ? Math.round(m.cost / allCost * 100) : 0) + '%</em></div></td></tr>').join('') +
+      '</tbody></table></div>' : '<div class="empty"><b>No Forge Cloud use</b>Nothing in these ' + n + ' days.</div>') + '</div>' +
+    '<div class="card"><div class="card-head"><div><h2>Their own keys</h2><p>Answers through Forge with keys they added under My keys, in the last ' + n + ' days. They pay their provider; it costs you nothing.</p></div></div>' +
+    (d.own_keys.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Provider</th><th class="r">Answers</th><th class="r">Tokens</th></tr></thead><tbody>' +
+      d.own_keys.map(o => '<tr><td>' + esc(o.name) + '</td><td class="r">' + fmtNum(o.answers) + '</td><td class="r">' + fmtTokens(o.tokens) + '</td></tr>').join('') + '</tbody></table></div>'
+      : '<div class="empty"><b>None</b>They haven\'t used their own keys in these ' + n + ' days.</div>') + '</div>' +
+    '<details class="card mon-table"><summary>Numbers <span class="hint">every day above, as a table</span></summary><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Day (UTC)</th><th class="r">Prompts</th><th class="r">Tokens in</th><th class="r">Tokens out</th><th class="r">Estimated cost</th><th class="r">Own-key answers</th></tr></thead><tbody>' +
+      days.slice().reverse().map(p => '<tr><td>' + esc(dayLabel(p.date)) + '</td><td class="r">' + fmtNum(p.prompts) + '</td><td class="r">' + fmtNum(p.tokens_in) + '</td><td class="r">' + fmtNum(p.tokens_out) + '</td><td class="r">' + fmtUsd(p.cost) + '</td><td class="r">' + fmtNum(p.own_answers) + '</td></tr>').join('') +
+      '</tbody></table></div></details>');
+  charts.forEach(c => drawChart($('[data-chart="' + c[0] + '"]'), { kind: 'column', color: c[6], label: c[1], unit: '', points: c[3], ref: c[5], fmt: c[4] || undefined, whole: !c[4], xLabel: dayLabel }));
+  $('#udLimits').addEventListener('click', () => editLimits(x, d.defaults, () => loadUserDetail(x.id)));
+  $$('[data-days]').forEach(b => b.addEventListener('click', e => { S.udDays = +b.dataset.days; busy(e.currentTarget, () => loadUserDetail(x.id)); }));
+}
+function editLimits(x, defaults, after) {
+  const d = defaults || S.users.data.defaults;
   const fields = LIMIT_FIELDS.map(f => '<div class="field"><label for="l_' + f[0] + '">' + f[1] + '</label>' +
-    '<input class="input" id="l_' + f[0] + '" type="number" min="' + (f[0] === 'limit_streams' ? 1 : 0) + '" step="1" value="' + (x.limits[f[0]] != null ? x.limits[f[0]] : '') + '" placeholder="Default: ' + (d[f[0]] == null ? 'no limit' : fmtNum(d[f[0]])) + '">' +
+    '<input class="input" id="l_' + f[0] + '" type="number" min="' + (f[0] === 'limit_streams' ? 1 : 0) + '" step="' + stepOf(f) + '" value="' + (x.limits[f[0]] != null ? x.limits[f[0]] : '') + '" placeholder="Default: ' + (d[f[0]] == null ? 'no limit' : limitVal(f, d[f[0]])) + '">' +
     '<span class="hint">' + f[2] + '</span></div>').join('');
   modal({
     title: 'Limits for ' + x.email, sub: 'Leave a box empty to use the default for everyone. These apply to Forge Cloud only.',
@@ -672,7 +786,7 @@ function editLimits(x) {
     foot: '<button class="btn ghost" id="lreset">Use all defaults</button><span class="grow"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="lsave">Save limits</button>',
     onMount: (el, close) => {
       const save = body => busy($('#lsave', el), async () => {
-        try { await api.admin('PATCH', '/users/' + x.id, body); close(); toast('Limits saved'); await loadUsers(); } catch (e) { fail(e); }
+        try { await api.admin('PATCH', '/users/' + x.id, body); close(); toast('Limits saved'); await (after || loadUsers)(); } catch (e) { fail(e); }
       });
       $('#lsave', el).addEventListener('click', () => {
         const body = {};
@@ -861,7 +975,7 @@ function renderAccess() {
     '<button class="switch" role="switch" aria-checked="' + !!a[key] + '" data-key="' + key + '" aria-label="' + esc(title) + '"></button></div>';
   view(head('Limits and access', 'Who can join, what they can use, and how much Forge Cloud each person gets.') +
     '<div class="card"><div class="card-head"><div><h2>Forge Cloud limits for everyone</h2><p>Leave a box empty for no limit. Limits you set for one person on the Users page win over these.</p></div></div>' +
-    '<div class="limits">' + LIMIT_FIELDS.map(f => '<div class="field"><label for="d_' + f[0] + '">' + f[1] + '</label><input class="input" id="d_' + f[0] + '" type="number" min="' + (f[0] === 'limit_streams' ? 1 : 0) + '" step="1" placeholder="No limit" value="' + (a[f[0]] != null ? a[f[0]] : '') + '"><span class="hint">' + f[2] + '</span></div>').join('') + '</div>' +
+    '<div class="limits">' + LIMIT_FIELDS.map(f => '<div class="field"><label for="d_' + f[0] + '">' + f[1] + '</label><input class="input" id="d_' + f[0] + '" type="number" min="' + (f[0] === 'limit_streams' ? 1 : 0) + '" step="' + stepOf(f) + '" placeholder="No limit" value="' + (a[f[0]] != null ? a[f[0]] : '') + '"><span class="hint">' + f[2] + '</span></div>').join('') + '</div>' +
     '<div class="form-foot"><span class="grow">Token limits are checked before each answer starts, so an answer already running can finish a little past them.</span><button class="btn primary" id="saveLimits">Save limits</button></div></div>' +
     '<div class="card"><div class="card-head"><div><h2>Sign-up</h2><p>Who can create a Forge account.</p></div></div><div class="choice">' +
     '<button data-signup="open" class="' + (a.signup === 'open' ? 'on' : '') + '"><b>Anyone can sign up</b><span>The sign-in screen shows “Create account”.</span></button>' +
@@ -980,20 +1094,26 @@ function drawChart(box, o) {
   const W = Math.max(260, box.clientWidth || 480), H = 150, L = 40, R = 12, T = 12, B = 22;
   const pw = W - L - R, ph = H - T - B, n = o.points.length;
   const vals = o.points.map(p => p.v).filter(v => v != null);
-  const top = niceMax(Math.max(o.ref ? o.ref.v : 0, ...vals, 0));
+  let top = niceMax(Math.max(o.ref ? o.ref.v : 0, ...vals, 0));
+  if (o.whole && top % 2) top = niceMax(top + 1);   // counts: the middle tick is a whole number
   const slot = pw / n;
   const x = i => L + slot * (i + 0.5), y = v => T + ph - (v / top) * ph;
   const ns = 'http://www.w3.org/2000/svg';
   const el = (tag, attrs, parent) => { const e = document.createElementNS(ns, tag); Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v)); if (parent) parent.appendChild(e); return e; };
   box.textContent = '';
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'chart', tabindex: '0', role: 'img', 'aria-label': o.label + '. Use the arrow keys to read values; every value is also in Numbers below.' }, box);
+  const fmtV = o.fmt || tickText, fmtX = o.xLabel || hhmm;   // value and x-axis text (default: numbers and times)
+  // Columns fade from full color at the data end; line areas fade out toward the baseline.
+  const gid = 'cg' + (drawChart.n = (drawChart.n || 0) + 1), defs = el('defs', {}, svg);
+  const grad = (id, top, bottom) => { const g = el('linearGradient', { id, x1: 0, y1: 0, x2: 0, y2: 1 }, defs); el('stop', { offset: '0%', 'stop-color': o.color, 'stop-opacity': top }, g); el('stop', { offset: '100%', 'stop-color': o.color, 'stop-opacity': bottom }, g); };
+  grad(gid, 1, 0.5); grad(gid + 'a', 0.26, 0);
   [0, top / 2, top].forEach(v => {
     el('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }, svg);
-    const t = el('text', { x: L - 6, y: y(v) + 4, class: 'ax', 'text-anchor': 'end' }, svg); t.textContent = tickText(v);
+    const t = el('text', { x: L - 6, y: y(v) + 4, class: 'ax', 'text-anchor': 'end' }, svg); t.textContent = fmtV(v);
   });
   [0, Math.floor((n - 1) / 2), n - 1].forEach((i, k) => {
     const t = el('text', { x: k === 0 ? L : k === 2 ? W - R : x(i), y: H - 6, class: 'ax', 'text-anchor': k === 0 ? 'start' : k === 2 ? 'end' : 'middle' }, svg);
-    t.textContent = hhmm(o.points[i].t);
+    t.textContent = fmtX(o.points[i].t);
   });
   if (o.ref && o.ref.v <= top) {
     el('line', { x1: L, x2: W - R, y1: y(o.ref.v), y2: y(o.ref.v), class: 'ref' }, svg);
@@ -1006,7 +1126,7 @@ function drawChart(box, o) {
       if (!p.v) { bars.push(null); return; }
       const h = Math.max(1, (p.v / top) * ph), bx = x(i) - bw / 2, by = T + ph - h, r = Math.min(4, bw / 2, h);
       // square at the baseline, rounded at the data end
-      bars.push(el('path', { d: `M${bx},${T + ph}V${by + r}Q${bx},${by} ${bx + r},${by}H${bx + bw - r}Q${bx + bw},${by} ${bx + bw},${by + r}V${T + ph}Z`, fill: o.color, class: 'bar' }, svg));
+      bars.push(el('path', { d: `M${bx},${T + ph}V${by + r}Q${bx},${by} ${bx + r},${by}H${bx + bw - r}Q${bx + bw},${by} ${bx + bw},${by + r}V${T + ph}Z`, fill: `url(#${gid})`, class: 'bar' }, svg));
     });
   } else {
     let d = '', area = '', run = [];
@@ -1018,7 +1138,7 @@ function drawChart(box, o) {
     };
     o.points.forEach((p, i) => { if (p.v == null) flush(); else run.push([i, p.v]); });
     flush();
-    el('path', { d: area, fill: o.color, 'fill-opacity': '0.1', stroke: 'none' }, svg);
+    el('path', { d: area, fill: `url(#${gid}a)`, stroke: 'none' }, svg);
     el('path', { d, fill: 'none', stroke: o.color, 'stroke-width': '2', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
     const lastI = o.points.map(p => p.v).lastIndexOf(o.points.filter(p => p.v != null).slice(-1)[0]?.v);
     if (lastI >= 0 && o.points[lastI].v != null) el('circle', { cx: x(lastI), cy: y(o.points[lastI].v), r: 4, fill: o.color, class: 'end' }, svg);
@@ -1040,8 +1160,9 @@ function drawChart(box, o) {
       if (p.v != null) { dot.setAttribute('cx', x(cur)); dot.setAttribute('cy', y(p.v)); dot.setAttribute('visibility', 'visible'); } else dot.setAttribute('visibility', 'hidden');
     }
     tip.textContent = '';
-    const v = document.createElement('b'); v.textContent = p.v == null ? 'No data' : tickText(p.v) + (o.unit ? ' ' + o.unit : '');
-    const k = document.createElement('span'); k.textContent = hhmm(p.t);
+    const v = document.createElement('b'); v.textContent = p.v == null ? 'No data' : fmtV(p.v) + (o.unit ? ' ' + o.unit : '');
+    const sw = document.createElement('i'); sw.style.background = o.color; v.prepend(sw);
+    const k = document.createElement('span'); k.textContent = fmtX(p.t);
     tip.append(v, k);
     tip.hidden = false;
     const left = Math.min(Math.max(x(cur) - tip.offsetWidth / 2, 0), W - tip.offsetWidth);

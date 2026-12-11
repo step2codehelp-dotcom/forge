@@ -1,0 +1,143 @@
+"""Estimated Forge Cloud cost: prices per million tokens, cost per person, the daily cost limit, and the
+admin's per-person usage history."""
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from .conftest import register
+
+ADMIN = {"email": "admin@example.com", "password": "admin-test-password-123"}   # from conftest.py
+
+
+@pytest.fixture()
+def admin(client):
+    r = client.post("/api/auth/login", json=ADMIN)
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+@pytest.fixture(autouse=True)
+def clean(client):
+    yield
+    from app import appsettings
+    from app.ai import pricing
+    from app.db import SessionLocal
+    from app.models import AppSetting, PlatformModelRow
+    with SessionLocal() as db:
+        db.query(PlatformModelRow).delete()
+        db.query(AppSetting).delete()
+        db.commit()
+    appsettings.clear_cache()
+    pricing.clear_cache()
+
+
+def add_usage(uid, *rows):
+    from app.db import SessionLocal
+    from app.models import Usage
+    with SessionLocal() as db:
+        for mode, provider, model, t_in, t_out, at in rows:
+            db.add(Usage(user_id=uid, mode=mode, provider=provider, model=model, tokens_in=t_in, tokens_out=t_out, created_at=at))
+        db.commit()
+
+
+def test_prices_costs_and_the_daily_cost_limit(client, admin):
+    from app.ai import limits, pricing
+    from app.ai.errors import GatewayError
+    from app.db import SessionLocal
+    from app.models import PlatformModelRow
+
+    headers, data = register(client)
+    uid = uuid.UUID(data["user"]["id"])
+    s = client.get("/api/admin/settings", headers=admin).json()
+    assert (s["price_in"], s["price_out"], s["limit_cost_day"]) == (0.5, 1.5, None)
+
+    # One model has its own price; the other uses the default ($0.50 in, $1.50 out per million tokens).
+    with SessionLocal() as db:
+        db.add(PlatformModelRow(provider="openai_compatible", model="pricey", position=1, price_in=10.0, price_out=None))
+        db.commit()
+    pricing.clear_cache()
+    now = datetime.now(timezone.utc)
+    add_usage(uid,
+              ("platform", "openai_compatible", "openai/pricey", 100_000, 10_000, now),      # 1.00 + 0.015
+              ("platform", "openrouter", "openrouter/x:free", 200_000, 100_000, now),         # 0.10 + 0.15
+              ("platform", "openrouter", "openrouter/x:free", 1_000_000, 0, now - timedelta(days=40)),  # earlier
+              ("byok", "groq", "groq/llama", 500_000, 500_000, now))                         # their own key: no cost
+    u = next(x for x in client.get("/api/admin/users?q=" + data["user"]["email"], headers=admin).json()["items"])
+    assert u["usage"]["prompts_day"] == 2 and u["usage"]["tokens_day"] == 410_000
+    assert u["usage"]["cost_day"] == pytest.approx(1.265)
+
+    # The person sees what they used against a limit; no limit yet.
+    q = client.get("/api/ai/quota", headers=headers).json()
+    assert q["cost_day"] == {"limit": None, "used": pytest.approx(1.265), "left": None, "warn_at": 0.8, "stop_at": 0.97}
+
+    # A daily cost limit for everyone: Forge Cloud stops for the day at 97% of it ($1.265 is 97.3% of $1.30).
+    assert client.patch("/api/admin/settings", headers=admin, json={"limit_cost_day": 1.30}).status_code == 200
+    with pytest.raises(GatewayError) as e:
+        limits.reserve_prompt(uid)
+    assert e.value.code == "quota_exceeded" and "97% of today's Forge Cloud limit ($1.30)" in e.value.message
+    assert e.value.resets_at is not None
+    # At 96% it still answers ($1.265 of $1.32).
+    client.patch("/api/admin/settings", headers=admin, json={"limit_cost_day": 1.32})
+    limits.release_prompt(limits.reserve_prompt(uid))
+
+    # A higher limit for this person wins over the default, and they can go on.
+    r = client.patch(f"/api/admin/users/{uid}", headers=admin, json={"limit_cost_day": 2})
+    assert r.status_code == 200 and r.json()["limits"]["limit_cost_day"] == 2
+    row = limits.reserve_prompt(uid)
+    limits.release_prompt(row)
+    q = client.get("/api/ai/quota", headers=headers).json()
+    assert q["cost_day"]["limit"] == 2 and q["cost_day"]["left"] == pytest.approx(0.735)
+
+    # Raising the default price changes every estimate (the model with its own input price keeps it).
+    client.patch("/api/admin/settings", headers=admin, json={"price_in": 1, "price_out": 3})
+    q = client.get("/api/ai/quota", headers=headers).json()
+    assert q["cost_day"]["used"] == pytest.approx(1.0 + 0.03 + 0.2 + 0.3)
+
+    # Prices can't be negative.
+    assert client.patch("/api/admin/settings", headers=admin, json={"price_in": -1}).status_code == 422
+
+
+def test_model_prices_in_the_admin_list(client, admin):
+    from app.db import SessionLocal
+    from app.models import PlatformModelRow
+    with SessionLocal() as db:
+        row = PlatformModelRow(provider="openai_compatible", model="m1", position=1)
+        db.add(row)
+        db.commit()
+        mid = str(row.id)
+    r = client.patch(f"/api/admin/models/{mid}", headers=admin, json={"price_in": 0.2, "price_out": 0.8})
+    assert r.status_code == 200 and (r.json()["price_in"], r.json()["price_out"]) == (0.2, 0.8)
+    m = next(x for x in client.get("/api/admin/models", headers=admin).json() if x["id"] == mid)
+    assert (m["price_in"], m["price_out"]) == (0.2, 0.8)
+    r = client.patch(f"/api/admin/models/{mid}", headers=admin, json={"price_in": None, "price_out": None})
+    assert (r.json()["price_in"], r.json()["price_out"]) == (None, None)            # back to the default price
+
+
+def test_a_persons_usage_history(client, admin):
+    headers, data = register(client)
+    uid = uuid.UUID(data["user"]["id"])
+    now = datetime.now(timezone.utc)
+    add_usage(uid,
+              ("platform", "openrouter", "openrouter/a:free", 1_000_000, 0, now),
+              ("platform", "openrouter", "openrouter/a:free", 0, 1_000_000, now - timedelta(days=2)),
+              ("platform", "openrouter", "openrouter/a:free", 5, 5, now - timedelta(days=45)),   # outside 30 days
+              ("byok", "groq", "groq/llama", 300, 200, now))
+    r = client.get(f"/api/admin/users/{uid}/usage", headers=admin)
+    assert r.status_code == 200
+    d = r.json()
+    assert d["user"]["id"] == str(uid) and len(d["days"]) == 30
+    assert d["days"][-1]["date"] == now.date().isoformat()
+    today, two_ago = d["days"][-1], d["days"][-3]
+    assert (today["prompts"], today["tokens_in"], today["cost"]) == (1, 1_000_000, 0.5)
+    assert (today["own_answers"], today["own_tokens"]) == (1, 500)
+    assert (two_ago["prompts"], two_ago["tokens_out"], two_ago["cost"]) == (1, 1_000_000, 1.5)
+    assert sum(x["prompts"] for x in d["days"]) == 2
+    assert d["models"] == [{"model": "openrouter/a:free", "name": "a:free", "prompts": 2, "tokens_in": 1_000_000,
+                            "tokens_out": 1_000_000, "cost": 2.0, "price_in": 0.5, "price_out": 1.5}]
+    assert d["own_keys"] == [{"provider": "groq", "name": "Groq", "answers": 1, "tokens": 500}]
+    assert d["price_default"] == {"in": 0.5, "out": 1.5} and d["limits"]["limit_cost_day"] is None
+    assert len(client.get(f"/api/admin/users/{uid}/usage?days=7", headers=admin).json()["days"]) == 7
+    # Only admins.
+    assert client.get(f"/api/admin/users/{uid}/usage", headers=headers).status_code == 403
+    assert client.get(f"/api/admin/users/{uuid.uuid4()}/usage", headers=admin).status_code == 404

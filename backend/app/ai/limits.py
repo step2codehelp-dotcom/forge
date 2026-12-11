@@ -18,6 +18,7 @@ from .. import appsettings
 from ..config import get_settings
 from ..db import SessionLocal
 from ..models import Usage, User
+from . import pricing
 from .errors import GatewayError, next_utc_midnight
 
 
@@ -156,26 +157,51 @@ def next_month_start(now: datetime | None = None) -> datetime:
     return m.replace(year=m.year + 1, month=1) if m.month == 12 else m.replace(month=m.month + 1)
 
 
+def empty_usage() -> dict:
+    return {"prompts_day": 0, "tokens_day": 0, "tokens_month": 0, "cost_day": 0.0, "cost_month": 0.0}
+
+
 def usage_counts(db, user_ids, now: datetime | None = None) -> dict:
-    """Forge Cloud use per person: {user_id: {"prompts_day", "tokens_day", "tokens_month"}} in one query."""
+    """Forge Cloud use per person: {user_id: {"prompts_day", "tokens_day", "tokens_month", "cost_day",
+    "cost_month"}} in one query. Costs are estimates in US dollars from the admin's prices."""
     now = now or datetime.now(timezone.utc)
     day = _day_start(now)
-    tokens = Usage.tokens_in + Usage.tokens_out
+    today = Usage.created_at >= day
     rows = db.execute(
-        select(Usage.user_id,
-               func.count(case((Usage.created_at >= day, 1))),
-               func.coalesce(func.sum(case((Usage.created_at >= day, tokens), else_=0)), 0),
-               func.coalesce(func.sum(tokens), 0))
+        select(Usage.user_id, Usage.model,
+               func.count(case((today, 1))),
+               func.coalesce(func.sum(case((today, Usage.tokens_in), else_=0)), 0),
+               func.coalesce(func.sum(case((today, Usage.tokens_out), else_=0)), 0),
+               func.coalesce(func.sum(Usage.tokens_in), 0),
+               func.coalesce(func.sum(Usage.tokens_out), 0))
         .where(Usage.user_id.in_(list(user_ids)), Usage.mode == "platform", Usage.created_at >= _month_start(now))
-        .group_by(Usage.user_id)).all()
-    out = {uid: {"prompts_day": 0, "tokens_day": 0, "tokens_month": 0} for uid in user_ids}
-    for uid, prompts, tday, tmonth in rows:
-        out[uid] = {"prompts_day": int(prompts), "tokens_day": int(tday), "tokens_month": int(tmonth)}
+        .group_by(Usage.user_id, Usage.model)).all()
+    price = pricing.prices()
+    out = {uid: empty_usage() for uid in user_ids}
+    for uid, model, prompts, in_day, out_day, in_month, out_month in rows:
+        u = out[uid]
+        u["prompts_day"] += int(prompts)
+        u["tokens_day"] += int(in_day) + int(out_day)
+        u["tokens_month"] += int(in_month) + int(out_month)
+        u["cost_day"] += price.cost(model, int(in_day), int(out_day))
+        u["cost_month"] += price.cost(model, int(in_month), int(out_month))
+    for u in out.values():
+        u["cost_day"], u["cost_month"] = round(u["cost_day"], 6), round(u["cost_month"], 6)
     return out
 
 
 def _left(limit, used):
     return None if limit is None else max(0, int(limit) - used)
+
+
+# The daily cost limit: people are warned at 80% and Forge Cloud stops at 97%, leaving room for an answer
+# that is already running (it can finish a little past the point where it started).
+COST_WARN_AT = 0.80
+COST_STOP_AT = 0.97
+
+
+def _cost_left(limit, used):
+    return None if limit is None else round(max(0.0, float(limit) - used), 6)
 
 
 def quota_status(user_id: uuid.UUID) -> dict:
@@ -194,6 +220,11 @@ def quota_status(user_id: uuid.UUID) -> dict:
         "tokens_month": {"limit": lim["limit_tokens_month"], "used": used["tokens_month"],
                          "left": _left(lim["limit_tokens_month"], used["tokens_month"]),
                          "resets_at": next_month_start(now).isoformat().replace("+00:00", "Z")},
+        # Estimated US dollars: the admin's prices times the tokens used.
+        "cost_day": {"limit": lim["limit_cost_day"], "used": used["cost_day"],
+                     "left": _cost_left(lim["limit_cost_day"], used["cost_day"]),
+                     "warn_at": COST_WARN_AT, "stop_at": COST_STOP_AT},
+        "cost_month": {"used": used["cost_month"]},
     }
 
 
@@ -214,6 +245,11 @@ def reserve_prompt(user_id: uuid.UUID) -> uuid.UUID:
         if q["tokens_day"]["left"] is not None and q["tokens_day"]["left"] <= 0:
             raise GatewayError("quota_exceeded", f"You've used today's Forge Cloud token allowance. {KEEP_GOING}",
                                next_utc_midnight())
+        cost = q["cost_day"]
+        if cost["limit"] is not None and cost["used"] >= float(cost["limit"]) * COST_STOP_AT:
+            raise GatewayError("quota_exceeded", f"You've used {round(cost['used'] / float(cost['limit']) * 100) if cost['limit'] else 100}% "
+                               f"of today's Forge Cloud limit (${float(cost['limit']):.2f}), so Forge Cloud stops until "
+                               f"tomorrow. {KEEP_GOING}", next_utc_midnight())
         if q["tokens_month"]["left"] is not None and q["tokens_month"]["left"] <= 0:
             raise GatewayError("quota_exceeded", f"You've used this month's Forge Cloud token allowance. {KEEP_GOING}",
                                next_month_start())

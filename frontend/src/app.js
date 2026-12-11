@@ -105,16 +105,37 @@ const keyProviders = () => (catalog.providers.length || !DK.enabled ? catalog.pr
 const providerInfo = id => keyProviders().find(p => p.id === id);
 function byokModelFor(p) { return settings.byokModels[p.id] || ((p.models.find(m => m.code) || p.models[0] || {}).id) || ''; }
 const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : String(n);
+// The admin's daily cost limit (an estimate in US dollars): a warning from 80%, and Forge Cloud stops at 97%
+// (the server's COST_WARN_AT and COST_STOP_AT, sent with the quota).
+function costState() {
+  const q = catalog.platform.quota, c = q && q.cost_day;
+  if (!c || c.limit == null || !(c.limit > 0)) return null;
+  const pct = c.used / c.limit;
+  return { pct, used: c.used, limit: c.limit, stopAt: c.stop_at || 0.97, level: pct >= (c.stop_at || 0.97) ? 'stop' : pct >= (c.warn_at || 0.8) ? 'warn' : '' };
+}
+const usd = v => '$' + (v > 0 && v < 0.01 ? v.toFixed(4) : v.toFixed(2));
+function costText(cs) {
+  const p = Math.min(100, Math.round(cs.pct * 100));
+  return cs.level === 'stop' ? 'You\'ve used ' + p + '% of today\'s Forge Cloud limit, so Forge Cloud stops until tomorrow. Use My key or Local to keep going.'
+    : 'You\'ve used ' + p + '% of today\'s Forge Cloud limit (' + usd(cs.used) + ' of ' + usd(cs.limit) + '). It stops at ' + Math.round(cs.stopAt * 100) + '%.';
+}
 function quotaText() {
   const q = catalog.platform.quota;
   if (!q) return 'Free daily prompts';
   const parts = [q.left == null ? 'No daily prompt limit' : q.left + ' of ' + q.limit + ' prompts left today'];
+  const cs = costState();
+  if (cs) parts.push(usd(cs.used) + ' of ' + usd(cs.limit) + ' used today');
   const td = q.tokens_day, tm = q.tokens_month;
   if (td && td.left != null) parts.push(fmtTok(td.left) + ' tokens left today');
   else if (tm && tm.left != null) parts.push(fmtTok(tm.left) + ' tokens left this month');
   return parts.join(' · ');
 }
-const quotaShort = () => { const q = catalog.platform.quota; return q && q.left != null ? q.left + ' left' : ''; };
+const quotaShort = () => {
+  const q = catalog.platform.quota, cs = costState();
+  if (cs && cs.level === 'stop') return 'stopped for today';
+  if (cs && cs.level === 'warn') return Math.round(cs.pct * 100) + '% of today\'s limit';
+  return q && q.left != null ? q.left + ' left' : '';
+};
 const allowKeys = () => catalog.allow_byok !== false;
 const allowLocal = () => catalog.allow_local !== false;
 function modelList() {
@@ -182,7 +203,14 @@ async function loadCatalog() {
   if ($('#settingsModal').classList.contains('open')) renderKeys();
   return true;
 }
-function setQuota(q) { if (!q) return; catalog.platform.quota = q; renderTop(); }
+function setQuota(q) {
+  if (!q) return;
+  const before = costState();
+  catalog.platform.quota = q;
+  const now = costState();
+  if (now && now.level && (!before || before.level !== now.level)) toast(costText(now), 8000);   // just crossed 80% or 97%
+  renderTop();
+}
 
 // ---------------------------------------------------------------- how much each saved key was used
 // From /api/keys/usage: answers and tokens through Forge (today, this month), plus what the provider says
@@ -1827,8 +1855,8 @@ function renderTop() {
   $('#modeCode').classList.toggle('on', chat.mode === 'code');
   $('#pickerBtn').innerHTML = '<span class="dot" style="background:' + m.color + '"></span><span class="pl">' + esc(m.name) + '</span>' + ic('chevD');
   renderMenuList();
-  const pill = $('#statusPill');
-  pill.className = 'pill live';
+  const pill = $('#statusPill'), cs = m.mode === 'platform' ? costState() : null;
+  pill.className = 'pill ' + (cs && cs.level === 'stop' ? 'bad' : cs && cs.level === 'warn' ? 'warn' : 'live');
   const mine = m.mode === 'byok' && !m.onPc;
   if (mine) loadKeyUsage();
   const left = m.mode === 'platform' ? quotaShort() : mine ? useShort(m.provider, m.model) : '';
@@ -1911,7 +1939,9 @@ function updateComposer() {
   $('#input').placeholder = chat.mode !== 'code' ? 'Ask for slides, a report, a spreadsheet…'
     : planning ? 'Approve the plan above, or say what to change in it…' : chat.ws.order.length ? 'Describe a change to make…' : 'Describe an app to build…';
   let hint;
-  if (m.mode === 'platform') hint = ic('globe') + '<span>Forge Cloud · ' + esc(catalog.loaded && !catalog.platform.available ? 'not set up on this server' : quotaText()) + '</span>';
+  const cs = m.mode === 'platform' ? costState() : null;
+  if (cs && cs.level) hint = ic('alert') + '<span class="hint-' + cs.level + '" title="' + esc(costText(cs)) + '">' + esc(costText(cs)) + '</span>';
+  else if (m.mode === 'platform') hint = ic('globe') + '<span>Forge Cloud · ' + esc(catalog.loaded && !catalog.platform.available ? 'not set up on this server' : quotaText()) + '</span>';
   else if (m.mode === 'mock') hint = ic('globe') + '<span>Forge test model · test answers, no quota</span>';
   else if (m.mode === 'byok') {
     const used = m.onPc ? '' : useShort(m.provider, m.model);
@@ -2355,7 +2385,7 @@ function renderSources(body, chat) {
 }
 
 // ---------------------------------------------------------------- actions
-function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 1800); }
+function toast(t, ms) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), ms || 1800); }
 function download(name, content, type) {
   const blob = new Blob([content], { type: type || 'text/plain;charset=utf-8' });
   const a = document.createElement('a');
@@ -2506,6 +2536,10 @@ function cloudPaneHTML(pl) {
     h += q.left == null ? '<div class="kd-card"><div class="kd-quota"><b>No daily prompt limit</b><small>' + q.used + ' used today</small></div></div>'
       : '<div class="kd-card"><div class="kd-quota"><b>' + q.left + ' <span>of ' + q.limit + ' prompts left today</span></b>' +
         '<small>' + esc(q.resets_at ? resetText(q.resets_at) : 'Resets at midnight UTC.') + '</small></div>' + bar(q.left, q.limit) + '</div>';
+    const cs = costState();
+    if (cs) h += '<div class="kd-card"><div class="kd-quota"><b>' + usd(cs.used) + ' <span>of ' + usd(cs.limit) + ' used today</span></b>' +
+      '<small' + (cs.level ? ' class="hint-' + cs.level + '"' : '') + '>' + esc(cs.level ? costText(cs) : 'Estimated cost. You get a warning at 80%; Forge Cloud stops at ' + Math.round(cs.stopAt * 100) + '%.') + '</small></div>' +
+      bar(Math.max(0, cs.limit - cs.used), cs.limit) + '</div>';
     [[q.tokens_day, 'tokens left today'], [q.tokens_month, 'tokens left this month']].forEach(([t, label]) => {
       if (t && t.left != null) h += '<div class="kd-card"><div class="kd-quota"><b>' + fmtTok(t.left) + ' <span>of ' + fmtTok(t.limit) + ' ' + label + '</span></b></div>' + bar(t.left, t.limit) + '</div>';
     });

@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, false,
+    JSON, BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, false,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -34,6 +34,7 @@ class User(Base):
     limit_tokens_day: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     limit_tokens_month: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     limit_streams: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    limit_cost_day: Mapped[float | None] = mapped_column(Float, nullable=True)   # estimated US dollars a day
     # Set when the admin gives this person a temporary password: the app asks for a new one at sign-in.
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
@@ -207,6 +208,8 @@ class PlatformModelRow(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     position: Mapped[int] = mapped_column(Integer, default=0)
     max_output: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    price_in: Mapped[float | None] = mapped_column(Float, nullable=True)    # US dollars per million tokens;
+    price_out: Mapped[float | None] = mapped_column(Float, nullable=True)   # empty = the default price
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     __table_args__ = (UniqueConstraint("provider", "model", name="uq_platform_models_provider_model"),)
 

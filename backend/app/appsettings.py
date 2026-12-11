@@ -14,7 +14,7 @@ from .config import get_settings
 from .db import SessionLocal
 from .models import AppSetting
 
-LIMIT_KEYS = ("limit_prompts_day", "limit_tokens_day", "limit_tokens_month", "limit_streams")
+LIMIT_KEYS = ("limit_prompts_day", "limit_tokens_day", "limit_tokens_month", "limit_streams", "limit_cost_day")
 CACHE_SECONDS = 10.0
 
 _lock = threading.Lock()
@@ -35,6 +35,10 @@ def defaults() -> dict:
         "limit_tokens_day": None,
         "limit_tokens_month": None,
         "limit_streams": s.max_streams_per_user,
+        "limit_cost_day": None,         # estimated US dollars a day; Forge Cloud stops for the person at it
+        # The estimated price of Forge Cloud models without their own price, in US dollars per million tokens.
+        "price_in": 0.5,
+        "price_out": 1.5,
     }
 
 
