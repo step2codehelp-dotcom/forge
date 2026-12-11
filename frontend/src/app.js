@@ -9,6 +9,7 @@ import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, stepSystem, editSystem, fixSys
 import { safeName, downloadZip, exportPptx, exportDocx, exportXlsx, longDate, XLSX_FIRST_ROW } from './engine/exports.js';
 import { layoutAt, isDark, kickerOf, figuresOf, labelOf, density, twoCols, cardBox, figBox, headBox, keyFigure, whenOf, closingLines, plain as plainText } from './engine/deck.js';
 import { createDesktopUI } from './desktop-ui.js';
+import { askedFormat, targetWords, longPlan, chatTitle, shorten, parseContents, sectionsWritten, frontMatter, WORDS_PER_PAGE } from './engine/request.js';
 
 export function startApp(hooks) {
 hooks.ensureChat = hooks.ensureChat || (async () => null);
@@ -824,6 +825,34 @@ const SYS_AGENT = L(
   '- For a spreadsheet, budget, tracker or table: give one Markdown table with a header row. Write numbers as plain numbers without currency symbols or thousands separators. You may add a short explanation after the table.',
   '- For a greeting or a quick question, just answer in a few sentences.',
   '- For a report, document, article, essay, plan or any other deliverable: write a complete document of about 700 to 900 words, so it fills about two printed pages, unless the user asks for a length. Start with a # title, then "## Executive summary" with 3 to 5 bullets of the key findings. Then 4 to 6 ## sections, each with paragraphs of real detail and a list where it helps, at least one Markdown table of figures, and a final "## Conclusion" (or "## Recommendations") section. Use specific facts, figures and examples, never placeholder text.');
+// This request's format, file and length (from the person's words, engine/request.js), on top of SYS_AGENT.
+const FILE_NAMES = { pdf: 'a PDF', word: 'a Word file', pptx: 'a PowerPoint file', excel: 'an Excel file', csv: 'a CSV file' };
+const SECTION_RULE = 'Make each section about 600 words: several paragraphs of real detail with facts, figures and examples, a list where it helps, and a table of figures where it fits.';
+function agentSystem(ask, long, sources) {
+  const out = [SYS_AGENT], file = FILE_NAMES[ask && ask.file], words = targetWords(ask);
+  const noFiles = ' Forge turns your Markdown into the file, so never say that you cannot create files.';
+  if (ask && ask.kind === 'document') {
+    out.push('THIS REQUEST: the user asked for a document' + (file ? ', delivered as ' + file : '') + '. Write ONE document in Markdown: a # title, then ## sections with paragraphs, lists and tables. ' +
+      'Do not write slides, and do not put --- lines between sections.' + noFiles);
+    if (long) {
+      out.push('It is long: about ' + long.words + ' words (about ' + Math.round(long.words / WORDS_PER_PAGE) + ' printed pages), so Forge asks for it in ' + long.parts + ' parts. ' +
+        'In this first part write: the # title; then "## Contents", a numbered list of exactly ' + long.sections + ' main sections in order (the first "Executive summary", the last "Conclusion"); ' +
+        'then sections 1 to ' + long.perPart + ' in full. Start each section with "## " and its name exactly as in the contents. ' + SECTION_RULE +
+        ' Stop after section ' + long.perPart + ': Forge asks for the rest next.' + (sources ? ' Write the "## Sources" list only at the very end of the last part.' : ''));
+    } else if (words) out.push('Length: about ' + words + ' words (about ' + Math.max(1, Math.round(words / WORDS_PER_PAGE)) + ' printed pages). Write all of it.');
+  } else if (ask && ask.kind === 'slides') {
+    out.push('THIS REQUEST: the user asked for slides' + (file ? ' (they will download ' + file + ')' : '') + '. Use the slide format above' +
+      (ask.slides ? ', with exactly ' + ask.slides + ' slides' : '') + ': "## " titles and a line containing only --- between slides.' + noFiles);
+  } else if (ask && ask.kind === 'sheet') {
+    out.push('THIS REQUEST: the user asked for a spreadsheet' + (file ? ' (they will download ' + file + ')' : '') + '. Give one Markdown table with a header row, as described above, then at most a short note.' + noFiles);
+  }
+  return out.join('\n');
+}
+// The format asked for in the latest message (none: the model chooses, as before).
+function askFor(chat, msg) {
+  const before = chat.messages.slice(0, chat.messages.indexOf(msg)).filter(m => m.role === 'user');
+  return askedFormat(before.length ? before[before.length - 1].text : '');
+}
 const SYS_NO_SEARCH = 'You cannot search the web here, so say clearly when figures are estimates and where to check them.';
 function sourcesBlock(list) {
   return 'Sources found on the web for this request. Use them for facts and figures, cite them inline as [1], [2], and end with a "## Sources" list of the ones you used, with their links. Say when a figure is an estimate.\n' +
@@ -1031,8 +1060,10 @@ async function runLive(ctx) {
   const chat = ctx.chat, msg = ctx.msg, model = ctx.model, ws = chat.ws;
   const apiId = model.mode === 'local' && model.provider !== 'openai' ? settings.ollamaModel : (model.model || model.mode);
   const resume = !!ctx.resume && !!(msg.text || '').trim();
+  if (!msg.ask) msg.ask = askFor(chat, msg);
+  const ask = msg.ask;
+  if (!resume && !msg.long) { const lp = longPlan(ask); if (lp) msg.long = Object.assign(lp, { names: null, next: 0, part: 0, mark: 0 }); }
   const history = apiHistory(chat, msg);
-  if (resume) history.push({ role: 'assistant', content: msg.text }, { role: 'user', content: CONTINUE_PROMPT });
   // Sources (plan section 11): search first when the server has a search provider.
   if (!resume && catalog.search && history.length) {
     const q = history[history.length - 1].content.replace(/\s+/g, ' ').trim().slice(0, 380);
@@ -1052,52 +1083,124 @@ async function runLive(ctx) {
       endStep(ctx, sS, 'error');
     }
   }
-  const system = SYS_AGENT + '\n' + (msg.sources && msg.sources.length ? sourcesBlock(msg.sources) : SYS_NO_SEARCH);
-  const s1 = addStep(ctx, { label: (resume ? 'Continuing with ' : 'Connecting to ') + sourceName(model), detail: model.mode === 'platform' ? (model.model || model.name) : apiId });
-  let sThink = null, sGen = null;
-  const opts = {
-    model: model, apiId: apiId, system: system, purpose: 'agent', messages: history, signal: ctx.ac.signal,
-    onStop: r => { ctx.stopReason = r; },
-    onOpen: () => { endStep(ctx, s1); sThink = addStep(ctx, { label: 'Thinking', detail: model.name }); },
-    onInfo: (label, detail) => { if (s1.status === 'running') { s1.label = label; s1.detail = detail; renderMsg(chat, msg); } },
-    onModel: label => { msg.modelLabel = label; if (sThink && sThink.status === 'running') sThink.detail = label; renderMsg(chat, msg); },
-    onNotice: text => { const n = addStep(ctx, { label: 'Switched model', detail: text }); endStep(ctx, n); }
-  };
-  const gen = model.mode === 'local' || model.onPc ? localStream(opts) : gatewayStream(opts);
-  if (!resume) msg.text = '';
-  for await (const delta of gen) {
-    ctx.check();
-    if (!sGen) { if (sThink) endStep(ctx, sThink); sGen = addStep(ctx, { label: 'Writing the answer', detail: 'streaming' }); msg.streaming = true; }
-    msg.text += delta;
-    sGen.detail = 'streaming · ~' + Math.round(msg.text.length / 4) + ' tokens';
-    renderMsg(chat, msg);
+  const hasSources = !!(msg.sources && msg.sources.length);
+  const sys = part1 => agentSystem(ask, part1 ? msg.long : null, hasSources) + '\n' + (hasSources ? sourcesBlock(msg.sources) : SYS_NO_SEARCH);
+  if (msg.long) await writeLong(ctx, { history: history, sys: sys, apiId: apiId, resume: resume, sources: hasSources });
+  else {
+    if (resume) history.push({ role: 'assistant', content: msg.text }, { role: 'user', content: CONTINUE_PROMPT });
+    else msg.text = '';
+    await streamAnswer(ctx, { system: sys(false), messages: history, apiId: apiId, resume: resume, label: 'Writing the answer' });
   }
-  msg.streaming = false;
-  if (s1.status === 'running') endStep(ctx, s1);
-  if (sThink && sThink.status === 'running') endStep(ctx, sThink);
-  if (sGen) { sGen.detail = '~' + Math.round(msg.text.length / 4) + ' tokens'; endStep(ctx, sGen); }
   if (ctx.stopReason === 'refusal') msg.note = 'The model declined this request.';
   else if (ctx.stopReason === 'max_tokens' || ctx.stopReason === 'length') msg.note = 'The answer hit the length limit and was cut off.';
   if (!msg.text.trim()) { if (!msg.note) msg.note = 'The model returned an empty answer.'; renderMsg(chat, msg); return; }
-  const footer = '';
-  const slides = parseSlides(msg.text, footer);
-  const table = slides ? null : sheetFrom(msg.text);
-  const isDoc = !slides && !table && looksLikeDocument(msg.text);
-  if (slides || table || isDoc) { ws.doc = msg.text; ws.outFrom = msg.id; }
+  // What it made: the kind the person asked for; when they named none, worked out from the answer.
+  const footer = '', text = msg.text;
+  let slides = null, table = null, isDoc = false;
+  if (ask.kind === 'document') isDoc = true;
+  else if (ask.kind === 'slides') slides = parseSlides(text, footer) || parseSlides(headingsToSlides(text), footer);
+  else if (ask.kind === 'sheet') table = sheetFrom(text) || parseTable(text);
+  if (!slides && !table && !isDoc) {
+    slides = looksLikeDeck(text) ? parseSlides(text, footer) : null;
+    table = slides ? null : sheetFrom(text);
+    isDoc = !slides && !table && looksLikeDocument(text);
+  }
+  if (slides || table || isDoc) ws.outFrom = msg.id;
   if (slides) {
     await step(ctx, { label: 'Building ' + slides.length + ' slides', detail: 'create_slides()' }, 300, () => { ws.slides = slides; ws.slideIdx = 0; ws.slidesTitle = slides[0].title; setTab(chat, 'slides'); });
-    msg.output = outputMeta(msg.text, footer, slides, null);
+    msg.output = outputMeta(text, footer, slides, null);
   } else if (table) {
     await step(ctx, { label: 'Building the spreadsheet', detail: table.rows.length + ' rows × ' + table.cols.length + ' columns' }, 300, () => { ws.sheet = table; setTab(chat, 'sheet'); });
-    msg.output = outputMeta(msg.text, footer, null, table);
+    msg.output = outputMeta(text, footer, null, table);
   } else if (isDoc) {
-    await step(ctx, { label: 'Saving the document', detail: 'write_doc()' }, 250, () => setTab(chat, 'document'));
-    msg.output = outputMeta(msg.text, footer, null, null);
+    await step(ctx, { label: ask.file === 'pdf' ? 'Making the PDF' : ask.file === 'word' ? 'Making the Word file' : 'Saving the document', detail: 'write_doc()' }, 250, () => { ws.doc = text; setTab(chat, 'document'); });
+    msg.output = outputMeta(text, footer, null, null);
+  }
+  if (msg.output) {
+    msg.output.file = ask.file || null;
+    // The chat takes the name of the first thing it made.
+    if (chat.autoTitle === 'first' && msg.output.title) { chat.title = shorten(msg.output.title, 60); chat.autoTitle = 'done'; renderHistory(); }
   }
   // A deliverable opens in the workspace by itself (on wide screens; narrow ones use the card's Open).
   if (msg.output && isCur(chat) && window.innerWidth > 1000) $('#content').classList.remove('nows');
   renderMsg(chat, msg);
   scheduleSave();
+}
+// One request to the model, streamed onto the end of the answer. `compact` shows a single step (later parts).
+async function streamAnswer(ctx, o) {
+  const chat = ctx.chat, msg = ctx.msg, model = ctx.model;
+  const s1 = o.compact ? addStep(ctx, { label: o.label, detail: o.detail || 'waiting for ' + sourceName(model) })
+    : addStep(ctx, { label: (o.resume ? 'Continuing with ' : 'Connecting to ') + sourceName(model), detail: model.mode === 'platform' ? (model.model || model.name) : o.apiId });
+  let sThink = null, sGen = o.compact ? s1 : null, started = false, added = 0;
+  ctx.stopReason = null;
+  const opts = {
+    model: model, apiId: o.apiId, system: o.system, purpose: 'agent', messages: o.messages, signal: ctx.ac.signal,
+    onStop: r => { ctx.stopReason = r; },
+    onOpen: () => { if (o.compact) return; endStep(ctx, s1); sThink = addStep(ctx, { label: 'Thinking', detail: model.name }); },
+    onInfo: (label, detail) => { if (!o.compact && s1.status === 'running') { s1.label = label; s1.detail = detail; renderMsg(chat, msg); } },
+    onModel: label => { msg.modelLabel = label; if (sThink && sThink.status === 'running') sThink.detail = label; renderMsg(chat, msg); },
+    onNotice: text => { const n = addStep(ctx, { label: 'Switched model', detail: text }); endStep(ctx, n); }
+  };
+  const gen = model.mode === 'local' || model.onPc ? localStream(opts) : gatewayStream(opts);
+  const pre = o.detail ? o.detail + ' · ' : '';
+  for await (const delta of gen) {
+    ctx.check();
+    if (!started) {
+      started = true;
+      if (sThink) endStep(ctx, sThink);
+      if (!sGen) sGen = addStep(ctx, { label: o.label, detail: 'streaming' });
+      msg.streaming = true;
+      if (o.join && msg.text.trim()) msg.text = msg.text.replace(/\s+$/, '') + '\n\n';
+    }
+    msg.text += delta; added += delta.length;
+    sGen.detail = pre + 'streaming · ~' + Math.round(added / 4) + ' tokens';
+    renderMsg(chat, msg);
+  }
+  msg.streaming = false;
+  if (sThink && sThink.status === 'running') endStep(ctx, sThink);
+  if (sGen) { sGen.detail = pre + '~' + Math.round(added / 4) + ' tokens'; endStep(ctx, sGen); }
+  if (s1.status === 'running') endStep(ctx, s1);
+}
+// A long document: part 1 writes the title, the contents and the first sections; each later part writes
+// the next sections, with only the title, the contents and the end of the last section as context.
+async function writeLong(ctx, o) {
+  const chat = ctx.chat, msg = ctx.msg, L = msg.long;
+  if (o.resume) msg.text = msg.text.slice(0, L.mark);   // a part that stopped half-way is written again
+  if (!L.names) {
+    L.mark = 0; msg.text = '';
+    await streamAnswer(ctx, { system: o.sys(true), messages: o.history, apiId: o.apiId, resume: o.resume, label: 'Writing part 1 of ' + L.parts, detail: 'title, contents and sections 1 to ' + L.perPart });
+    L.names = parseContents(msg.text);
+    if (!L.names) { msg.long = null; return; }   // no contents list: keep what the model wrote
+    L.next = Math.max(1, sectionsWritten(msg.text, L.names)); L.part = 1;
+    scheduleSave();
+  }
+  const request = o.history.filter(m => m.role === 'user').pop();
+  while (L.next < L.names.length && L.part < 10) {
+    ctx.check();
+    const partsLeft = Math.max(1, L.parts - L.part), take = Math.ceil((L.names.length - L.next) / partsLeft);
+    const names = L.names.slice(L.next, L.next + take), last = L.next + take >= L.names.length;
+    const from = L.next + 1, to = L.next + names.length;
+    L.mark = msg.text.length;
+    const context = frontMatter(msg.text) + '\n\n[Sections 1 to ' + L.next + ' are written. The end of section ' + L.next + ':]\n\n…' + msg.text.slice(-1500);
+    const ask = 'Write the next part of the document: ' + (names.length > 1 ? 'sections ' + from + ' to ' + to : 'section ' + from) + ' of the contents (' + names.map(n => '"' + n + '"').join(', ') + '). ' +
+      'Start with "## ' + names[0] + '". ' + SECTION_RULE + ' ' +
+      (last ? 'This is the last part: the last section closes the whole document.' + (o.sources ? ' End with the "## Sources" list.' : '') : 'Stop after "' + names[names.length - 1] + '".' + (o.sources ? ' No Sources list yet.' : '')) +
+      ' Do not repeat earlier sections, do not write the title or the contents again, and do not add an introduction.';
+    await streamAnswer(ctx, {
+      system: o.sys(false), messages: [request, { role: 'assistant', content: context }, { role: 'user', content: ask }], apiId: o.apiId,
+      compact: true, join: true, label: 'Writing part ' + (L.part + 1) + ' of ' + Math.max(L.parts, L.part + 1), detail: names.length > 1 ? 'sections ' + from + ' to ' + to : 'section ' + from
+    });
+    L.part++; L.next += take;
+    renderMsg(chat, msg); scheduleSave();
+  }
+}
+// Slides with "## " titles but no --- lines between them.
+function headingsToSlides(t) { return String(t).replace(/\n+(?=#{1,2}\s)/g, '\n\n---\n\n'); }
+// When nobody asked for slides, --- lines make a deck only when the parts are slide-sized:
+// a document whose long sections are split by --- rules stays a document.
+function looksLikeDeck(t) {
+  const chunks = t.split(/^\s*---\s*$/m).map(c => c.trim()).filter(Boolean);
+  return chunks.length >= 3 && chunks.reduce((a, c) => a + c.length, 0) / chunks.length < 900;
 }
 // A short chat reply stays a reply; a long or structured answer is a document.
 function looksLikeDocument(t) { return t.length > 1500 || (t.length > 400 && /^#{1,2}\s+\S/m.test(t)); }
@@ -1114,7 +1217,8 @@ function sheetFrom(text) {
 function outputMeta(text, footer, slides, table) {
   if (slides) return { kind: 'slides', title: slides[0].title, n: slides.length, footer: footer };
   if (table) return { kind: 'sheet', title: table.title, n: table.rows.length, cols: table.cols.length };
-  return { kind: 'document', title: docTitle(text), words: text.split(/\s+/).filter(Boolean).length };
+  const words = text.split(/\s+/).filter(Boolean).length;
+  return { kind: 'document', title: docTitle(text), words: words, pages: Math.max(1, Math.round(words / WORDS_PER_PAGE)) };
 }
 // Answers saved before cards existed get one too, worked out once from their text.
 function guessOutput(chat, m) {
@@ -1127,13 +1231,20 @@ function guessOutput(chat, m) {
 // ---- What an Agent answer made: a card in the chat (Open, PowerPoint / Excel / Word, PDF), rebuilt from
 // that message's own text, so an older card opens and downloads its own deck, not the latest one.
 const OUTPUT_KINDS = { slides: ['slides', 'Slides', 'PowerPoint', 'slides'], sheet: ['table', 'Spreadsheet', 'Excel', 'sheet'], document: ['doc', 'Document', 'Word', 'document'] };
+// The file the person asked for: [download format, button label, what the card calls it].
+const ASKED_FILE = { pdf: ['pdf', 'PDF', 'PDF'], word: ['office', 'Word', 'Word document'], pptx: ['office', 'PowerPoint', 'PowerPoint'], excel: ['office', 'Excel', 'Excel'], csv: ['csv', 'CSV', 'CSV'] };
 function outputCardHTML(m) {
   const o = m.output, k = OUTPUT_KINDS[o.kind];
-  const meta = o.kind === 'slides' ? plural(o.n, 'slide') : o.kind === 'sheet' ? plural(o.n, 'row') + ' × ' + plural(o.cols, 'column') : 'about ' + o.words.toLocaleString() + ' words';
-  const dl = (fmt, label) => '<button class="mini" data-act="out-dl" data-id="' + m.id + '" data-fmt="' + fmt + '">' + ic('download') + ' ' + label + '</button>';
-  return '<div class="outcard"><span class="oc-ic">' + ic(k[0]) + '</span><div class="oc-t"><b>' + esc(o.title) + '</b><small>' + k[1] + ' · ' + esc(meta) + '</small></div>' +
-    '<div class="oc-act"><button class="mini primary" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>' +
-    dl('office', k[2]) + (o.kind === 'sheet' ? dl('csv', 'CSV') : dl('pdf', 'PDF')) + '</div></div>';
+  const meta = o.kind === 'slides' ? plural(o.n, 'slide') : o.kind === 'sheet' ? plural(o.n, 'row') + ' × ' + plural(o.cols, 'column')
+    : (o.pages > 1 ? 'about ' + o.pages + ' pages · ' : '') + o.words.toLocaleString() + ' words';
+  const dl = (fmt, label, main) => '<button class="mini' + (main ? ' primary' : '') + '" data-act="out-dl" data-id="' + m.id + '" data-fmt="' + fmt + '">' + ic('download') + ' ' + label + '</button>';
+  const f = ASKED_FILE[o.file];
+  // Asked for one file (a PDF, say): that download is the main button and the only one.
+  const buttons = f ? dl(f[0], f[1], true) + '<button class="mini" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>'
+    : '<button class="mini primary" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>' + dl('office', k[2]) + (o.kind === 'sheet' ? dl('csv', 'CSV') : dl('pdf', 'PDF'));
+  const kindName = f && !(o.kind === 'slides' && o.file === 'pdf') ? f[2] : f ? 'Slides · PDF' : k[1];
+  return '<div class="outcard"><span class="oc-ic">' + ic(k[0]) + '</span><div class="oc-t"><b>' + esc(o.title) + '</b><small>' + esc(kindName) + ' · ' + esc(meta) + '</small></div>' +
+    '<div class="oc-act">' + buttons + '</div></div>';
 }
 function outputOf(chat, m) {
   const ws = chat.ws, o = m.output;
@@ -1147,7 +1258,8 @@ function openOutput(chat, m) {
   if (ws.outFrom !== m.id) {
     if (o.slides) { ws.slides = o.slides; ws.slideIdx = 0; ws.slidesTitle = o.title; }
     if (o.sheet) ws.sheet = o.sheet;
-    ws.doc = o.doc; ws.outFrom = m.id;
+    if (m.output.kind === 'document') ws.doc = o.doc;
+    ws.outFrom = m.id;
   }
   openPane(); setTab(chat, k[3]); scheduleSave();
 }
@@ -1248,7 +1360,7 @@ function checkpointLater(chat, r) {
   Promise.resolve(hooks.checkpoint(chat, r && r.server ? r.id : null)).catch(() => {});
 }
 function shortSummary(prose) {
-  const t = String(prose || '').replace(/^TEMPLATE:.*$/gim, '').replace(/\s+/g, ' ').trim();
+  const t = String(prose || '').replace(/^(TEMPLATE|NAME):.*$/gim, '').replace(/\s+/g, ' ').trim();
   return t.length > 220 ? t.slice(0, 217).replace(/\s+\S*$/, '') + '…' : t;
 }
 
@@ -1407,6 +1519,7 @@ async function runPlan(ctx) {
     scheduleSave();
     return;
   }
+  if (b.name && chat.autoTitle === 'first') { chat.title = shorten(b.name, 48); chat.autoTitle = 'done'; renderHistory(); }
   let steps = b.plan.slice(0, 12).map(p => ({ title: p.title.slice(0, 300), status: 'todo' }));
   if (!steps.length) steps = [{ title: m.request.replace(/\s+/g, ' ').slice(0, 200), status: 'todo' }];
   const template = TEMPLATE_IDS.includes(b.template) ? b.template : 'react-express-sqlite';
@@ -1749,7 +1862,7 @@ function send(text, opts) {
   const model = getModel();
   const planning = chat.mode === 'code' ? chat.messages.find(m => m.kind === 'run' && m.run && m.run.status === 'planning') : null;
   chat.messages.push({ id: uid(), role: 'user', text: text });
-  if (chat.title === 'New chat') chat.title = text.length > 48 ? text.slice(0, 46) + '…' : text;
+  if (chat.title === 'New chat') { chat.title = chatTitle(text); chat.autoTitle = 'first'; }
   const am = { id: uid(), role: 'ai', model: model.id, modelLabel: modelLabel(model), live: true, steps: [], text: '', time: '' };
   let run = runLive;
   if (chat.mode === 'code') {
@@ -2058,7 +2171,14 @@ const TABS = {
   agent: [['slides', 'Slides', 'slides'], ['document', 'Document', 'doc'], ['sheet', 'Sheet', 'table'], ['sources', 'Sources', 'globe']]
 };
 // The Sources tab shows only when web search is set up (plan section 11) or a chat has sources.
-const tabsFor = chat => TABS[chat.mode].filter(t => t[0] !== 'sources' || catalog.search || chat.ws.sources.length);
+// In Agent mode only the kinds of result this chat has made show (all of them before the first one).
+const tabsFor = chat => {
+  const ws = chat.ws, all = TABS[chat.mode].filter(t => t[0] !== 'sources' || catalog.search || ws.sources.length);
+  if (chat.mode !== 'agent') return all;
+  const has = { slides: ws.slides.length > 0, document: !!ws.doc, sheet: !!ws.sheet, sources: ws.sources.length > 0 };
+  const made = all.filter(t => has[t[0]]);
+  return made.some(t => t[0] !== 'sources') ? made : all;
+};
 function openPane() { if (window.innerWidth <= 1000) $('#content').classList.add('wsfocus'); else $('#content').classList.remove('nows'); }
 function setTab(chat, tab) { chat.ws.tab = tab; if (isCur(chat)) renderWorkspace(); }
 function refresh(chat, tab) { if (!isCur(chat)) return; if (chat.ws.tab === tab) renderWorkspace(); else renderTabs(); }

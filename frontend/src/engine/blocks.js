@@ -27,6 +27,9 @@ export const UNREAD_BLOCK = /<<<\s*(?:FILE|EDIT)\b/;
 const PLAN_LINE = /^\s*(?:\d+[.)]\s+)?[-*]\s*\[([ xX])\]\s*(?:(\d+)[.)]\s*)?(.+?)\s*$/;
 const TEMPLATE_LINE = /^\s*(?:\d+[.)]\s+)?\**\s*TEMPLATE\s*\**\s*:\s*\**\s*`?([a-z0-9-]+)`?\s*\**\s*$/im;
 const TEMPLATE_ANY = /^\s*(?:\d+[.)]\s+)?\**\s*TEMPLATE\s*\**\s*:/i;
+// NAME: a short name for the app, which becomes the project's name in the sidebar.
+const NAME_LINE = /^\s*(?:\d+[.)]\s+)?\**\s*NAME\s*\**\s*:\s*\**\s*`?([^`*\n]{2,60}?)`?\s*\**\s*$/im;
+const NAME_ANY = /^\s*(?:\d+[.)]\s+)?\**\s*NAME\s*\**\s*:/i;
 
 /** A safe project path: forward slashes, no leading slash, no "..", or null. */
 export function cleanPath(p) {
@@ -115,7 +118,8 @@ export function parseBlocks(text) {
     runs: segments.filter(s => s.type === 'run'),
     prose: prose,
     plan: parsePlan(prose),
-    template: (TEMPLATE_LINE.exec(prose) || [])[1] || null
+    template: (TEMPLATE_LINE.exec(prose) || [])[1] || null,
+    name: ((NAME_LINE.exec(prose) || [])[1] || '').replace(/["']/g, '').trim() || null
   };
 }
 
@@ -131,7 +135,7 @@ export function parsePlan(text) {
 
 /** The prose of a planning answer without the plan lines and TEMPLATE line. */
 export function planIntro(text) {
-  return String(text || '').split('\n').filter(l => !PLAN_LINE.test(l) && !TEMPLATE_ANY.test(l) && !/^\s*(?:\d+[.)]\s+)?\**PLAN\**\s*:?\s*$/i.test(l))
+  return String(text || '').split('\n').filter(l => !PLAN_LINE.test(l) && !TEMPLATE_ANY.test(l) && !NAME_ANY.test(l) && !/^\s*(?:\d+[.)]\s+)?\**PLAN\**\s*:?\s*$/i.test(l))
     .join('\n').replace(/\n{3,}/g, '\n\n').trim().replace(/^1[.)]\s+/, '');
 }
 
