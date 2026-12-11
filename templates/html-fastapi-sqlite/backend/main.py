@@ -1,4 +1,4 @@
-"""The API under /api, and the web page from static/."""
+"""The API under /api, and the web page from frontend/."""
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Response
@@ -9,7 +9,7 @@ from .db import connect
 
 app = FastAPI(title="My App")
 db = connect()
-STATIC = Path(__file__).resolve().parent.parent / "static"
+STATIC = Path(__file__).resolve().parent.parent / "frontend"
 
 
 class ItemIn(BaseModel):
@@ -64,4 +64,4 @@ def delete_item(item_id: int):
 
 
 # The web page. Mounted last so /api routes win.
-app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
+app.mount("/", StaticFiles(directory=STATIC, html=True), name="frontend")

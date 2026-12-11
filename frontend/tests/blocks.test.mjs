@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBlocks, applyEdit, applyEditBlock, cleanPath, parsePlan, planIntro } from '../src/engine/blocks.js';
+import { parseBlocks, applyEdit, applyEditBlock, cleanPath, parsePlan, planIntro, UNREAD_BLOCK } from '../src/engine/blocks.js';
 
 test('files, edits and runs in order, with drafts', () => {
   const a = 'I will add a server.\n<<<FILE path="server/index.js">>>\nconst x = 1;\n<<<END FILE>>>\nThen edit:\n' +
@@ -51,4 +51,34 @@ test('edits must match exactly once', () => {
   assert.deepEqual(applyEdit('one  \r\ntwo\r\nthree', 'one\ntwo', 'ONE\nTWO'), { ok: true, content: 'ONE\nTWO\nthree' });
   assert.equal(applyEdit('a $& b', 'a', '$&$1').content, '$&$1 $& b');
   assert.deepEqual(applyEditBlock('a b', [{ search: 'a', replace: 'A' }, { search: 'q', replace: 'Q' }]), { ok: false, reason: 'not_found', pair: 1 });
+});
+
+// What a small model (nemotron nano) really wrote: ">>" instead of ">>>", END SEARCH, a forgotten END.
+test('slightly wrong markers from smaller models are still read', () => {
+  const a = 'Scaffold the project.\n<<<FILE path="index.html">>\n<!DOCTYPE html>\n<html lang="en"></html>\n<<<END FILE>>\n' +
+    '<<<FILE path="app.js">>>\nconst display = 1;\n' +            // no END: the next block starts
+    '<<< FILE path="style.css" >>>\nbody { margin: 0; }\n<<<END_FILE>>>\n' +
+    '<<<EDIT path="README.md">>\n<<<SEARCH>>>\n## Run it\nOpen it.\n<<<END SEARCH>>>\n<<<REPLACE>>>\n## Run it\nOpen index.html.\n<<<END REPLACE>>>\n<<<END EDIT>>\n' +
+    '<<<FILE path="notes.txt">>>\nhi\n<<<END>>>\nDone.';
+  const r = parseBlocks(a);
+  assert.deepEqual(r.files.map(f => [f.path, f.closed]), [['index.html', true], ['app.js', true], ['style.css', true], ['notes.txt', true]]);
+  assert.equal(r.files[0].content, '<!DOCTYPE html>\n<html lang="en"></html>\n');
+  assert.equal(r.files[1].content, 'const display = 1;\n');
+  assert.equal(r.files[2].content, 'body { margin: 0; }\n');
+  assert.deepEqual(r.edits[0].pairs, [{ search: '## Run it\nOpen it.', replace: '## Run it\nOpen index.html.' }]);
+  assert.equal(r.edits[0].closed, true);
+  assert.equal(r.prose, 'Scaffold the project.\n\nDone.');
+  assert.equal(UNREAD_BLOCK.test(r.prose), false);
+});
+
+test('a block Forge still cannot read is noticed', () => {
+  const r = parseBlocks('Here it is: <<<FILE "index.html">>> <p>hi</p>');
+  assert.equal(r.files.length, 0);
+  assert.equal(UNREAD_BLOCK.test(r.prose), true);
+});
+
+test('a half-written ">>" marker is hidden while streaming, a complete one is not', () => {
+  const r = parseBlocks('<<<FILE path="a.js">>\nlet a = 1;\n<<<END FI');
+  assert.equal(r.files[0].closed, false);
+  assert.equal(r.files[0].content, 'let a = 1;\n');
 });

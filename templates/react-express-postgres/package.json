@@ -7,12 +7,12 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "dev": "concurrently -k -n server,client -c yellow,cyan \"npm:dev:server\" \"npm:dev:client\"",
-    "dev:server": "node --watch server/index.js",
-    "dev:client": "vite",
+    "dev": "concurrently -k -n backend,frontend -c yellow,cyan \"npm:dev:backend\" \"npm:dev:frontend\"",
+    "dev:backend": "node --watch backend/index.js",
+    "dev:frontend": "vite",
     "build": "vite build",
-    "start": "node server/index.js",
-    "seed": "node server/seed.js",
+    "start": "node backend/index.js",
+    "seed": "node backend/seed.js",
     "test": "node --test"
   },
   "dependencies": {

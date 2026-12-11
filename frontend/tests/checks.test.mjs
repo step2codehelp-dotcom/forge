@@ -10,18 +10,18 @@ test('every template passes the checks', () => {
 
 test('broken projects are caught', () => {
   const a = Object.assign({}, templates['react-express-sqlite'].files);
-  a['client/src/App.jsx'] = "import axios from 'axios';\nimport Card from './components/Card';\nconst k = import.meta.env.VITE_MAP_KEY;\nfetch('http://localhost:4000/api/x');\n" + a['client/src/App.jsx'];
-  a['server/app.js'] = a['server/app.js'].replace("import express from 'express';", "import express from 'express';\nimport jwt from 'jsonwebtoken';\nconst s = process.env.JWT_SECRET;");
+  a['frontend/src/App.jsx'] = "import axios from 'axios';\nimport Card from './components/Card';\nconst k = import.meta.env.VITE_MAP_KEY;\nfetch('http://localhost:4000/api/x');\n" + a['frontend/src/App.jsx'];
+  a['backend/app.js'] = a['backend/app.js'].replace("import express from 'express';", "import express from 'express';\nimport jwt from 'jsonwebtoken';\nconst s = process.env.JWT_SECRET;");
   a['README.md'] += '\nRun `npm run lint` to check.\n';
   const msgs = runChecks(a).map(p => p.check + ': ' + p.file + ' ' + p.message);
-  const want = [/packages: client\/src\/App\.jsx uses the package "axios"/, /imports: client\/src\/App\.jsx imports "\.\/components\/Card"/,
-    /env: client\/src\/App\.jsx reads the environment variable VITE_MAP_KEY/, /ports: client\/src\/App\.jsx calls the backend on port 4000/,
-    /packages: server\/app\.js uses the package "jsonwebtoken"/, /env: server\/app\.js reads the environment variable JWT_SECRET/, /readme: .*npm run lint/];
+  const want = [/packages: frontend\/src\/App\.jsx uses the package "axios"/, /imports: frontend\/src\/App\.jsx imports "\.\/components\/Card"/,
+    /env: frontend\/src\/App\.jsx reads the environment variable VITE_MAP_KEY/, /ports: frontend\/src\/App\.jsx calls the backend on port 4000/,
+    /packages: backend\/app\.js uses the package "jsonwebtoken"/, /env: backend\/app\.js reads the environment variable JWT_SECRET/, /readme: .*npm run lint/];
   for (const w of want) assert.ok(msgs.some(m => w.test(m)), 'missing ' + w + '\n' + msgs.join('\n'));
   assert.equal(msgs.length, want.length, msgs.join('\n'));
 
   const b = Object.assign({}, templates['html-fastapi-sqlite'].files);
-  b['app/main.py'] = 'import requests\nfrom dotenv import load_dotenv\nfrom .missing import x\nimport os\nkey = os.getenv("API_KEY")\n' + b['app/main.py'];
+  b['backend/main.py'] = 'import requests\nfrom dotenv import load_dotenv\nfrom .missing import x\nimport os\nkey = os.getenv("API_KEY")\n' + b['backend/main.py'];
   const bm = runChecks(b).map(p => p.message);
   assert.ok(bm.some(m => /requests is missing from requirements\.txt/.test(m)), bm.join('\n'));
   assert.ok(bm.some(m => /python-dotenv is missing/.test(m)), bm.join('\n'));
@@ -34,9 +34,9 @@ test('broken projects are caught', () => {
 
 test('handoff includes plan, rules, files and error within budget', () => {
   const files = Object.assign({}, templates['react-express-sqlite'].files, { 'big.txt': 'x'.repeat(60000) });
-  const picked = pickFiles(files, { step: 'Add a due date to items in server/app.js and App.jsx' });
-  assert.equal(picked[0], 'server/app.js');
-  assert.ok(picked.includes('client/src/App.jsx'));
+  const picked = pickFiles(files, { step: 'Add a due date to items in backend/app.js and App.jsx' });
+  assert.equal(picked[0], 'backend/app.js');
+  assert.ok(picked.includes('frontend/src/App.jsx'));
   assert.ok(!picked.includes('big.txt') && !picked.includes('package-lock.json'));
   const h = handoff({ goal: 'To-do app', files, plan: [{ title: 'Schema', status: 'done' }, { title: 'API', status: 'todo' }], stepIndex: 1, stepTitle: 'API', error: 'TypeError: x' });
   assert.match(h, /- \[x\] 1\. Schema/);

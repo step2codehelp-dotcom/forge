@@ -41,7 +41,7 @@ function jsImports(src) {
   return out;
 }
 function viteRoot(files, path) {
-  // A file under client/ in a Vite project resolves "/x" from the folder holding index.html.
+  // A file under frontend/ in a Vite project resolves "/x" from the folder holding index.html.
   const html = nearest(files, path, 'index.html');
   return html ? dirname(html) : '';
 }

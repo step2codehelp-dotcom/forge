@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { createApp } from '../server/app.js';
-import { openDb } from '../server/db.js';
+import { createApp } from '../backend/app.js';
+import { openDb } from '../backend/db.js';
 
 test('health check and items API', async () => {
   const server = createApp(openDb(':memory:')).listen(0);

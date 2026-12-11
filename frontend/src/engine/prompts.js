@@ -15,12 +15,12 @@ export const FORMAT_RULES = [
   'How to write files (always use these blocks, never Markdown code fences for project files):',
   '',
   'A whole new file, or a file you rewrite completely:',
-  '<<<FILE path="client/src/App.jsx">>>',
+  '<<<FILE path="frontend/src/App.jsx">>>',
   '...the complete file content...',
   '<<<END FILE>>>',
   '',
   'A change to part of an existing file:',
-  '<<<EDIT path="server/app.js">>>',
+  '<<<EDIT path="backend/app.js">>>',
   '<<<SEARCH>>>',
   'exact lines copied from the current file',
   '<<<REPLACE>>>',
@@ -50,7 +50,7 @@ export function planSystem() {
     '- [ ] 2. Short step title',
     '',
     'Templates already contain a working project: package files, server, database, README, .env.example and FORGE.md. Plan only the changes on top of the template.',
-    'The static template starts empty: its first step creates index.html.',
+    'Every template keeps the user interface in frontend/ and any server code in backend/. The static template starts empty: its first step creates frontend/index.html, frontend/style.css and frontend/app.js.',
     'The last step should update README.md and FORGE.md when the app changed how it is run.'
   ].join('\n');
 }
@@ -158,7 +158,8 @@ export function handoff(o) {
 
 const RETRY_REASONS = {
   ambiguous: 'the SEARCH text matches more than one place', missing: 'the file does not exist', not_found: 'the SEARCH text was not found',
-  empty: 'the SEARCH text was empty', cut_off: 'the answer stopped before the block was finished', bad_path: 'the path is not a safe relative path'
+  empty: 'the SEARCH text was empty', cut_off: 'the answer stopped before the block was finished', bad_path: 'the path is not a safe relative path',
+  format: 'the block markers were not written exactly as shown, so nothing was saved. Start each file with <<<FILE path="the/path">>> on its own line (three < and three >) and end it with <<<END FILE>>>'
 };
 /** Ask again for whole files after blocks that could not be applied. */
 export function editRetryPrompt(failures) {
@@ -190,10 +191,10 @@ export function staticForgeMd(goal) {
     'Project rules for Forge. Forge sends this file with every request, so the style stays the same when the model changes. Edit it any time.', '',
     '## Stack', '', '- Plain HTML, CSS and JavaScript. No build step and no backend.', '- Opens directly in a browser.', '',
     '## Goal', '', String(goal || '').slice(0, 600), '',
-    '## How to run', '', '- Open `index.html` in a browser, or serve the folder with any static server.', '',
-    '## Folder layout', '', '- `index.html` the page, `style.css` the styles, `app.js` the code.', '',
+    '## How to run', '', '- Open `frontend/index.html` in a browser, or serve the `frontend` folder with any static server.', '',
+    '## Folder layout', '', '- `frontend/` the app: `index.html` the page, `style.css` the styles, `app.js` the code.', '- No `backend/`: this app runs entirely in the browser. Add one only if the app needs a server.', '',
     '## Rules', '',
-    '- Keep CSS in `style.css` and JavaScript in `app.js`; `index.html` links both.',
+    '- Every file of the app goes in `frontend/`. Keep CSS in `frontend/style.css` and JavaScript in `frontend/app.js`; `frontend/index.html` links both.',
     '- Data that must be kept goes in `localStorage`.',
     '- No frameworks unless the user asks. CDN links only when really needed.',
     '- Every button and form must work.', ''
@@ -201,6 +202,6 @@ export function staticForgeMd(goal) {
 }
 
 export function staticReadme(name) {
-  return '# ' + (name || 'My App') + '\n\nMade with Forge.\n\n## Run it\n\nOpen `index.html` in your browser. Nothing to install.\n\n' +
-    'To serve it locally instead (optional):\n\n- Windows: `py -m http.server 8080`, then open http://localhost:8080\n- Mac or Linux: `python3 -m http.server 8080`, then open http://localhost:8080\n';
+  return '# ' + (name || 'My App') + '\n\nMade with Forge.\n\n## Folders\n\n- `frontend/` the app (HTML, CSS and JavaScript)\n\n## Run it\n\nOpen `frontend/index.html` in your browser. Nothing to install.\n\n' +
+    'To serve it locally instead (optional):\n\n- Windows: `py -m http.server 8080 -d frontend`, then open http://localhost:8080\n- Mac or Linux: `python3 -m http.server 8080 -d frontend`, then open http://localhost:8080\n';
 }

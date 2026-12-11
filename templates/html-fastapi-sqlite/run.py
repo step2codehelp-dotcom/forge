@@ -21,4 +21,4 @@ if __name__ == "__main__":
     load_env()
     port = int(os.environ.get("PORT", "8000"))
     print(f"Open http://localhost:{port}")
-    uvicorn.run("app.main:app", host="127.0.0.1", port=port, reload=True)
+    uvicorn.run("backend.main:app", host="127.0.0.1", port=port, reload=True)

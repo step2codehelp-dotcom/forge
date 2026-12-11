@@ -4,8 +4,8 @@ Project rules for Forge. Forge sends this file with every request, so the style 
 
 ## Stack
 
-- Frontend: plain HTML, CSS and JavaScript (`static/`), no build step
-- Backend: Python 3.11+ with FastAPI, run by Uvicorn (`app/`)
+- Frontend: plain HTML, CSS and JavaScript (`frontend/`), no build step
+- Backend: Python 3.11+ with FastAPI, run by Uvicorn (`backend/`)
 - Database: SQLite through Python's built-in `sqlite3` (file in `data/`)
 
 ## How to run
@@ -16,15 +16,15 @@ Project rules for Forge. Forge sends this file with every request, so the style 
 
 ## Folder layout
 
-- `static/` the web page: `index.html`, `style.css`, `app.js`
-- `app/main.py` the API routes, `app/db.py` the database, `app/seed.py` sample data
+- `frontend/` the web page: `index.html`, `style.css`, `app.js`
+- `backend/main.py` the API routes, `backend/db.py` the database, `backend/seed.py` sample data
 - `run.py` starts the server, `tests/` smoke tests
 
 ## Rules
 
 - Every API route starts with `/api`. The page calls relative paths such as `/api/items`.
-- Use `sqlite3` with `?` placeholders. Create tables in `app/db.py`.
-- Plain JavaScript in `static/` (no frameworks, no build step). Build DOM with `textContent`, never `innerHTML` with user data.
+- Use `sqlite3` with `?` placeholders. Create tables in `backend/db.py`.
+- Plain JavaScript in `frontend/` (no frameworks, no build step). Build DOM with `textContent`, never `innerHTML` with user data.
 - Pydantic models for request bodies.
 - Add every new Python package to `requirements.txt` with an exact version (`==`).
 - Every setting comes from an environment variable and is listed in `.env.example`.

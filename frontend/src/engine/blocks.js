@@ -2,8 +2,27 @@
 // The whole answer so far is parsed again on every update: simple, and fast enough for
 // answers of a few hundred KB. Unclosed blocks are returned with closed: false (drafts).
 
-const OPEN_RE = /<<<(FILE|EDIT)\s+path\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s>]+))\s*>>>|<<<RUN>>>/g;
-const END = { FILE: '<<<END FILE>>>', EDIT: '<<<END EDIT>>>', RUN: '<<<END RUN>>>' };
+// Smaller models often get the markers slightly wrong: two ">" instead of three, END_FILE,
+// a bare <<<END>>>, a missing END before the next file. All of those are read too.
+const OPEN_RE = /<<<\s*(FILE|EDIT)\s+path\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s>]+))\s*>{2,3}|<<<\s*RUN\s*>{2,3}/g;
+const END_RE = {
+  FILE: /<<<\s*END(?:[\s_-]*FILE)?\s*>{2,3}/g,
+  EDIT: /<<<\s*END(?:[\s_-]*EDIT)?\s*>{2,3}/g,
+  RUN: /<<<\s*END(?:[\s_-]*RUN)?\s*>{2,3}/g
+};
+const NEXT_OPEN = /<<<\s*(?:FILE|EDIT)\s+path\s*=/g;
+// Where a block ends: its END marker, or else the next block's start (a forgotten END).
+function blockEnd(src, kind, start) {
+  const re = END_RE[kind]; re.lastIndex = start;
+  const e = re.exec(src);
+  NEXT_OPEN.lastIndex = start;
+  const n = NEXT_OPEN.exec(src);
+  if (e && (!n || e.index < n.index)) return { at: e.index, after: e.index + e[0].length };
+  if (n) return { at: n.index, after: n.index };
+  return null;
+}
+/** Text that still looks like a FILE or EDIT block after parsing: the model used a format Forge can't read. */
+export const UNREAD_BLOCK = /<<<\s*(?:FILE|EDIT)\b/;
 const PLAN_LINE = /^\s*[-*]\s*\[([ xX])\]\s*(?:(\d+)[.)]\s*)?(.+?)\s*$/;
 const TEMPLATE_LINE = /^\s*TEMPLATE\s*:\s*`?([a-z0-9-]+)`?\s*$/im;
 
@@ -34,6 +53,8 @@ function finishContent(s, closed) {
 }
 function splitEdit(body) {
   const pairs = [];
+  body = body.replace(/[ \t]*<<<\s*END[\s_-]*(?:SEARCH|REPLACE)\s*>{2,3}[ \t]*\r?\n?/g, '')
+    .replace(/<<<\s*SEARCH\s*>{2,3}/g, '<<<SEARCH>>>').replace(/<<<\s*REPLACE\s*>{2,3}/g, '<<<REPLACE>>>');
   const re = /<<<SEARCH>>>\r?\n?([\s\S]*?)<<<REPLACE>>>\r?\n?([\s\S]*?)(?=<<<SEARCH>>>|$)/g;
   let m;
   while ((m = re.exec(body))) {
@@ -44,7 +65,7 @@ function splitEdit(body) {
 // Hide a half-received marker such as "<<<FI" at the very end of the stream.
 function trimPartialMarker(s) {
   const i = s.lastIndexOf('<<<');
-  if (i >= 0 && s.indexOf('>>>', i) < 0 && s.length - i < 60) return s.slice(0, i);
+  if (i >= 0 && s.indexOf('>>', i) < 0 && s.length - i < 60) return s.slice(0, i);
   return s;
 }
 // Drop ``` fence lines left around blocks in the prose.
@@ -68,9 +89,9 @@ export function parseBlocks(text) {
     if (m.index > pos) segments.push({ type: 'text', text: src.slice(pos, m.index) });
     const kind = m[1] || 'RUN';
     const start = m.index + m[0].length;
-    const endAt = src.indexOf(END[kind], start);
-    const closed = endAt >= 0;
-    let body = src.slice(start, closed ? endAt : src.length);
+    const end = blockEnd(src, kind, start);
+    const closed = !!end;
+    let body = src.slice(start, closed ? end.at : src.length);
     if (!closed) body = trimPartialMarker(body);
     if (kind === 'RUN') {
       segments.push({ type: 'run', cmd: body.trim(), closed: closed });
@@ -80,7 +101,7 @@ export function parseBlocks(text) {
       if (kind === 'FILE') segments.push({ type: 'file', path: path, rawPath: raw, content: finishContent(body, closed), closed: closed });
       else segments.push({ type: 'edit', path: path, rawPath: raw, pairs: splitEdit(unfence(body)), closed: closed });
     }
-    pos = closed ? endAt + END[kind].length : src.length;
+    pos = closed ? end.after : src.length;
     OPEN_RE.lastIndex = pos;
   }
   if (pos < src.length) segments.push({ type: 'text', text: trimPartialMarker(src.slice(pos)) });

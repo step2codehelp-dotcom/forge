@@ -1,11 +1,12 @@
 // Forge app UI (moved from the v1 single file). startApp() is called after sign-in.
 import { SAMPLES } from './samples.js';
 import { markSVG } from './brand.js';
-import { parseBlocks, planIntro, applyEditBlock } from './engine/blocks.js';
+import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK } from './engine/blocks.js';
 import { runChecks } from './engine/checks.js';
 import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest } from './engine/preview.js';
 import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, stepSystem, editSystem, fixSystem, handoff, editRetryPrompt, checksPrompt, previewPrompt, pastedErrorPrompt, staticForgeMd, staticReadme } from './engine/prompts.js';
-import { safeName, downloadZip, exportPptx, exportDocx, exportXlsx } from './engine/exports.js';
+import { safeName, downloadZip, exportPptx, exportDocx, exportXlsx, longDate, XLSX_FIRST_ROW } from './engine/exports.js';
+import { layoutAt, isDark, kickerOf, figuresOf, labelOf, density, twoCols, cardBox, figBox, headBox, keyFigure, whenOf, closingLines, plain as plainText } from './engine/deck.js';
 import { createDesktopUI } from './desktop-ui.js';
 
 export function startApp(hooks) {
@@ -258,52 +259,152 @@ const withCursor = html => html.replace(CUR, '<span class="cursor"></span>');
 
 // ---------------------------------------------------------------- syntax highlighting
 // ---------------------------------------------------------------- slides
+// The Forge deck theme (engine/deck.js). Sizes are in slide widths (cqw): 1 inch of the
+// 13.33 x 7.5 in PowerPoint slide is 7.5cqw, so the Slides tab, the PDF and the .pptx match.
 const SLIDE_CSS = `
-.slide{position:absolute;inset:0;padding:6cqw 7cqw 7cqw;display:flex;flex-direction:column;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#1a1a2e;background:#fff;text-align:left}
-.slide .kicker{font-size:1.5cqw;letter-spacing:.14em;text-transform:uppercase;color:#5b5bd6;font-weight:700;margin-bottom:1.4cqw}
-.slide h2{font-size:4.2cqw;margin:0 0 2.6cqw;line-height:1.15;font-weight:750;color:inherit}
-.slide ul{margin:0;padding-left:3cqw;font-size:2.3cqw;line-height:1.6;color:#34344c;overflow:hidden}
-.slide li{margin:.4cqw 0}
-.slide li::marker{color:#5b5bd6}
-.slide .sp{font-size:2.2cqw;color:#44445a;margin:0 0 1.6cqw;line-height:1.5}
-.slide.title{justify-content:center;background:#1e1e3f;color:#fff}
-.slide.title .kicker{color:#a5a5ff}
-.slide.title h2{font-size:5.8cqw;margin-bottom:2cqw}
-.slide.title p{font-size:2.3cqw;color:#c7c7ee;margin:0;line-height:1.5}
-.slide .foot{position:absolute;left:7cqw;right:7cqw;bottom:2.8cqw;display:flex;justify-content:space-between;font-size:1.3cqw;color:#9a9ab0}
-.slide.title .foot{color:#7f7fb0}
-.slide .bars{display:flex;align-items:flex-end;gap:2.2cqw;height:21cqw;margin:2.5cqw 0 4cqw}
-.slide .bar{flex:1;background:#5b5bd6;border-radius:.8cqw .8cqw 0 0;position:relative;transform-origin:bottom;animation:barGrow .6s ease-out both}
-.slide .bar:last-child{background:#8f8ff0}
-.slide .bar span{position:absolute;top:-2.8cqw;left:0;right:0;text-align:center;font-size:1.6cqw;color:#34344c;font-weight:650}
-.slide .bar em{position:absolute;bottom:-2.9cqw;left:0;right:0;text-align:center;font-size:1.5cqw;color:#7a7a90;font-style:normal}
-.slide .snote{font-size:1.5cqw;color:#8a8aa0}
-.slide .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:2.2cqw;margin:1cqw 0 2.4cqw}
-.slide .stat{background:#f3f3fb;border-radius:1.4cqw;padding:2.6cqw 2.4cqw}
-.slide .stat b{display:block;font-size:4.6cqw;color:#5b5bd6;line-height:1.1;margin-bottom:.8cqw}
-.slide .stat span{font-size:1.9cqw;color:#44445a}
+.slide{position:absolute;inset:0;overflow:hidden;background:#fff;color:#1C1917;font-family:"Segoe UI",system-ui,-apple-system,sans-serif;text-align:left}
+.slide *{box-sizing:border-box}
+.slide li strong::after{content:":"}
+.slide .deco{position:absolute;left:85.5cqw;top:-11.25cqw;width:25.5cqw;height:25.5cqw;border-radius:50%;background:#FCEEE7}
+.slide .k{position:absolute;left:5.625cqw;top:4.35cqw;display:flex;align-items:center;gap:1cqw;font-size:1.15cqw;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#E8552A;white-space:nowrap}
+.slide .k i{display:block;width:3cqw;height:.3cqw;background:#E8552A}
+.slide h2{position:absolute;left:5.625cqw;right:10cqw;top:6.6cqw;margin:0;font:400 3.33cqw/1.12 Georgia,"Times New Roman",serif;letter-spacing:-.01em;color:inherit}
+.slide .body{position:absolute;left:5.625cqw;right:5.625cqw;top:16.5cqw;bottom:7.5cqw}
+.slide .foot{position:absolute;left:5.625cqw;right:5.625cqw;top:51.4cqw;padding-top:.9cqw;border-top:.08cqw solid #E7E2DA;display:flex;justify-content:space-between;gap:2cqw;font-size:.94cqw;color:#78716C;letter-spacing:.02em}
+.slide .foot span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slide strong{font-weight:650;color:#1C1917}
+/* list */
+.slide .lead{margin:0 0 1.6cqw;font-size:1.77cqw;line-height:1.45;color:#78716C;max-width:80cqw}
+.slide ul{list-style:none;margin:0;padding:0;font-size:2.08cqw;line-height:1.38;color:#44403C}
+.slide.d1 ul{font-size:1.875cqw}.slide.d2 ul{font-size:1.67cqw}
+.slide li{position:relative;padding-left:2.2cqw;margin:0 0 .62em}
+.slide li::before{content:"";position:absolute;left:0;top:.5em;width:.55em;height:.55em;background:#E8552A}
+.slide ul.two{columns:2;column-gap:4.5cqw}.slide ul.two li{break-inside:avoid}
+/* cards */
+.slide .cards{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:2.25cqw;height:24.75cqw}
+.slide .cards.q{grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;height:31.5cqw}
+.slide .card{position:relative;background:#FAF7F2;border-top:.375cqw solid #E8552A;padding:2.25cqw;overflow:hidden;display:flex;flex-direction:column}
+.slide .card p{margin-top:auto!important}
+.slide .card em{display:block;font:400 2.7cqw/1 Georgia,"Times New Roman",serif;font-style:normal;color:#E8552A;margin-bottom:2.3cqw}
+.slide .card p{margin:0;font-size:1.56cqw;line-height:1.42;color:#44403C}
+.slide .card strong{display:block;font-size:1.67cqw;margin-bottom:.5cqw}
+.slide .cards.q .card{display:grid;grid-template-columns:5.2cqw 1fr;align-items:start;padding:2cqw 2.25cqw}
+.slide .cards.q .card p{margin-top:0!important}
+.slide .cards.q .card em{margin:0;font-size:2.5cqw}
+.slide .cards.q .card p{font-size:1.46cqw}
+/* figures */
+.slide .figs{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:2.25cqw;margin-top:1.5cqw}
+.slide .fig{background:#FAF7F2;padding:2.4cqw 2.25cqw 2.6cqw;height:var(--h,19.5cqw);border-left:.3cqw solid #E8552A;display:flex;flex-direction:column}
+.slide .fig span{margin-top:auto}
+.slide .fig b{display:block;font:400 4.58cqw/1 Georgia,"Times New Roman",serif;color:#E8552A;margin-bottom:2cqw;white-space:nowrap}
+.slide .figs.n4 .fig b{font-size:3.75cqw}
+.slide .fig span{display:block;font-size:1.56cqw;line-height:1.4;color:#44403C}
+.slide .snote{position:absolute;left:0;right:0;top:25cqw;font-size:1.25cqw;color:#78716C}
+/* chart */
+.slide .bars{display:flex;align-items:flex-end;gap:2.2cqw;height:var(--bh,24cqw);margin-top:3.5cqw;border-bottom:.1cqw solid #E7E2DA}
+.slide .bar{flex:1;background:#E8552A;position:relative;transform-origin:bottom;animation:barGrow .6s ease-out both}
+.slide .bar span{position:absolute;top:-2.6cqw;left:0;right:0;text-align:center;font-size:1.46cqw;color:#1C1917;font-weight:650}
+.slide .bar em{position:absolute;bottom:-2.7cqw;left:0;right:0;text-align:center;font-size:1.35cqw;color:#78716C;font-style:normal}
+
+/* dark: the title slide and a closing slide */
+.slide.dark{background:#171311;color:#F5F0EA}
+.slide.dark .deco{background:#E8552A;opacity:.2}
+.slide.dark .c1,.slide.dark .c2{position:absolute;border-radius:50%}
+.slide.dark .c1{left:60cqw;top:-16.5cqw;width:54cqw;height:54cqw;background:#E8552A;opacity:.2}
+.slide.dark .c2{left:79.5cqw;top:25.5cqw;width:33cqw;height:33cqw;background:#F59E0B;opacity:.16}
+.slide.dark .k{color:#F59E0B}.slide.dark .k i{background:#F59E0B}
+.slide.dark .foot{color:#B8AEA4;border-top-color:#3A322D}
+.slide.dark strong{color:#F5F0EA}
+.slide.dark ul,.slide.dark .card p,.slide.dark .fig span{color:#D9D1C8}
+.slide.dark .lead{color:#B8AEA4}
+.slide.dark .card,.slide.dark .fig{background:#231D1A}
+.slide.title .tbar{position:absolute;left:5.625cqw;top:18.4cqw;width:4.5cqw;height:.45cqw;background:#E8552A}
+.slide.title .k{top:19.9cqw}.slide.title .k i{display:none}
+.slide.title h2{top:22.5cqw;right:auto;width:64.5cqw;font-size:4.8cqw;line-height:1.08;color:#fff}
+.slide.title p{position:absolute;left:5.625cqw;width:60cqw;margin:0;font-size:1.875cqw;line-height:1.45;color:#B8AEA4}
+.slide .lead1{position:absolute;left:5.625cqw;width:80cqw;margin:0;font-size:1.56cqw;line-height:1.42;color:#78716C}
+.slide.dark .lead1{color:#B8AEA4}
+.slide.dm ul{font-size:2.29cqw}.slide.dm li{margin-bottom:.85em}
+/* agenda */
+.slide ol.agenda{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr;grid-auto-rows:var(--rh)}
+.slide ol.agenda.two{grid-template-columns:1fr 1fr;column-gap:4.5cqw;grid-auto-flow:column;grid-template-rows:repeat(var(--rows),var(--rh))}
+.slide ol.agenda li{display:flex;align-items:flex-start;gap:2cqw;border-top:.1cqw solid #E7E2DA;padding:1.3cqw 0 0;margin:0}
+.slide ol.agenda li::before{display:none}
+.slide ol.agenda em{font:400 2.3cqw/1 Georgia,"Times New Roman",serif;font-style:normal;color:#E8552A;min-width:3.5cqw}
+.slide ol.agenda span{font-size:1.88cqw;line-height:1.35;color:#1C1917}
+/* roadmap */
+.slide .tl{position:relative;display:grid;grid-template-columns:repeat(var(--n),1fr);height:100%}
+.slide .tl-line{position:absolute;left:0;right:0;top:8.9cqw;height:.22cqw;background:#E7E2DA}
+.slide .tl-p{position:relative;text-align:center;padding:3cqw .75cqw 0}
+.slide .tl-p b{display:block;font:400 2.1cqw/1.1 Georgia,"Times New Roman",serif;color:#1C1917;height:4.4cqw}
+.slide .tl-p .dot{position:absolute;left:50%;top:8.2cqw;width:1.6cqw;height:1.6cqw;margin-left:-.8cqw;border-radius:50%;background:#E8552A;box-shadow:0 0 0 .5cqw #fff}
+.slide .tl-p span{position:absolute;left:.75cqw;right:.75cqw;top:12.6cqw;height:var(--ch);display:flex;align-items:center;justify-content:center;padding:1.5cqw;background:#FAF7F2;border-top:.3cqw solid #E8552A;font-size:1.56cqw;line-height:1.4;color:#44403C}
+/* list with a key figure */
+.slide .sl{position:absolute;left:0;top:0;width:51cqw}
+.slide .panel{position:absolute;left:55.5cqw;right:0;top:0;background:#171311;border-top:.375cqw solid #E8552A;padding:3cqw;overflow:hidden}
+.slide .panel small{display:block;font-size:1.04cqw;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#F59E0B;margin-bottom:2.2cqw}
+.slide .panel b{display:block;font:400 5.6cqw/1 Georgia,"Times New Roman",serif;color:#E8552A;margin-bottom:2cqw;white-space:nowrap}
+.slide .panel span{display:block;font-size:1.67cqw;line-height:1.4;color:#D9D1C8}
 @keyframes barGrow{from{transform:scaleY(0)}}
 `;
-function slideHTML(s, i, n) {
-  const foot = '<div class="foot"><span>' + esc(s.footer || 'Sample data · made with Forge') + '</span><span>' + (i + 1) + ' / ' + n + '</span></div>';
-  const kick = s.kicker ? '<div class="kicker">' + esc(s.kicker) + '</div>' : '';
-  if (s.type === 'title') return '<div class="slide title">' + kick + '<h2>' + esc(s.title) + '</h2>' + (s.sub ? '<p>' + esc(s.sub) + '</p>' : '') + foot + '</div>';
-  let body = '';
-  if (s.type === 'chart') {
-    const max = Math.max.apply(null, s.bars.map(b => b[1]));
-    body = '<div class="bars">' + s.bars.map((b, k) => '<div class="bar" style="height:' + (b[1] / max * 100).toFixed(1) + '%;animation-delay:' + (k * 60) + 'ms"><span>' + b[1] + '</span><em>' + esc(b[0]) + '</em></div>').join('') + '</div>' + (s.note ? '<div class="snote">' + esc(s.note) + '</div>' : '');
-  } else if (s.type === 'stats') {
-    body = '<div class="stats">' + s.stats.map(x => '<div class="stat"><b>' + esc(x[0]) + '</b><span>' + esc(x[1]) + '</span></div>').join('') + '</div>' + (s.note ? '<div class="snote">' + esc(s.note) + '</div>' : '');
-  } else {
-    body = (s.paras || []).map(p => '<p class="sp">' + inlineMd(p) + '</p>').join('') + (s.bullets && s.bullets.length ? '<ul>' + s.bullets.map(b => '<li>' + inlineMd(b) + '</li>').join('') + '</ul>' : '');
-  }
-  return '<div class="slide">' + kick + '<h2>' + esc(s.title) + '</h2>' + body + foot + '</div>';
+// Lines a title takes at a size (letters per line measured for Georgia), for placing what follows.
+const titleLines = (t, perLine) => Math.max(1, Math.min(3, Math.ceil(plainText(t).length / perLine)));
+function pointHTML(b) {
+  const l = labelOf(b);
+  return l.label ? '<strong>' + esc(l.label) + '</strong> ' + esc(l.text) : inlineMd(b);
 }
+function slideHTML(s, i, n) {
+  const lay = layoutAt(s, i, n), dark = isDark(s, i, n), k = kickerOf(s, i), hb = headBox(s), room = 48.75 - hb.bodyTop;
+  const foot = '<div class="foot"><span>' + esc(plainText(s.footer || 'Sample data · made with Forge')) + '</span><span>' + (i + 1) + ' / ' + n + '</span></div>';
+  const kick = k ? '<div class="k"><i></i>' + esc(k) + '</div>' : '';
+  const shapes = dark ? '<i class="c1"></i><i class="c2"></i>' : '<i class="deco"></i>';
+  if (lay === 'title' || lay === 'closing') {
+    const top = 22.5 + titleLines(s.title, 26) * 5.2 + 1.6;
+    const sub = lay === 'closing' ? closingLines(s).map(esc).join('<br>') : esc(plainText(s.sub || ''));
+    return '<div class="slide title dark">' + shapes + '<div class="tbar"></div>' + kick + '<h2>' + esc(plainText(s.title)) + '</h2>' +
+      (sub ? '<p style="top:' + top.toFixed(2) + 'cqw">' + sub + '</p>' : '') + foot + '</div>';
+  }
+  let body = '';
+  if (lay === 'chart') {
+    const max = Math.max.apply(null, s.bars.map(b => b[1])), bh = Math.max(12, room - 10);
+    body = '<div class="bars" style="--bh:' + bh.toFixed(2) + 'cqw">' + s.bars.map((b, j) => '<div class="bar" style="height:' + (b[1] / max * 100).toFixed(1) + '%;animation-delay:' + (j * 60) + 'ms"><span>' + esc(fmtBar(b[1])) + '</span><em>' + esc(b[0]) + '</em></div>').join('') + '</div>' +
+      (s.note ? '<div class="snote" style="top:' + (bh + 7.2).toFixed(2) + 'cqw">' + esc(plainText(s.note)) + '</div>' : '');
+  } else if (lay === 'agenda') {
+    const b = s.bullets, two = b.length > 3, rows = two ? Math.ceil(b.length / 2) : b.length, rh = Math.min(11, room / rows);
+    body = '<ol class="agenda' + (two ? ' two' : '') + '" style="--rows:' + rows + ';--rh:' + rh.toFixed(2) + 'cqw">' + b.map((x, j) => '<li><em>' + String(j + 1).padStart(2, '0') + '</em><span>' + esc(plainText(x)) + '</span></li>').join('') + '</ol>';
+  } else if (lay === 'timeline') {
+    const pts = s.bullets.map(whenOf);
+    body = '<div class="tl" style="--n:' + pts.length + ';--ch:' + tlCard(room).toFixed(2) + 'cqw"><i class="tl-line"></i>' + pts.map(p => '<div class="tl-p"><b>' + esc(p.when) + '</b><i class="dot"></i><span>' + esc(p.text) + '</span></div>').join('') + '</div>';
+  } else if (lay === 'split') {
+    const kf = keyFigure(s), fs = splitFont(s);
+    body = '<ul class="sl" style="font-size:' + fs + 'cqw">' + s.bullets.map(b => '<li>' + pointHTML(b) + '</li>').join('') + '</ul>' +
+      '<div class="panel" style="height:' + (room - 1).toFixed(2) + 'cqw"><small>' + esc(kf.label) + '</small><b>' + esc(kf.big) + '</b><span>' + esc(kf.text) + '</span></div>';
+  } else if (lay === 'figures') {
+    const f = figuresOf(s), fh = figBox(f, room).h;
+    body = '<div class="figs n' + f.length + '" style="--n:' + f.length + ';--h:' + fh + 'cqw">' + f.map(x => '<div class="fig"><b>' + esc(x[0]) + '</b><span>' + esc(x[1]) + '</span></div>').join('') + '</div>' +
+      (s.note ? '<div class="snote" style="top:' + (fh + 3.5).toFixed(2) + 'cqw">' + esc(plainText(s.note)) + '</div>' : '');
+  } else if (lay === 'cards') {
+    const b = s.bullets, cb = cardBox(s, room);
+    body = '<div class="cards' + (cb.q ? ' q' : '') + '" style="--n:' + b.length + ';height:' + (cb.q ? cb.h * 2 + 2.25 : cb.h).toFixed(2) + 'cqw">' + b.map((x, j) => '<div class="card"><em>' + String(j + 1).padStart(2, '0') + '</em><p>' + pointHTML(x) + '</p></div>').join('') + '</div>';
+  } else {
+    body = (s.paras || []).map(p => '<p class="lead">' + inlineMd(p) + '</p>').join('') +
+      (s.bullets && s.bullets.length ? '<ul' + (twoCols(s) ? ' class="two"' : '') + '>' + s.bullets.map(b => '<li>' + pointHTML(b) + '</li>').join('') + '</ul>' : '');
+  }
+  const d = lay === 'list' ? density(s) : 0;
+  const lead = hb.lead ? '<p class="lead1" style="top:' + hb.leadTop.toFixed(2) + 'cqw">' + esc(hb.lead) + '</p>' : '';
+  return '<div class="slide L-' + lay + (dark ? ' dark' : '') + (d > 0 ? ' d' + d : d < 0 ? ' dm' : '') + '">' + shapes + kick + '<h2>' + esc(plainText(s.title)) + '</h2>' + lead +
+    '<div class="body" style="top:' + hb.bodyTop.toFixed(2) + 'cqw">' + body + '</div>' + foot + '</div>';
+}
+// Text size of the list beside a key figure, from how much there is (in slide widths).
+const tlCard = room => Math.max(6, Math.min(12, room - 14));
+function splitFont(s) { const n = s.bullets.reduce((a, b) => a + plainText(b).length, 0); return n > 480 ? 1.46 : n > 340 ? 1.56 : 1.77; }
+const fmtBar = v => (Number.isInteger(v) ? v.toLocaleString('en') : Number(v).toLocaleString('en', { maximumFractionDigits: 1, minimumFractionDigits: 1 }));
 function slidesDocument(slides, title) {
   return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' +
     'body{margin:0;background:#e9e9ef;padding:24px;font-family:system-ui,sans-serif}' +
     '.stage{max-width:960px;margin:0 auto 24px;aspect-ratio:16/9;background:#fff;border-radius:10px;position:relative;overflow:hidden;container-type:inline-size;box-shadow:0 4px 20px rgba(0,0,0,.08)}' +
-    SLIDE_CSS + '@media print{@page{size:landscape;margin:10mm}html,body{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{padding:0;background:#fff}.stage{box-shadow:none;border-radius:0;margin:0 auto;break-after:page;break-inside:avoid}}</style></head><body>' +
+    SLIDE_CSS + '@page{size:13.333in 7.5in;margin:0}@media print{html,body{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{padding:0;margin:0;background:#fff}' +
+    '.stage{width:13.333in;height:7.5in;max-width:none;aspect-ratio:auto;box-shadow:none;border-radius:0;margin:0;break-after:page;break-inside:avoid}.stage:last-child{break-after:auto}.slide .bar{animation:none}}</style></head><body>' +
     slides.map((s, i) => '<div class="stage">' + slideHTML(s, i, slides.length) + '</div>').join('') + '</body></html>';
 }
 
@@ -633,9 +734,14 @@ async function runBudget(ctx) {
 // ---------------------------------------------------------------- live AI (optional API keys)
 const SYS_AGENT = L(
   'You are Forge, a general AI agent. You produce finished deliverables in Markdown.',
-  '- For slides, a deck or a presentation: write 6 to 10 slides. Start each slide with "## " and its title, then 3 to 5 short bullet points. Put a line containing only --- between slides. Write nothing before the first slide.',
+  '- For slides, a deck or a presentation: write 10 slides unless the user asks for another number. Start each slide with "## " and its title, and put a line containing only --- between slides. Write nothing before the first slide. Make every slide full and specific, with real names, figures and examples, never placeholder text:',
+  '  1. Title slide: the title, then one line saying what the deck is about. No bullets.',
+  '  2. "## Agenda": 4 to 6 bullets naming the sections that follow.',
+  '  3 to 9. Content slides. Under the title write one sentence (not a bullet) with the slide\'s main point. Then 3 to 5 bullets, each written as "**Short label:** one or two sentences of detail with a fact or figure". Across these slides include: one slide of 3 or 4 key numbers where each bullet starts with the number (for example "- $100B: market size by 2030"); one slide with a small Markdown table of a name column and one number column (it becomes a bar chart); and one roadmap or timeline slide whose bullets start with a period such as "Q1 2027:" or "Phase 1:".',
+  '  10. A closing slide titled "Next steps" or "Thank you", with 2 or 3 short lines.',
   '- For a spreadsheet, budget, tracker or table: give one Markdown table with a header row. Write numbers as plain numbers without currency symbols or thousands separators. You may add a short explanation after the table.',
-  '- For anything else: write a well-structured document with a # title, ## section headings, short paragraphs and lists.');
+  '- For a greeting or a quick question, just answer in a few sentences.',
+  '- For a report, document, article, essay, plan or any other deliverable: write a complete document of about 700 to 900 words, so it fills about two printed pages, unless the user asks for a length. Start with a # title, then "## Executive summary" with 3 to 5 bullets of the key findings. Then 4 to 6 ## sections, each with paragraphs of real detail and a list where it helps, at least one Markdown table of figures, and a final "## Conclusion" (or "## Recommendations") section. Use specific facts, figures and examples, never placeholder text.');
 const SYS_NO_SEARCH = 'You cannot search the web here, so say clearly when figures are estimates and where to check them.';
 function sourcesBlock(list) {
   return 'Sources found on the web for this request. Use them for facts and figures, cite them inline as [1], [2], and end with a "## Sources" list of the ones you used, with their links. Say when a figure is an estimate.\n' +
@@ -768,17 +874,29 @@ function parseSlides(text, footer) {
   const chunks = text.split(/^\s*---\s*$/m).map(c => c.trim()).filter(Boolean);
   const slides = [];
   for (const c of chunks) {
-    let title = ''; const bullets = [], paras = [];
+    let title = ''; const bullets = [], paras = [], table = [];
     c.split('\n').forEach(l => {
       const t = l.trim(); if (!t) return;
-      if (/^#{1,4}\s/.test(t)) { if (!title) title = t.replace(/^#+\s*/, '').replace(/\*\*/g, ''); else paras.push(t.replace(/^#+\s*/, '')); }
+      if (/^#{1,4}\s/.test(t)) { if (!title) title = t.replace(/^#+\s*/, '').replace(/\*\*/g, '').replace(/^slide\s*\d+\s*[:.\-–—]\s*/i, ''); else paras.push(t.replace(/^#+\s*/, '')); }
+      else if (/^\|/.test(t)) table.push(t);
       else if (/^([-*+]|\d+[.)])\s+/.test(t)) bullets.push(t.replace(/^([-*+]|\d+[.)])\s+/, ''));
       else paras.push(t);
     });
-    if (title) slides.push({ type: 'bullets', title: title, bullets: bullets.slice(0, 6), paras: paras.slice(0, 2), footer: footer });
+    if (!title) continue;
+    // The sentence under the title is the slide's main point, shown as one line below it.
+    const lead = (bullets.length || table.length) && paras.length ? plainText(paras.shift()) : '';
+    const tb = table.length > 2 ? parseTable(table.join('\n')) : null;
+    if (tb && tb.chart && tb.rows.length >= 2) {
+      const bars = tb.rows.slice(0, 8).map(r => [String(r[tb.chart.label]), Number(r[tb.chart.value]) || 0]);
+      slides.push({ type: 'chart', title: title, lead: lead, bars: bars, note: paras[0] || bullets[0] || '', footer: footer });
+      continue;
+    }
+    slides.push({ type: 'bullets', title: title, lead: lead, bullets: bullets.slice(0, 8), paras: paras.slice(0, 2), footer: footer });
   }
   if (slides.length < 2) return null;
-  if (slides[0].bullets.length <= 1) { const s = slides[0]; slides[0] = { type: 'title', kicker: 'Presentation', title: s.title, sub: (s.bullets[0] || s.paras[0] || '').replace(/\*\*/g, ''), footer: footer }; }
+  if (slides[0].type === 'bullets' && slides[0].bullets.length <= 1) { const s = slides[0]; slides[0] = { type: 'title', kicker: 'Presentation', title: s.title, sub: (s.lead || s.bullets[0] || s.paras[0] || '').replace(/\*\*/g, ''), footer: footer }; }
+  // Footers: the deck's title on every slide, "Made with Forge" on the title slide.
+  if (!footer) slides.forEach((s, k) => { s.footer = k === 0 ? 'Made with Forge' : slides[0].title; });
   return slides;
 }
 function parseTable(text) {
@@ -793,7 +911,8 @@ function parseTable(text) {
     const cols = head.map((h, ci) => {
       const vals = rows.map(r => r[ci]).filter(v => v != null && v !== '');
       const numeric = ci > 0 && vals.length > 0 && vals.every(isNum);
-      return { name: h || 'Column ' + (ci + 1), type: numeric ? 'num' : 'text', fmt: numeric && vals.some(v => /[$€£₹]/.test(v)) ? 'money' : '' };
+      const sym = numeric ? (vals.join('').match(/[$€£₹]/) || [])[0] : null;
+      return { name: h || 'Column ' + (ci + 1), type: numeric ? 'num' : 'text', fmt: sym ? 'money' : '', sym: sym || undefined };
     });
     const data = rows.map(r => cols.map((c, ci) => c.type === 'num' ? numOr0(r[ci]) : (r[ci] || '')));
     const firstNum = cols.findIndex(c => c.type === 'num');
@@ -877,7 +996,7 @@ async function runLive(ctx) {
   if (ctx.stopReason === 'refusal') msg.note = 'The model declined this request.';
   else if (ctx.stopReason === 'max_tokens' || ctx.stopReason === 'length') msg.note = 'The answer hit the length limit and was cut off.';
   if (!msg.text.trim()) { if (!msg.note) msg.note = 'The model returned an empty answer.'; renderMsg(chat, msg); return; }
-  const footer = 'Made with Forge · ' + model.name;
+  const footer = '';
   const slides = parseSlides(msg.text, footer);
   const table = slides ? null : sheetFrom(msg.text);
   const isDoc = !slides && !table && looksLikeDocument(msg.text);
@@ -900,9 +1019,13 @@ async function runLive(ctx) {
 // A short chat reply stays a reply; a long or structured answer is a document.
 function looksLikeDocument(t) { return t.length > 1500 || (t.length > 400 && /^#{1,2}\s+\S/m.test(t)); }
 // The answer's table, named after its # title (or "Spreadsheet"), so the Excel file gets that name.
+// Only when the table is the answer: a report that contains a table stays a document.
 function sheetFrom(text) {
   const t = parseTable(text);
-  if (t) t.title = /^#\s+/m.test(text) ? docTitle(text) : 'Spreadsheet';
+  if (!t) return null;
+  const rest = text.split('\n').filter(l => !/^\s*\|/.test(l)).join('\n').trim();
+  if (rest.length > 700 || (rest.match(/^#{2,4}\s/gm) || []).length >= 2) return null;
+  t.title = /^#\s+/m.test(text) ? docTitle(text) : 'Spreadsheet';
   return t;
 }
 function outputMeta(text, footer, slides, table) {
@@ -913,7 +1036,7 @@ function outputMeta(text, footer, slides, table) {
 // Answers saved before cards existed get one too, worked out once from their text.
 function guessOutput(chat, m) {
   if (chat.mode !== 'agent' || m.role !== 'ai' || !m.live || m.kind || m.output !== undefined || !m.text || m.error || m.paused) return;
-  const footer = 'Made with Forge · ' + (m.modelLabel || getModel(m.model).name);
+  const footer = '';
   const slides = parseSlides(m.text, footer), table = slides ? null : sheetFrom(m.text);
   m.output = slides || table || looksLikeDocument(m.text) ? outputMeta(m.text, footer, slides, table) : null;
 }
@@ -933,7 +1056,7 @@ function outputOf(chat, m) {
   const ws = chat.ws, o = m.output;
   if (ws.outFrom === m.id) return { slides: ws.slides, title: ws.slidesTitle, sheet: ws.sheet, doc: ws.doc };   // keeps edits
   if (o.kind === 'slides') { const sl = parseSlides(m.text, o.footer); return { slides: sl, title: sl ? sl[0].title : o.title, doc: m.text }; }
-  if (o.kind === 'sheet') return { sheet: sheetFrom(m.text), doc: m.text };
+  if (o.kind === 'sheet') return { sheet: sheetFrom(m.text) || parseTable(m.text), doc: m.text };
   return { doc: m.text };
 }
 function openOutput(chat, m) {
@@ -972,13 +1095,43 @@ function printPdf(html) {
   document.body.appendChild(f);
   toast('In the print window, choose \u201cSave as PDF\u201d');
 }
+// A document page, the same in the Document tab, the PDF and the Word file (exportDocx):
+// a dated ember line, a serif title over an ember rule, serif headings, dark table headers.
+const DOC_CSS = `
+.docpage{background:#fff;color:#44403C;font:15px/1.65 Calibri,"Segoe UI",system-ui,sans-serif;text-align:left}
+.docpage .dp-kick{font-size:10.5px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#E8552A;margin:0 0 10px}
+.docpage h1{font:400 34px/1.15 Georgia,"Times New Roman",serif;color:#1C1917;margin:0 0 22px;padding-bottom:16px;border-bottom:2.5px solid #E8552A;letter-spacing:-.01em}
+.docpage h2{font:400 23px/1.25 Georgia,"Times New Roman",serif;color:#1C1917;margin:30px 0 10px}
+.docpage h3{font-size:16.5px;font-weight:700;color:#1C1917;margin:22px 0 6px}
+.docpage h4{font-size:14.5px;font-weight:700;color:#E8552A;margin:18px 0 6px}
+.docpage p{margin:0 0 12px}
+.docpage strong{color:#1C1917;font-weight:700}
+.docpage a{color:#C2410C;text-decoration:underline;text-decoration-color:#F2B8A2;text-underline-offset:2px}
+.docpage ul,.docpage ol{margin:0 0 14px;padding-left:24px}
+.docpage li{margin:0 0 5px;padding-left:4px}
+.docpage ul>li::marker{content:"■  ";color:#E8552A;font-size:.7em}
+.docpage ul ul>li::marker{content:"–  ";font-size:1em}
+.docpage ol>li::marker{color:#E8552A;font-weight:700}
+.docpage table{width:100%;border-collapse:collapse;margin:8px 0 18px;font-size:13.5px}
+.docpage th{background:#1C1917;color:#fff;font-weight:700;text-align:left;padding:8px 10px}
+.docpage td{padding:7px 10px;border-bottom:1px solid #E7E2DA}
+.docpage tr:nth-child(even) td{background:#FAF7F2}
+.docpage blockquote{margin:12px 0 16px;padding:2px 0 2px 16px;border-left:3px solid #E8552A;color:#78716C;font-style:italic}
+.docpage code{font:13px Consolas,ui-monospace,monospace;background:#FAF7F2;padding:1px 5px;border-radius:4px;color:#1C1917}
+.docpage pre{background:#FAF7F2;padding:12px 14px;border-radius:6px;white-space:pre-wrap;font:13px/1.5 Consolas,ui-monospace,monospace}
+.docpage pre code{background:none;padding:0}
+.docpage hr{border:0;border-top:1px solid #E7E2DA;margin:22px 0}
+.docpage button,.docpage .code-head{display:none}
+`;
+function docPageHTML(doc, extra) {
+  return '<div class="dp-kick">Made with Forge · ' + esc(longDate()) + '</div>' + md(doc) + (extra || '');
+}
 function docDocument(doc) {
-  return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>' + esc(docTitle(doc)) + '</title><style>' +
-    'body{font:15px/1.6 Georgia,"Times New Roman",serif;color:#1a1a1a;max-width:720px;margin:32px auto;padding:0 24px}' +
-    'h1{font-size:28px;line-height:1.2;margin:0 0 16px}h2{font-size:20px;margin:28px 0 8px}h3{font-size:16px;margin:20px 0 6px}' +
-    'table{border-collapse:collapse;margin:12px 0}td,th{border:1px solid #c9c9c9;padding:4px 8px;text-align:left}a{color:#1a4fd6}' +
-    'button{display:none}pre{white-space:pre-wrap;background:#f4f4f4;padding:10px;border-radius:6px}' +
-    '@page{margin:18mm}@media print{body{margin:0;max-width:none;padding:0}}</style></head><body>' + md(doc) + '</body></html>';
+  return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>' + esc(docTitle(doc)) + '</title><style>' + DOC_CSS +
+    'body{margin:0;background:#fff}.docpage{max-width:700px;margin:40px auto;padding:0 28px}' +
+    '@page{size:A4;margin:20mm 20mm 22mm;@bottom-center{content:counter(page) " / " counter(pages);font:10px Calibri,sans-serif;color:#78716C}}' +
+    '@media print{html,body{-webkit-print-color-adjust:exact;print-color-adjust:exact}.docpage{margin:0;max-width:none;padding:0}h2,h3{break-after:avoid}tr,blockquote,pre{break-inside:avoid}}' +
+    '</style></head><body><article class="docpage">' + docPageHTML(doc) + '</article></body></html>';
 }
 
 // ---------------------------------------------------------------- Code mode agent (plan section 8)
@@ -1099,6 +1252,13 @@ async function agentTurn(ctx, o) {
     clearTimeout(timer);
   }
   apply(res.text, true);
+  // Text that still looks like a file block was written in a shape Forge can't read: ask again.
+  if (parsed && UNREAD_BLOCK.test(parsed.prose)) {
+    const names = Array.from(new Set((parsed.prose.match(/<<<\s*(?:FILE|EDIT)\s+path\s*=\s*["']?([^"'\s>]+)/g) || []).map(x => x.replace(/^.*=\s*["']?/, '')))).slice(0, 6);
+    (names.length ? names : ['the files in your answer']).forEach(n => failures.push({ path: n, reason: 'format' }));
+    const u = addStep(ctx, { label: 'Some files were not in a format Forge can read', detail: names.join(', ') || 'asking again' });
+    endStep(ctx, u, 'error');
+  }
   if (wait.status === 'running') { wait.detail = Object.keys(segSteps).length ? '' : 'No file changes in this answer'; endStep(ctx, wait); }
   ws.drafts = {};
   return { text: res.text, prose: parsed ? parsed.prose : '', changed: changed, failures: failures, usage: res.usage, waitStep: wait };
@@ -1230,7 +1390,7 @@ async function applyTemplate(ctx, r) {
     const t = all[r.template] || all['react-express-sqlite'];
     Object.keys(t.files).forEach(p => add(p, t.files[p]));
     st.detail = plural(Object.keys(t.files).length, 'file') + ' · needs ' + t.needs;
-    ws.active = ['client/src/App.jsx', 'static/index.html', 'app/main.py'].find(p => ws.files[p] != null) || ws.active;
+    ws.active = ['frontend/src/App.jsx', 'frontend/index.html', 'backend/main.py', 'backend/app.js'].find(p => ws.files[p] != null) || ws.active;
   }
   ws.template = r.template; r.applied = true;
   endStep(ctx, st);
@@ -1367,6 +1527,8 @@ function runSummary(r, fin) {
   const files = new Set();
   r.steps.forEach(x => (x.files || []).forEach(p => files.add(p)));
   const out = ['**Built** in ' + plural(r.steps.length, 'step') + ' · ' + plural(files.size, 'file') + ' changed · ' + TEMPLATE_NAMES[r.template] + '.'];
+  if (!files.size) return out.concat('', 'The model didn\'t write any project files that Forge could read, so there is nothing new to preview. ' +
+    'Try again, or pick a stronger coding model in the model menu (for example a larger Qwen Coder, DeepSeek or Llama model).').join('\n');
   if (fin.problems && fin.problems.length) out.push('', plural(fin.problems.length, 'check') + ' still ' + (fin.problems.length === 1 ? 'fails' : 'fail') + ': ' + fin.problems.slice(0, 3).map(p => (p.file ? '`' + p.file + '` ' : '') + p.message).join(' · ') + ' See the **Run** tab.');
   else out.push('', 'All checks passed: imports, packages, ports, `.env.example` and README commands.');
   if (fin.previewErrors && fin.previewErrors.length) out.push('', 'The preview still shows ' + plural(fin.previewErrors.length, 'error') + '. Open the **Preview** tab to see ' + (fin.previewErrors.length === 1 ? 'it' : 'them') + '.');
@@ -2019,7 +2181,7 @@ function renderDoc(body, chat) {
   if (!ws.doc) { body.innerHTML = emptyPane('doc', 'No document yet', 'Ask for a report, a brief or any write-up and it appears here.'); return; }
   body.innerHTML = '<div class="toolbar"><span class="tb-title">' + esc(docTitle(ws.doc)) + '</span><span class="spacer"></span>' +
     '<button class="mini" data-act="copy-doc">' + ic('copy') + ' Copy</button><button class="mini" data-act="dl-md">' + ic('download') + ' Markdown</button><button class="mini" data-act="dl-doc">' + ic('download') + ' Word</button><button class="mini" data-act="pdf-doc">' + ic('download') + ' PDF</button></div>' +
-    '<div class="doc-view" id="docView"><div class="paper md">' + withCursor(md(ws.doc + (ws.docWriting ? CUR : ''))) + '</div></div>';
+    '<div class="doc-view" id="docView"><article class="paper docpage">' + withCursor(docPageHTML(ws.doc + (ws.docWriting ? CUR : ''))) + '</article></div>';
   if (ws.docWriting) { const v = $('#docView'); v.scrollTop = v.scrollHeight; }
 }
 
@@ -2031,7 +2193,8 @@ const calcVal = (sh, r, c) => { const f = FORMULAS[sh.cols[c].f]; return f ? f(s
 function fmtCell(v, col) {
   if (typeof v !== 'number') return String(v);
   const s = Math.abs(v).toLocaleString(undefined, { maximumFractionDigits: 2 });
-  return col && col.fmt === 'money' ? (v < 0 ? '-$' : '$') + s : (v < 0 ? '-' : '') + s;
+  const sym = (col && col.sym) || '$';
+  return col && col.fmt === 'money' ? (v < 0 ? '-' : '') + sym + s : (v < 0 ? '-' : '') + s;
 }
 function renderSheet(body, chat) {
   const sh = chat.ws.sheet;
@@ -2083,7 +2246,7 @@ function sheetChart(sh) {
 function sheetForExport(sh) {
   const formula = (c, r) => (c.f === 'left' ? 'B' + r + '-C' + r : c.f === 'status' ? 'IF(C' + r + '>B' + r + ',"Over budget","On track")' : null);
   return { title: sh.title, cols: sh.cols, chart: sh.chart,
-    rows: sh.rows.map((row, r) => sh.cols.map((c, ci) => (c.type === 'calc' ? { v: calcVal(sh, r, ci), f: formula(c, r + 2) } : row[ci]))) };
+    rows: sh.rows.map((row, r) => sh.cols.map((c, ci) => (c.type === 'calc' ? { v: calcVal(sh, r, ci), f: formula(c, r + XLSX_FIRST_ROW) } : row[ci]))) };
 }
 function sheetCSV(sh) {
   const q = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -2790,7 +2953,7 @@ function loadState() {
   return true;
 }
 async function init() {
-  const st = document.createElement('style'); st.textContent = SLIDE_CSS; document.head.appendChild(st);
+  const st = document.createElement('style'); st.textContent = SLIDE_CSS + DOC_CSS; document.head.appendChild(st);
   $$('[data-i]').forEach(el => { el.outerHTML = ic(el.dataset.i); });
   let theme = readJSON('forge.theme', null);
   applyTheme(theme === 'light' ? 'light' : 'dark');

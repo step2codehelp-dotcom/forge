@@ -168,41 +168,41 @@ def _mock_agent(system: str, prompt: str) -> str | None:
     goal = _mock_goal(prompt)
     if "Fix the problems described below" in system:
         if "showWelcome" in prompt:
-            return ("<<<EDIT path=\"app.js\">>>\n<<<SEARCH>>>\nshowWelcome();\n<<<REPLACE>>>\n"
+            return ("<<<EDIT path=\"frontend/app.js\">>>\n<<<SEARCH>>>\nshowWelcome();\n<<<REPLACE>>>\n"
                     "console.log('Welcome');\n<<<END EDIT>>>\n\nRemoved the call to a function that does not exist.")
         return "Nothing to fix that I can see."
     if "You are doing ONE step of a plan" in system:
         m = re.search(r"Do step (\d+) of \d+", prompt)
         n = int(m.group(1)) if m else 1
-        static = "client/src/App.jsx" not in prompt
+        static = "frontend/src/App.jsx" not in prompt
         if static and n == 1:
             js = ("let count = 0;\nconst out = document.getElementById('count');\n"
                   "document.getElementById('add').addEventListener('click', () => {\n  count += 1;\n  out.textContent = count;\n});\n")
             if "[mock:bug]" in prompt:
                 js = "showWelcome();\n" + js
-            return ("<<<FILE path=\"index.html\">>>\n<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+            return ("<<<FILE path=\"frontend/index.html\">>>\n<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
                     f"<title>{html.escape(goal)}</title>\n<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n<main>\n"
                     f"<h1>{html.escape(goal)}</h1>\n<div class=\"count\" id=\"count\">0</div>\n<button id=\"add\">Add one</button>\n"
                     "</main>\n<script src=\"app.js\"></script>\n</body>\n</html>\n<<<END FILE>>>\n\n"
-                    f"<<<FILE path=\"style.css\">>>\n{MOCK_STATIC_CSS}<<<END FILE>>>\n\n"
-                    f"<<<FILE path=\"app.js\">>>\n{js}<<<END FILE>>>\n\n"
+                    f"<<<FILE path=\"frontend/style.css\">>>\n{MOCK_STATIC_CSS}<<<END FILE>>>\n\n"
+                    f"<<<FILE path=\"frontend/app.js\">>>\n{js}<<<END FILE>>>\n\n"
                     "Created the page, its styles and the counter code.")
         if static and n == 2:
-            return ("<<<EDIT path=\"index.html\">>>\n<<<SEARCH>>>\n<button id=\"add\">Add one</button>\n<<<REPLACE>>>\n"
+            return ("<<<EDIT path=\"frontend/index.html\">>>\n<<<SEARCH>>>\n<button id=\"add\">Add one</button>\n<<<REPLACE>>>\n"
                     "<button id=\"add\">Add one</button>\n<button id=\"reset\">Reset</button>\n<<<END EDIT>>>\n\n"
-                    "<<<EDIT path=\"app.js\">>>\n<<<SEARCH>>>\n  out.textContent = count;\n});\n<<<REPLACE>>>\n"
+                    "<<<EDIT path=\"frontend/app.js\">>>\n<<<SEARCH>>>\n  out.textContent = count;\n});\n<<<REPLACE>>>\n"
                     "  out.textContent = count;\n});\ndocument.getElementById('reset').addEventListener('click', () => {\n"
                     "  count = 0;\n  out.textContent = count;\n});\n<<<END EDIT>>>\n\nAdded a reset button.")
         if static and n == 3:
             return (f"<<<FILE path=\"README.md\">>>\n# {goal}\n\nMade with Forge.\n\n## Run it\n\n"
-                    "Open `index.html` in your browser. Nothing to install.\n<<<END FILE>>>\n\nWrote the README.")
+                    "Open `frontend/index.html` in your browser. Nothing to install.\n<<<END FILE>>>\n\nWrote the README.")
         if n == 1:
-            return ("<<<EDIT path=\"client/src/App.jsx\">>>\n<<<SEARCH>>>\n      <h1>My list</h1>\n<<<REPLACE>>>\n"
+            return ("<<<EDIT path=\"frontend/src/App.jsx\">>>\n<<<SEARCH>>>\n      <h1>My list</h1>\n<<<REPLACE>>>\n"
                     f"      <h1>{_jsx_safe(goal)}</h1>\n"
                     "      <p className=\"muted\">{items.filter(i => !i.done).length} left to do</p>\n<<<END EDIT>>>\n\n"
                     "The heading now shows the app name and how many items are left.")
         if n == 2:
-            return ("<<<EDIT path=\"server/app.js\">>>\n<<<SEARCH>>>\n  app.get('/api/health', (req, res) => res.json({ status: 'ok' }));\n"
+            return ("<<<EDIT path=\"backend/app.js\">>>\n<<<SEARCH>>>\n  app.get('/api/health', (req, res) => res.json({ status: 'ok' }));\n"
                     "<<<REPLACE>>>\n  app.get('/api/health', (req, res) => res.json({ status: 'ok' }));\n\n"
                     "  app.get('/api/stats', (req, res) => {\n"
                     "    const row = db.prepare('SELECT COUNT(*) AS total, SUM(done) AS done FROM items').get();\n"
@@ -213,8 +213,8 @@ def _mock_agent(system: str, prompt: str) -> str | None:
                     "Put the app name in the README.")
         return "Nothing to change for this step."
     if "The user asks for a change to the current project" in system:
-        target = ("client/src/App.css" if "client/src/App.css" in prompt
-                  else "static/style.css" if "static/style.css" in prompt else "style.css")
+        target = ("frontend/src/App.css" if "frontend/src/App.css" in prompt
+                  else "frontend/style.css")
         return (f"I'll change the button colour in {target}.\n\n<<<EDIT path=\"{target}\">>>\n<<<SEARCH>>>\n"
                 "background: #e85d2c;\n<<<REPLACE>>>\nbackground: #2f7d5b;\n<<<END EDIT>>>\n\nThe buttons are green now.")
     if "You are Forge, a coding agent" in system:

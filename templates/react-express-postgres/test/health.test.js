@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { createApp } from '../server/app.js';
+import { createApp } from '../backend/app.js';
 
 // A stand-in database, so the smoke test runs without Postgres.
 const fakeDb = { query: async () => { throw new Error('no database in tests'); } };

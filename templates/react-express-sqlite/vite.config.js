@@ -6,7 +6,7 @@ if (existsSync('.env')) process.loadEnvFile('.env');
 const API_PORT = process.env.PORT || 3001;
 
 export default defineConfig({
-  root: 'client',
+  root: 'frontend',
   plugins: [react()],
   server: { port: 5173, proxy: { '/api': `http://localhost:${API_PORT}` } },
   build: { outDir: '../dist', emptyOutDir: true }
