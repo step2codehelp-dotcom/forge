@@ -869,7 +869,30 @@ a.brand{color:inherit;text-decoration:none}
 .paper-info .pi svg.i{width:15px;height:15px;flex:none;color:var(--accent)}
 .paper-tip{font-size:12px;color:var(--text-3);margin:2px 0 10px}
 .paper-info .pi.warn,.paper-info .pi.warn svg.i{color:var(--warn,#b45309)}
-.paper-acts{display:flex;gap:8px;margin:2px 0 8px}
+/* The finished paper: View / Download the venue PDF and Open in Overleaf first, the other downloads under them */
+.outcard.papercard{align-items:flex-start;gap:12px 12px}
+.papercard .pc-main{flex-basis:100%;display:flex;flex-wrap:wrap;gap:8px}
+.papercard .pc-main .btn svg.i{width:16px;height:16px;flex:none}
+.papercard .pc-more{flex-basis:100%;display:flex;flex-wrap:wrap;gap:2px;margin:-6px 0 -2px -9px}
+.papercard .pc-note{flex-basis:100%;display:flex;gap:8px;align-items:flex-start;font-size:12.5px;line-height:1.45;color:var(--text-3)}
+.papercard .pc-note svg.i{width:15px;height:15px;flex:none;margin-top:1px;color:var(--ok)}
+.papercard .pc-note.bad,.papercard .pc-note.bad svg.i{color:var(--err)}
+.btn.overleaf svg.i{color:#138A36}
+.btn.primary.overleaf{background:#138A36;border-color:#0E7A2D;color:#fff}
+.btn.primary.overleaf svg.i{color:#fff}
+.btn.primary.overleaf:hover{background:#117C31;filter:none}
+[data-theme="dark"] .btn.overleaf:not(.primary) svg.i{color:#5CC97A}
+/* The PDF tab */
+.pdf-frame{flex:1;width:100%;min-height:0;border:0;background:#525659}
+.toolbar.pdf-bar{flex-wrap:wrap;row-gap:6px}
+.pdf-note{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 14px;font-size:12.5px;line-height:1.45;color:var(--text-2);background:var(--warn-bg);border-bottom:1px solid var(--line);flex:none}
+.pdf-note svg.i{width:15px;height:15px;flex:none;color:var(--warn)}
+.pdf-note span{flex:1;min-width:200px}
+.pdf-probs{padding:2px 14px;flex:none;border-bottom:1px solid var(--line)}
+.pdf-probs .gate-list{max-height:160px;overflow:auto}
+.pdf-fail{padding:16px;overflow:auto}
+.pdf-wait{max-width:380px}
+.pdf-wait .spin{width:24px;height:24px;margin-bottom:12px}
 .gate-list{margin:6px 0 10px;padding-left:18px;font-size:13px;line-height:1.5;color:var(--text-2)}
 .gate-list li{margin:3px 0}
 .gate-list q{color:var(--text);quotes:"\201C" "\201D"}

@@ -83,6 +83,7 @@ def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         "auto_delete": {"on": True, "days": a["auto_delete_days"]} if a["auto_delete"] else {"on": False},
         "search": search.provider_name() is not None,
         "papers": get_settings().papers_enabled,   # Paper mode's reference search
+        "tex": bool(get_settings().tex_url),       # Paper mode's venue-format PDF (forge-tex)
         "providers": [provider_json(p) for p in registry.ALL] if a["allow_byok"] else [],
     }
 

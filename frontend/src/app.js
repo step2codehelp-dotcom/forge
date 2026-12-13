@@ -62,6 +62,7 @@ const ICONS = {
   play: '<path d="M7 4v16l13-8z"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 3v5h-5"/>',
   external: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  leaf: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>',
   monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
   phone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
@@ -218,8 +219,11 @@ function fixModelChoice() {
 async function loadCatalog() {
   try {
     const data = await hooks.api.aiModels();
+    const texBefore = !!catalog.tex;
     catalog = Object.assign({ loaded: true }, data);
     catalog.loadedAt = Date.now();
+    // A paper's card and the PDF tab depend on whether this server makes PDFs; they were drawn before the list came.
+    if (!!catalog.tex !== texBefore && isPaper(cur())) { renderMessages(); renderWorkspace(); }
   } catch (e) { return false; }
   fixModelChoice();
   renderTop();
@@ -2418,14 +2422,17 @@ function finishPaper(ctx) {
   msg.output = Object.assign(outputMeta(msg.text, '', null, null), { file: null });
   if (isCur(chat)) setTab(chat, 'document');
   renderMsg(chat, msg); scheduleSave();
+  if (catalog.tex) { ws.pdfFrom = msg.id; makePaperPdf(chat, msg); }
 }
 // Under a finished paper: the venue and length, the review score, references, figures and what the checks found.
 function paperInfoHTML(m) {
   const P = m.paper;
   if (!P || !P.outline) return '';
   const V = VN.venueFor(P), cited = PA.refsInOrder(P).cited.length, bits = [];
-  const over = V.pages && P.pagesEst && P.pagesEst > V.pages;
-  bits.push(ic('doc') + '<span>' + esc(V.name) + (P.pagesEst ? ' · about ' + P.pagesEst + ' pages' + (V.pages ? ' of ' + V.pages : '') : '') + '</span>');
+  const st = pdfOf(m), real = st && st.state === 'ready' && !st.stale && st.exact ? st.pages : 0;
+  const over = V.pages && (real || P.pagesEst) > V.pages;
+  bits.push(ic('doc') + '<span>' + esc(V.name) + (real ? ' · ' + plural(real, 'page') + (V.pages ? ' of ' + V.pages : '') + ' in the PDF'
+    : P.pagesEst ? ' · about ' + plural(Math.ceil(P.pagesEst), 'page') + (V.pages ? ' of ' + V.pages : '') : '') + '</span>');
   if (P.review) {
     const kept = (P.rounds || []).filter((r, i) => i > 0 && r.kept).length;
     bits.push(ic('check') + '<span>Reviewer score <b>' + Math.round(P.review.score) + '</b> · ' + esc(PA.band(P.review.score)) + (kept ? ' · ' + plural(kept, 'revision') + ' kept' : '') + '</span>');
@@ -2446,9 +2453,30 @@ function paperInfoHTML(m) {
       (rv.weaknesses.length ? '**Still to improve**\n\n' + rv.weaknesses.map(w => '- ' + (w.section ? '**' + w.section + ':** ' : '') + w.problem).join('\n') : '');
     h += '<details class="out-text"><summary>What the reviewer said</summary><div class="md">' + md(text) + '</div></details>';
   }
-  const actions = '<div class="paper-acts"><button class="mini" data-act="paper-overleaf" data-id="' + m.id + '">' + ic('share') + ' Open in Overleaf</button></div>';
-  return h + actions + '<div class="paper-tip">' + (V.files ? 'Add the official ' + esc(V.name) + ' style files to the LaTeX project (the README says where). ' : '') +
-    'Read every section and check every reference before you submit it anywhere: you are the author.</div>';
+  return h;
+}
+// The finished paper: the venue-format PDF (view, download), Open in Overleaf, and the other downloads, in one card.
+function paperCardHTML(m) {
+  const P = m.paper, o = m.output, V = VN.venueFor(P), st = pdfOf(m), id = m.id;
+  const ready = st && st.state === 'ready' && !st.stale, making = st && st.state === 'making';
+  const pages = ready ? (st.exact ? '' : 'about ') + plural(st.pages, 'page') : P.pagesEst ? 'about ' + plural(Math.ceil(P.pagesEst), 'page') : '';
+  const meta = ['Paper', V.name, pages, o.words.toLocaleString() + ' words'].filter(Boolean).join(' · ');
+  const btn = (cls, act, icon, label, extra) => '<button class="btn ' + cls + '" data-act="' + act + '" data-id="' + id + '"' + (extra || '') + '>' + icon + '<span>' + label + '</span></button>';
+  const small = (act, fmt, label) => '<button class="mini ghost" data-act="' + act + '" data-id="' + id + '"' + (fmt ? ' data-fmt="' + fmt + '"' : '') + '>' + ic(act === 'out-open' ? 'panelR' : 'download') + ' ' + label + '</button>';
+  const overleaf = (main) => btn((main ? 'primary ' : '') + 'overleaf', 'paper-overleaf', ic('leaf'), 'Open in Overleaf', ' title="Opens this LaTeX project in a new Overleaf tab, ready to compile and edit"');
+  const main = catalog.tex
+    ? btn('primary', 'paper-pdf-view', making ? '<span class="spin"></span>' : ic('eye'), making ? 'Making the PDF…' : 'View the PDF') +
+      btn('', 'paper-pdf-dl', ic('download'), 'Download PDF') + overleaf(false)
+    : overleaf(true) + btn('', 'out-dl', ic('download'), 'LaTeX ZIP', ' data-fmt="latex"');
+  const more = small('out-open', '', 'Open the text') + small('out-dl', 'office', 'Word') + (catalog.tex ? small('out-dl', 'latex', 'LaTeX ZIP') : small('out-dl', 'pdf', 'Simple PDF'));
+  const note = st && st.state === 'failed' && !st.stale ? '<div class="pc-note bad">' + ic('alert') + '<span>' + (st.latex
+    ? 'The PDF didn\'t compile: ' + esc(shorten(st.message, 200)) + ' Open in Overleaf shows the same error next to its line.'
+    : 'Couldn\'t make the PDF: ' + esc(shorten(st.message, 200)) + ' Open in Overleaf works meanwhile.') + '</span></div>'
+    : '<div class="pc-note">' + ic('leaf') + '<span>' + (!catalog.tex ? 'Overleaf turns it into the ' + esc(V.name) + ' PDF: press Recompile, then Download PDF. '
+      : V.files ? 'The PDF is a close preview: ' + esc(V.name) + '\'s own style files can\'t be included. Add them on Overleaf for the exact layout (the README says where). '
+      : 'The PDF is the LaTeX in the ' + esc(V.name) + ' format, made the same way Overleaf makes it. ') + 'Read every section and check every reference before you submit: you are the author.</span></div>';
+  return '<div class="outcard papercard"><span class="oc-ic">' + ic('doc') + '</span><div class="oc-t"><b>' + esc(o.title) + '</b><small>' + esc(meta) + '</small></div>' +
+    '<div class="pc-main">' + main + '</div><div class="pc-more">' + more + '</div>' + note + '</div>';
 }
 function renderReferences(body, chat) {
   const ws = chat.ws;
@@ -2491,6 +2519,104 @@ async function openInOverleaf(id) {
     document.body.appendChild(form); form.submit(); form.remove();
   } catch (e) { toast('Couldn\'t open Overleaf: ' + ((e && e.message) || e)); }
 }
+// ---- The paper as a venue-format PDF. forge-tex (the server's PDF maker) compiles the same LaTeX as "LaTeX ZIP" and
+// Open in Overleaf. Kept for this visit only (PDFs are large); "key" is the LaTeX it was made from, so a PDF of an
+// earlier version of the paper says so instead of passing for the current one.
+const paperPdfs = new Map();
+function texKey(files) {
+  const s = files['paper.tex'] + '\u0000' + files['refs.bib'];
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return s.length + ':' + h;
+}
+// What forge-tex gets: paper.tex and refs.bib, plus a stand-in for an official class Forge can't include.
+function pdfProject(P) {
+  const all = latexFiles(P), pre = VN.previewFiles(VN.venueFor(P));
+  const files = Object.assign({ 'paper.tex': all['paper.tex'], 'refs.bib': all['refs.bib'] }, pre.files);
+  return { files: files, exact: pre.exact, key: texKey(files) };
+}
+function pdfOf(m) {
+  const st = m && paperPdfs.get(m.id);
+  if (!st || !m.paper || !m.paper.outline) return null;
+  if (st.state !== 'making') st.stale = st.key !== pdfProject(m.paper).key;
+  return st;
+}
+function pdfMsg(chat) {
+  const done = x => x.paper && x.paper.outline && x.output;
+  return chat.messages.find(x => x.id === chat.ws.pdfFrom && done(x)) || chat.messages.filter(done).pop() || null;
+}
+function makePaperPdf(chat, m, again) {
+  const P = m && m.paper;
+  if (!P || !P.outline) return Promise.resolve(null);
+  const old = paperPdfs.get(m.id), proj = pdfProject(P);
+  if (old && old.state === 'making') return old.wait;
+  if (old && old.state === 'ready' && old.key === proj.key && !again) return Promise.resolve(old);
+  const st = { state: 'making', key: proj.key, exact: proj.exact, started: Date.now(), problems: [] };
+  paperPdfs.set(m.id, st);
+  const redraw = () => { if (!isCur(chat)) return; renderMsg(chat, m); if (chat.ws.tab === 'pdf') renderWorkspace(); };
+  const tick = setInterval(() => { const el = document.getElementById('pdfWait'); if (el) el.textContent = Math.round((Date.now() - st.started) / 1000) + 's'; }, 1000);
+  redraw();
+  st.wait = (hooks.api && hooks.api.paperPdf ? hooks.api.paperPdf(proj.files) : Promise.reject(new Error('This app can\'t reach the PDF maker.'))).then(r => {
+    st.problems = r.problems || []; st.seconds = r.seconds;
+    if (r.ok && r.pdf) {
+      const bin = atob(r.pdf), bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      st.blob = new Blob([bytes], { type: 'application/pdf' }); st.url = URL.createObjectURL(st.blob);
+      st.pages = r.pages || 0; st.state = 'ready';
+    } else { st.state = 'failed'; st.latex = true; st.message = r.message || 'LaTeX stopped with an error.'; }
+  }, e => { st.state = 'failed'; st.latex = false; st.message = (e && e.message) || String(e); }).then(() => {
+    clearInterval(tick);
+    if (old && old.url) URL.revokeObjectURL(old.url);
+    redraw();
+    return st;
+  });
+  return st.wait;
+}
+function viewPaperPdf(chat, m) {
+  chat.ws.pdfFrom = m.id; openPane(); setTab(chat, 'pdf'); scheduleSave();
+  if (catalog.tex) makePaperPdf(chat, m);
+}
+async function downloadPaperPdf(chat, m) {
+  const st = await makePaperPdf(chat, m);
+  if (st && st.state === 'ready') download(safeName(m.paper.outline.title, 'paper') + '.pdf', st.blob, 'application/pdf');
+  else if (st) toast('Couldn\'t make the PDF: ' + st.message);
+}
+function renderPdf(body, chat) {
+  const m = pdfMsg(chat);
+  if (!m) { body.innerHTML = emptyPane('file', 'No PDF yet', 'When the paper is finished, it shows here in the venue\'s own format, as it will be printed.'); return; }
+  const V = VN.venueFor(m.paper), st = pdfOf(m), id = m.id;
+  const b = (act, icon, label, cls) => '<button class="mini' + (cls ? ' ' + cls : '') + '" data-act="' + act + '" data-id="' + id + '">' + ic(icon) + ' ' + label + '</button>';
+  const ready = st && st.state === 'ready';
+  const info = ready ? plural(st.pages, 'page') + (st.seconds ? ' · made in ' + Math.round(st.seconds) + 's' : '') : '';
+  let h = '<div class="toolbar pdf-bar"><span class="tb-title">' + esc(V.name) + ' PDF</span>' + (info ? '<span class="ws-title">' + info + '</span>' : '') + '<span class="spacer"></span>' +
+    (ready ? b('paper-pdf-dl', 'download', 'Download', 'primary') : '') + b('paper-overleaf', 'leaf', 'Open in Overleaf') +
+    (catalog.tex && st && st.state !== 'making' ? b('paper-pdf-again', 'refresh', 'Make again') : '') + '</div>';
+  if (!catalog.tex) {
+    body.innerHTML = h + emptyPane('file', 'This server can\'t make the PDF', 'Its admin hasn\'t set up the PDF maker. Open in Overleaf compiles the same LaTeX: press Recompile there, then Download PDF.');
+    return;
+  }
+  if (!st || st.state === 'making') {
+    body.innerHTML = h + '<div class="ws-empty pdf-wait"><span class="spin"></span><div class="h">Making the ' + esc(V.name) + ' PDF… <span id="pdfWait">' + (st ? Math.round((Date.now() - st.started) / 1000) : 0) + 's</span></div>' +
+      '<div>Forge compiles the LaTeX with the same TeX packages Overleaf uses. The first PDF in a while takes a minute or two while the PDF maker starts.</div></div>';
+    if (!st) makePaperPdf(chat, m);
+    return;
+  }
+  const notes = [];
+  if (st.stale) notes.push('<div class="pdf-note">' + ic('alert') + '<span>The paper changed after this PDF was made.</span>' + b('paper-pdf-again', 'refresh', 'Make it again', 'primary') + '</div>');
+  if (!st.exact) notes.push('<div class="pdf-note">' + ic('alert') + '<span>' + esc(V.name) + '\'s own style files can\'t be included, so this preview uses a ' +
+    (V.kind === 'sn' ? 'stand-in for its class' : 'plain layout') + ': the layout and page count are close, not exact. Open in Overleaf and add the official files (the README says where) for the real one.</span></div>');
+  const probs = st.problems || [], errs = probs.filter(p => p.level === 'error');
+  const list = probs.length ? '<details class="out-text pdf-probs"' + (st.state === 'failed' ? ' open' : '') + '><summary>' + (errs.length ? plural(errs.length, 'error') : plural(probs.length, 'warning')) + ' from LaTeX</summary><ul class="gate-list">' +
+    probs.map(p => '<li><b>' + (p.level === 'error' ? 'Error' : 'Warning') + (p.line ? ', line ' + p.line : '') + ':</b> ' + esc(p.message) + '</li>').join('') + '</ul></details>' : '';
+  if (st.state === 'failed') {
+    body.innerHTML = h + '<div class="pdf-fail"><div class="errbox">' + ic('alert') + '<span>' + (st.latex ? 'The PDF didn\'t compile: ' : 'Couldn\'t make the PDF: ') + esc(st.message) + '</span></div>' + list +
+      '<p class="paper-tip">' + (st.latex ? 'Open in Overleaf shows the same error next to its line, so you can fix it there. Or ask here, for example "Fix the LaTeX error in the Method".'
+        : 'Press Make again in a minute. Meanwhile Open in Overleaf makes the same PDF: press Recompile there, then Download PDF.') + '</p></div>';
+    return;
+  }
+  body.innerHTML = h + notes.join('') + list + '<iframe class="pdf-frame" title="' + esc(V.name) + ' PDF of the paper" src="' + st.url + '#navpanes=0&view=FitH"></iframe>';
+}
+
 // The box when the integrity gate stops a paper: the unsupported claims, and the author's two choices.
 function integrityStopHTML(m) {
   const list = (m.paper && m.paper.gateHeld) || [];
@@ -3744,7 +3870,7 @@ function msgHTML(chat, m) {
   } else if (m.kind === 'forgemd') {
     h += DK.enabled ? DK.forgeHTML(chat, m) : (m.text ? '<div class="md">' + answerHTML(m.text) + '</div>' : '');
   } else if (m.kind === 'paper' && !running && m.output) {
-    h += paperInfoHTML(m) + outputCardHTML(m) + '<details class="out-text"><summary>Show the full text</summary><div class="md">' + md(m.text) + '</div></details>';
+    h += paperInfoHTML(m) + paperCardHTML(m) + '<details class="out-text"><summary>Show the full text</summary><div class="md">' + md(m.text) + '</div></details>';
   } else if (!running && !m.streaming && (guessOutput(chat, m), m.output)) {
     h += outputCardHTML(m) + '<details class="out-text"><summary>Show the full text</summary><div class="md">' + md(m.text) + '</div></details>';
   } else if (m.text) h += '<div class="md">' + withCursor(md(m.text + (m.streaming ? CUR : ''), { codeCard: chat.mode === 'code' })) + '</div>';
@@ -3852,7 +3978,7 @@ const TABS = {
 // The Sources tab shows only when web search is set up (plan section 11) or a chat has sources.
 // In Agent mode only the kinds of result this chat has made show (all of them before the first one).
 const tabsFor = chat => {
-  if (isPaper(chat)) return [['document', 'Paper', 'doc'], ['sources', 'References', 'book']];
+  if (isPaper(chat)) return [['document', 'Paper', 'doc']].concat(catalog.tex ? [['pdf', 'PDF', 'file']] : [], [['sources', 'References', 'book']]);
   const ws = chat.ws, all = TABS[chat.mode].filter(t => (t[0] !== 'sources' || catalog.search || ws.sources.length) && !(chat.readOnly && t[0] === 'run'));
   if (chat.mode !== 'agent') return all;
   const has = { slides: ws.slides.length > 0, document: !!ws.doc, sheet: !!ws.sheet, sources: ws.sources.length > 0 };
@@ -3878,7 +4004,7 @@ function renderWorkspace() {
   destroyEditor();
   const body = $('#wsBody');
   body.dataset.files = ''; body.dataset.file = '';
-  ({ editor: renderEditor, run: renderRun, preview: renderPreview, slides: renderSlides, document: renderDoc, sheet: renderSheet, sources: renderSources })[ws.tab](body, chat);
+  ({ editor: renderEditor, run: renderRun, preview: renderPreview, slides: renderSlides, document: renderDoc, sheet: renderSheet, sources: renderSources, pdf: renderPdf })[ws.tab](body, chat);
 }
 
 // The code editor (CodeMirror, loaded on first use) with a file tree. Drafts show as they stream.
@@ -4114,8 +4240,11 @@ function docTitle(doc) { const m = /^#\s+(.+)$/m.exec(doc || ''); return m ? m[1
 function renderDoc(body, chat) {
   const ws = chat.ws;
   if (!ws.doc) { body.innerHTML = emptyPane('doc', 'No document yet', 'Ask for a report, a brief or any write-up and it appears here.'); return; }
+  // In Paper mode the PDF is the venue's own (the PDF tab); elsewhere the browser's print window makes one.
+  const pm = isPaper(chat) && catalog.tex && !ws.docWriting ? pdfMsg(chat) : null;
   body.innerHTML = '<div class="toolbar"><span class="tb-title">' + esc(docTitle(ws.doc)) + '</span><span class="spacer"></span>' +
-    '<button class="mini" data-act="copy-doc">' + ic('copy') + ' Copy</button><button class="mini" data-act="dl-md">' + ic('download') + ' Markdown</button><button class="mini" data-act="dl-doc">' + ic('download') + ' Word</button><button class="mini" data-act="pdf-doc">' + ic('download') + ' PDF</button></div>' +
+    '<button class="mini" data-act="copy-doc">' + ic('copy') + ' Copy</button><button class="mini" data-act="dl-md">' + ic('download') + ' Markdown</button><button class="mini" data-act="dl-doc">' + ic('download') + ' Word</button>' +
+    (pm ? '<button class="mini" data-act="paper-pdf-view" data-id="' + pm.id + '">' + ic('eye') + ' PDF</button>' : '<button class="mini" data-act="pdf-doc">' + ic('download') + ' PDF</button>') + '</div>' +
     '<div class="doc-view" id="docView"><article class="paper docpage">' + withCursor(docPageHTML(ws.doc + (ws.docWriting ? CUR : ''))) + '</article></div>';
   if (ws.docWriting) { const v = $('#docView'); v.scrollTop = v.scrollHeight; }
 }
@@ -4780,6 +4909,9 @@ function onClick(e) {
     case 'resume': resume(t.dataset.id); break;
     case 'paper-gate': paperGateChoice(t.dataset.id, t.dataset.choice); break;
     case 'paper-overleaf': openInOverleaf(t.dataset.id); break;
+    case 'paper-pdf-view': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) viewPaperPdf(chat, m); break; }
+    case 'paper-pdf-dl': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) downloadPaperPdf(chat, m); break; }
+    case 'paper-pdf-again': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) makePaperPdf(chat, m, true); break; }
     case 'switch-model': openModelMenu(true); break;
     case 'show-key': { const inp = $('#' + t.dataset.for); const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; t.textContent = show ? 'Hide' : 'Show'; break; }
     case 'toggle-steps': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) { m.collapsed = !m.collapsed; renderMsg(chat, m); scheduleSave(); } break; }

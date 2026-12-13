@@ -10,6 +10,7 @@ def fresh_cache():
     from app.routers import papers
     papers._cache.clear()
     papers.per_user._hits.clear()
+    papers.pdf_per_user._hits.clear()
     yield
     papers._cache.clear()
 
@@ -239,3 +240,86 @@ def test_paper_purpose_and_test_answers(client, user):
         events = [json.loads(line[6:]) for line in r.iter_lines() if line.startswith("data: ")]
     text = "".join(e["text"] for e in events if e["type"] == "delta")
     assert json.loads(text)["sections"][0]["name"] == "Introduction"
+
+
+# ---- The paper as a venue-format PDF (forge-tex)
+def _tex(monkeypatch, handler, **settings):
+    from app.config import get_settings
+    from app.routers import papers
+    s = get_settings()
+    monkeypatch.setattr(s, "tex_url", "http://tex.test/")
+    monkeypatch.setattr(s, "tex_token", "t0ken")
+    for k, v in settings.items():
+        monkeypatch.setattr(s, k, v)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(papers.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+
+
+PROJECT = {"files": {"paper.tex": "\\documentclass{article}\\begin{document}Hi\\end{document}", "refs.bib": ""}}
+
+
+def test_pdf_not_set_up(client, user, monkeypatch):
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "tex_url", "")
+    r = client.post("/api/papers/pdf", headers=user, json=PROJECT)
+    assert r.status_code == 503 and "Overleaf" in r.json()["detail"]
+    assert client.get("/api/ai/models", headers=user).json()["tex"] is False
+    assert client.post("/api/papers/pdf", json=PROJECT).status_code == 401
+
+
+def test_pdf_made_by_forge_tex(client, user, monkeypatch):
+    seen = {}
+
+    def handler(req):
+        seen.update(url=str(req.url), auth=req.headers["authorization"], body=json.loads(req.content))
+        return httpx.Response(200, json={"ok": True, "pdf": "JVBERi0=", "pages": 4, "seconds": 3.5, "secret": "dropped",
+                                         "problems": [{"level": "warning", "message": "1 line sticks out into the margin", "line": None}]})
+    _tex(monkeypatch, handler)
+    r = client.post("/api/papers/pdf", headers=user, json=PROJECT)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["ok"] and d["pdf"] == "JVBERi0=" and d["pages"] == 4 and d["problems"][0]["level"] == "warning" and "secret" not in d
+    assert seen["url"] == "http://tex.test/compile" and seen["auth"] == "Bearer t0ken"
+    assert seen["body"] == {"files": PROJECT["files"], "main": "paper.tex"}
+    assert client.get("/api/ai/models", headers=user).json()["tex"] is True
+
+
+def test_pdf_latex_error_passed_on(client, user, monkeypatch):
+    _tex(monkeypatch, lambda req: httpx.Response(200, json={"ok": False, "message": "Undefined control sequence.", "seconds": 2,
+                                                            "problems": [{"level": "error", "message": "Undefined control sequence.", "line": 12}]}))
+    d = client.post("/api/papers/pdf", headers=user, json=PROJECT).json()
+    assert d["ok"] is False and d["message"] == "Undefined control sequence." and d["problems"][0]["line"] == 12 and d["pdf"] == ""
+
+
+@pytest.mark.parametrize("body", [
+    {"files": {"../paper.tex": "x"}, "main": "../paper.tex"},
+    {"files": {"paper.tex": "x", "run.sh": "x"}},
+    {"files": {"refs.bib": ""}},
+    {"files": {"paper.tex": "x" * 1_600_000}},
+])
+def test_pdf_refuses_odd_projects(client, user, monkeypatch, body):
+    _tex(monkeypatch, lambda req: pytest.fail("sent to forge-tex"))
+    assert client.post("/api/papers/pdf", headers=user, json=body).status_code in (413, 422)
+
+
+@pytest.mark.parametrize("answer, code, words", [
+    (httpx.ConnectError("down"), 502, "didn't answer"),
+    (httpx.ReadTimeout("slow"), 504, "asleep"),
+    (httpx.Response(401, json={"detail": "Not allowed."}), 502, "TEX_TOKEN"),
+    (httpx.Response(503, json={"detail": "Busy"}), 503, "busy"),
+    (httpx.Response(200, text="<html>"), 502, "unexpected"),
+])
+def test_pdf_maker_problems(client, user, monkeypatch, answer, code, words):
+    def handler(req):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    _tex(monkeypatch, handler)
+    r = client.post("/api/papers/pdf", headers=user, json=PROJECT)
+    assert r.status_code == code and words in r.json()["detail"]
+
+
+def test_pdf_hourly_limit(client, user, monkeypatch):
+    _tex(monkeypatch, lambda req: httpx.Response(200, json={"ok": True, "pdf": "JVBERi0=", "pages": 1}), tex_per_hour=2)
+    codes = [client.post("/api/papers/pdf", headers=user, json=PROJECT).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]

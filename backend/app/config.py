@@ -104,6 +104,12 @@ class Settings(BaseSettings):
     semantic_scholar_api_key: str = ""
     # OpenAlex asks API users for a contact address (its "polite pool"); optional, the admin's choice.
     openalex_mailto: str = ""
+    # The paper as a real venue-format PDF: forge-tex (tex/ in this repo, a separate Render service) compiles
+    # the LaTeX with Tectonic. Empty TEX_URL = the button says it isn't set up (Open in Overleaf still works).
+    tex_url: str = ""
+    tex_token: str = ""          # the same value as forge-tex's TEX_TOKEN (render.yaml copies it)
+    tex_timeout_s: float = 240.0  # forge-tex sleeps on the free plan: waking it and compiling can take minutes
+    tex_per_hour: int = 20        # compiles per person per hour
 
     # Password hashing: kept small so 512 MB servers survive many logins at once.
     argon2_memory_kib: int = 19_456  # 19 MiB (OWASP minimum recommendation)

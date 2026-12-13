@@ -12,8 +12,13 @@ export const MODES = {
   6: 'Method detail not in your notes',
   7: 'Abstract misses your main result',
   8: 'Private details',
-  9: 'Figure never mentioned'
+  9: 'Figure never mentioned',
+  10: 'Mentions the notes it was written from'
 };
+// Found in a live paper: "Training follows the protocol described in the author's notes", and
+// "a learning rate of three times ten to the power minus five" (a number in words escapes every check).
+const LEAK = /\b(?:the\s+)?authors?['’]?s?['’]?\s+notes\b|\b(?:provided|given|supplied|original)\s+notes\b|\b(?:in|from|per|according to|described in|reported in|listed in|stated in)\s+the\s+notes\b|\bthe\s+notes\s+(?:say|says|state|states|show|shows|report|reports|provide|provides|describe|describes|list|lists|mention|mentions)\b/i;
+const SPELLED = /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[\s\u2010\u2011-]+(?:hundred|thousand|million|billion|point)\b|\bten\s+to\s+the\s+(?:power|minus)\b/i;
 const CITE_RE = /\[\s*@[^\]]*\]/g;
 const keysOf = s => {
   const out = [];
@@ -119,6 +124,9 @@ export function gateFindings(p) {
         if (hp && !low.includes(hp[1].toLowerCase().replace(/s$/, ''))) add(6, 'suspected', name, s, 'Your notes don\'t mention the ' + hp[1].toLowerCase() + '.', 'Leave it out unless your notes give it.');
       }
       REDACT.forEach(([what, re]) => { if (re.test(s)) add(8, 'confirmed', name, s, 'This sentence contains ' + what + '.', 'Remove it before you share the paper.'); });
+      if (LEAK.test(s)) add(10, 'confirmed', name, s, 'This sentence talks about the notes the paper was written from.', 'Write as the authors ("we train with AdamW"), without mentioning any notes.');
+      const spelled = s.match(SPELLED);
+      if (spelled) add(3, 'confirmed', name, s, 'A number is written in words ("' + spelled[0] + '"), so it can\'t be checked against your notes.', 'Write it in digits, exactly as in your notes.');
       if (p.venue && p.venue.anonymous && /\b(corresponding author|our (?:previous|prior|earlier) (?:work|paper))\b/i.test(s)) {
         add(8, 'confirmed', name, s, 'This could reveal who the authors are, and this venue reviews anonymously.', 'Refer to your earlier work in the third person.');
       }

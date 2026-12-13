@@ -71,7 +71,7 @@ The app creates its tables itself on first start (Alembic migrations), so there 
 ## 2. Render (API and website)
 
 1. Sign up at render.com with GitHub.
-2. Click **New → Blueprint** and pick your repository. Render reads `render.yaml` and proposes two free services: the web service `forge-api` and the static site `forge-web`.
+2. Click **New → Blueprint** and pick your repository. Render reads `render.yaml` and proposes three free services: the web services `forge-api` and `forge-tex` (Paper mode's PDF maker) and the static site `forge-web`.
 3. Fill in the values it asks for:
    - `DATABASE_URL`: the pooled Neon string.
    - `MIGRATION_DATABASE_URL`: the direct Neon string, or leave it empty.
@@ -99,6 +99,8 @@ https://forge-web-xxxx.onrender.com,http://tauri.localhost
 ```
 
 The home page is at forge-web's address, the app at `/app/` and the admin console at `/admin/`. `render.yaml` also gives the site its security headers and long caching for `/assets/`.
+
+5. Paper mode's **View the PDF** (optional): copy forge-tex's address and set it as `TEX_URL` on **forge-api → Environment**. Without it, finished papers offer Open in Overleaf and the LaTeX ZIP instead. `TEX_TOKEN` is copied from forge-tex for you. forge-tex's first build takes a few minutes: it downloads Tectonic and the LaTeX packages for every venue. Check it at its address followed by `/health` (`"engine": "Tectonic 0.17.0"`).
 
 - **Your own domain:** add it under **forge-web → Settings → Custom Domains**, then add it to `CORS_ORIGINS` too.
 - **Windows download button:** nothing to set. The home page asks GitHub for the newest Windows release each visit (section 8), so a new version needs no redeploy. Until there is one, the button says the Windows app is on its way. If your repository isn't `step2codehelp-dotcom/forge`, set `VITE_DESKTOP_REPO` on forge-web to yours (`owner/name`).
@@ -341,6 +343,9 @@ Every change to the app goes out to everyone this way, so try it in the browser 
 | `SENTRY_TRACES_RATE` | forge-api | Share of requests to time in Sentry, 0 to 1 (default 0: errors only). |
 | `SEARXNG_URL` | forge-api | Your SearXNG server, for web search in the Agent's Sources tab. Free if you host it. |
 | `TAVILY_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY` | forge-api | Or one of these search services instead. With no search set up, the Sources tab is hidden. |
+| `TEX_URL` | forge-api | forge-tex's address: Paper mode shows and downloads the paper as a PDF in its venue's format. Empty: papers offer Open in Overleaf instead. |
+| `TEX_TOKEN` | forge-api, forge-tex | The same random value on both (render.yaml makes it): only forge-api may ask forge-tex for PDFs. |
+| `TEX_PER_HOUR`, `TEX_TIMEOUT_S` | forge-api | PDFs per person per hour (default 20) and how long to wait for one (default 240 s, as forge-tex may be asleep). |
 | `SEARCH_TIMEOUT_S` | forge-api | How long one web search may take (default 12 seconds). |
 | `ALLOW_PRIVATE_URLS` | forge-api | `1` lets "My key" base URLs point at private networks (for self-hosting inside a company). Off in production by default. |
 | `VITE_API_URL` | forge-web | forge-api's address, which the website calls. Built into the site: redeploy forge-web after changing it. |

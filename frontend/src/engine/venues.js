@@ -138,6 +138,41 @@ export function venueFor(P) {
   const v = venueOf(P && P.venue);
   return P && P.pages ? Object.assign({}, v, { pages: P.pages }) : v;
 }
+// A stand-in for Springer Nature's sn-jnl.cls, sent only when Forge makes the preview PDF (forge-tex): the
+// official class can't be included, and paper.tex can't compile without it. Never put in the LaTeX ZIP.
+const SN_STAND_IN = String.raw`% Forge preview stand-in for sn-jnl.cls. NOT Springer Nature's class: it only lets Forge show a
+% preview of a paper written for it. Submit with the official class.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesClass{sn-jnl}[2026/12/13 Forge preview stand-in]
+\DeclareOption*{}
+\ProcessOptions\relax
+\LoadClass[10pt]{article}
+\RequirePackage[a4paper,text={33pc,51pc},centering]{geometry}
+\RequirePackage[numbers,sort&compress]{natbib}
+\RequirePackage{amsmath,amssymb}
+\AtBeginDocument{\bibliographystyle{unsrtnat}}
+\newcommand\fnm[1]{#1}\newcommand\sur[1]{#1}\newcommand\orgdiv[1]{#1}\newcommand\orgname[1]{#1}\newcommand\orgaddress[1]{#1}
+\newcommand\street[1]{#1}\newcommand\city[1]{#1}\newcommand\postcode[1]{#1}\newcommand\state[1]{#1}\newcommand\country[1]{#1}
+\def\sn@authors{}\def\sn@affils{}\def\sn@emails{}\def\sn@abstract{}\def\sn@keywords{}
+\renewcommand\author{\@ifstar\sn@author\sn@author}
+\newcommand\sn@author[2][]{\ifx\sn@authors\@empty\else\g@addto@macro\sn@authors{, }\fi\g@addto@macro\sn@authors{#2\textsuperscript{#1}}}
+\newcommand\affil{\@ifstar\sn@affil\sn@affil}
+\newcommand\sn@affil[2][]{\g@addto@macro\sn@affils{\par\textsuperscript{#1}#2}}
+\newcommand\email[1]{\g@addto@macro\sn@emails{#1 }}
+\renewcommand\abstract[1]{\gdef\sn@abstract{#1}}
+\newcommand\keywords[1]{\gdef\sn@keywords{#1}}
+\newcommand\backmatter{}
+\renewcommand\maketitle{\begin{flushleft}{\LARGE\bfseries\@title\par}\vskip 1em{\large\sn@authors\par}\vskip .5em
+  {\small\sn@affils\par\ifx\sn@emails\@empty\else E-mail: \sn@emails\par\fi}\end{flushleft}\vskip 1em
+  \noindent{\bfseries Abstract.} \sn@abstract\par\vskip .5em\noindent{\bfseries Keywords:} \sn@keywords\par\vskip 1.5em}
+`;
+/**
+ * Extra files Forge sends with paper.tex and refs.bib to make the preview PDF, and whether the preview's layout
+ * is the venue's own. Venues whose official files Forge can't include use a stand-in or a plain layout.
+ */
+export function previewFiles(v) {
+  return { files: v.kind === 'sn' ? { 'sn-jnl.cls': SN_STAND_IN } : {}, exact: !v.files };
+}
 /** README.md for the LaTeX ZIP: how to open it on Overleaf and what this venue still needs from the author. */
 /** The README of the LaTeX ZIP; `free` are cited papers with a free PDF (linked, not copied). */
 export function readme(v, warnings, free) {
@@ -146,7 +181,8 @@ export function readme(v, warnings, free) {
   if (v.files) {
     lines.push('', '## Add the official ' + v.name + ' files', '',
       'Forge can\'t include them. Download ' + v.files.map(f => f.name + ' from ' + f.from + ': ' + f.url).join('; ') + '.',
-      'Put them next to paper.tex. Until then paper.tex compiles as a plain article, so the layout and page count are not final.');
+      v.kind === 'sn' ? 'Put them next to paper.tex: it needs sn-jnl.cls to compile.'
+        : 'Put them next to paper.tex. Until then paper.tex compiles as a plain article, so the layout and page count are not final.');
     if (v.overleaf) lines.push('Or open the official template on Overleaf (' + v.overleaf + ') and upload paper.tex and refs.bib into it.');
   }
   lines.push('', '## Before you submit', '',

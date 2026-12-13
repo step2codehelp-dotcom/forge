@@ -1,0 +1,8 @@
+tectonic
+tectonic.exe
+cache/
+*.pdf
+*.log
+*.aux
+*.blg
+*.bbl

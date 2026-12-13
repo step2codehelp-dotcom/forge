@@ -164,6 +164,8 @@ function rules(o) {
   return [
     'Rules you must follow:',
     '- Write only from the author\'s notes and the reference list below. Don\'t use what you remember about other papers, and never invent authors, affiliations, acknowledgements, funding, datasets, URLs or code links.',
+    '- Write as the authors ("we train", "our model"). Never mention notes, "the author\'s notes", a reference list, a prompt, Forge or an AI writer in the paper.',
+    '- Write every number in digits exactly as the notes give it (3e-5, 16,384, 41.2), never spelled out in words.',
     '- Use the author\'s names for datasets, tasks and methods exactly as written. Never spell out an abbreviation (such as a dataset name) or say what a dataset contains or measures unless the notes or a cited abstract says so.',
     '- Cite related work only with the keys from the reference list, written as [@key] or [@key1; @key2] before the full stop. Never cite a paper that is not on the list, never invent authors, titles or years, and only say what its title and abstract support.',
     o.kind === 'empirical'
@@ -566,7 +568,9 @@ export function toLatex(p, venue) {
       '', '\\maketitle', '', ...abstractEnv, '', '\\begin{IEEEkeywords}', kws.join(', '), '\\end{IEEEkeywords}', '', body,
       '\\section*{Acknowledgment}', check, ai, '', ...bib('IEEEtran')];
   } else if (kind === 'lncs') {
-    doc = ['\\documentclass[runningheads]{llncs}', '\\usepackage[T1]{fontenc}', '\\usepackage{graphicx}', '\\usepackage{booktabs}', '\\usepackage{amsmath}', '\\usepackage{url}', ...figPre,
+    doc = ['\\documentclass[runningheads]{llncs}', '% For llncs.cls older than 2.23 (2023), which has no credits environment:',
+      '\\ifdefined\\credits\\else\\newenvironment{credits}{\\par\\addvspace{\\medskipamount}\\small}{\\par}\\fi', '\\providecommand{\\discintname}{Disclosure of Interests}',
+      '\\usepackage[T1]{fontenc}', '\\usepackage{graphicx}', '\\usepackage{booktabs}', '\\usepackage{amsmath}', '\\usepackage{url}', ...figPre,
       '', '\\begin{document}', '', '\\title{' + title + '}', '\\author{[Author names]}', '\\authorrunning{[Short author list]}', '\\institute{[Organization, City, Country] \\email{[email]}}', '',
       '\\maketitle', '', '\\begin{abstract}', abs, '', '\\keywords{' + kws.join(' \\and ') + '}', '\\end{abstract}', '', body,
       '\\begin{credits}', ...aiComment, '\\subsubsection{\\discintname}', '% Required by Springer: fill in before you submit.', '[The authors have no competing interests to declare that are relevant to the content of this article.]',

@@ -1,6 +1,6 @@
 # Render Blueprint for Forge (free plan). In Render: New > Blueprint > pick this repo.
-# It creates two separate services: forge-api (the Python API) and forge-web (the website: home page,
-# /app/ and /admin/). The database is on Neon. Steps: docs/DEPLOY.md.
+# It creates three separate services: forge-api (the Python API), forge-web (the website: home page,
+# /app/ and /admin/) and forge-tex (Paper mode's PDF maker). The database is on Neon. Steps: docs/DEPLOY.md.
 # Both services share the workspace's free outbound bandwidth (5 GB a month in Dec 2026).
 services:
   - type: web
@@ -74,6 +74,35 @@ services:
         sync: false
       - key: SERPER_API_KEY
         sync: false
+      # ---- Paper mode's "View the PDF": the paper in its venue's format, made by forge-tex (below).
+      - key: TEX_URL               # forge-tex's address, e.g. https://forge-tex-xxxx.onrender.com (no slash at the end).
+        sync: false                # Known only after the first deploy. Empty = papers offer Open in Overleaf instead.
+      - key: TEX_TOKEN             # copied from forge-tex: only forge-api may ask it for PDFs
+        fromService:
+          type: web
+          name: forge-tex
+          envVarKey: TEX_TOKEN
+
+  # ---- The PDF maker for Paper mode (tex/): compiles a paper's LaTeX with Tectonic, in IEEE, ACM, LNCS and the
+  # other venues' formats, so forge-api never spends its own memory on it. Only the Python standard library.
+  # Free plan: it sleeps when idle, so the first PDF in a while waits about a minute for it to wake.
+  # It shares the workspace's 750 free instance hours a month with forge-api (hours count only while awake).
+  - type: web
+    name: forge-tex
+    runtime: python
+    plan: free
+    region: ohio                   # the same region as forge-api
+    rootDir: tex
+    buildFilter:
+      paths:
+        - tex/**
+    buildCommand: bash build.sh    # downloads Tectonic (checked against its SHA-256) and fills its package cache
+    startCommand: python server.py
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: TEX_TOKEN
+        generateValue: true
 
   # ---- The website: a free static site served from Render's CDN. It never sleeps, so the home page
   # opens at once even while forge-api is asleep.

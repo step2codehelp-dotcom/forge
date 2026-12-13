@@ -22,6 +22,7 @@ from ..ratelimit import SlidingWindow
 
 router = APIRouter(prefix="/api/papers", tags=["papers"])
 per_user = SlidingWindow(limit=40, window_seconds=60)
+pdf_per_user = SlidingWindow(limit=20, window_seconds=3600)   # the limit is set from TEX_PER_HOUR
 
 S2_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 S2_FIELDS = "title,authors,year,venue,externalIds,abstract,url,citationCount,openAccessPdf"
@@ -270,3 +271,69 @@ async def search(body: PaperSearchIn, user: User = Depends(get_current_user)):
     if body.year_max:
         papers = [p for p in papers if p["year"] <= body.year_max]
     return PaperSearchOut(source=source, papers=papers)
+
+
+# ---------------------------------------------------------------- the paper as a venue-format PDF
+# forge-tex (tex/server.py, its own Render service) compiles the LaTeX project the app makes for "LaTeX ZIP"
+# and "Open in Overleaf", with Tectonic, so the person sees the real IEEE / ACM / LNCS layout without leaving
+# Forge. This API only checks the person and passes the files on: a compile never uses this server's memory.
+TEX_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.(tex|bib|sty|cls|bst)$")
+TEX_MAX_CHARS = 1_500_000
+
+
+class PaperPdfIn(BaseModel):
+    files: dict[str, str] = Field(min_length=1, max_length=12)   # file name -> text (paper.tex, refs.bib)
+    main: str = "paper.tex"
+
+
+class PaperPdfProblem(BaseModel):
+    level: str              # "error" or "warning"
+    message: str
+    line: int | None = None
+
+
+class PaperPdfOut(BaseModel):
+    ok: bool
+    pdf: str = ""           # the PDF, base64
+    pages: int = 0
+    seconds: float = 0
+    message: str = ""       # why it failed
+    problems: list[PaperPdfProblem] = []
+
+
+@router.post("/pdf", response_model=PaperPdfOut)
+async def paper_pdf(body: PaperPdfIn, user: User = Depends(get_current_user)):
+    s = get_settings()
+    if not s.tex_url:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "This server can't make the PDF yet (its admin hasn't set up forge-tex). Use Open in Overleaf.")
+    if body.main not in body.files or any(not TEX_NAME.match(n) for n in body.files):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Send the LaTeX project's .tex and .bib files.")
+    if sum(len(t) for t in body.files.values()) > TEX_MAX_CHARS:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "The paper is too long to make a PDF from.")
+    key = str(user.id)
+    pdf_per_user.limit = max(1, s.tex_per_hour)
+    if pdf_per_user.blocked(key):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            f"You made {s.tex_per_hour} PDFs in the last hour. Try again later, or use Open in Overleaf.")
+    pdf_per_user.hit(key)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(s.tex_timeout_s, connect=30)) as client:
+            r = await client.post(s.tex_url.rstrip("/") + "/compile", json={"files": body.files, "main": body.main},
+                                  headers={"Authorization": f"Bearer {s.tex_token}"})
+    except httpx.TimeoutException:
+        raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT,
+                            "Making the PDF took too long. Press it again: the PDF maker may have been asleep.")
+    except httpx.HTTPError:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The PDF maker didn't answer. Try again in a minute.")
+    if r.status_code == 503:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The PDF maker is busy with other papers. Try again in a minute.")
+    if r.status_code in (401, 403):
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The PDF maker refused this server (TEX_TOKEN doesn't match).")
+    try:
+        data = r.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or "ok" not in data:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The PDF maker sent back something unexpected. Try again later.")
+    return PaperPdfOut(**{k: data[k] for k in PaperPdfOut.model_fields if k in data})

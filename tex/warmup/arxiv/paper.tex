@@ -1,0 +1,111 @@
+\documentclass[11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{pgfplots}
+\usepackage{adjustbox}
+\pgfplotsset{compat=1.17}
+\usetikzlibrary{arrows.meta,positioning}
+\definecolor{fseries1}{HTML}{257DE0}
+\definecolor{fseries2}{HTML}{F47230}
+\definecolor{fseries3}{HTML}{00B894}
+\usepackage[numbers]{natbib}
+\usepackage{hyperref}
+
+\title{A Warm-up Paper for arXiv preprint}
+\author{[Author names]}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A short paper used to load the LaTeX packages.
+\end{abstract}
+\noindent\textbf{Keywords:} warm-up; example; latex
+
+\section{Introduction}
+Long inputs are hard \citep{smith2020first,perez2021second}.
+
+\begin{itemize}
+  \item First, a \textbf{new} module.
+  \item Second, an \emph{evaluation}.
+\end{itemize}
+
+\section{Related Work}
+\subsection{Earlier work}
+
+Earlier studies \citep{smith2020first} reduce the cost from O(n\ensuremath{^2}) to O(n) at \ensuremath{\leq} 5\% loss (\ensuremath{\alpha} = 0.1).
+
+\section{Method}
+We train with AdamW at a learning rate of 3e-5 for 10 epochs, with \texttt{batch\_size} 16 and \$x\_i\$.
+
+\begin{figure}[t]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tikzpicture}[node distance=5mm, box/.style={draw=fseries1, fill=fseries1!8, rounded corners=2pt, align=center, font=\small, text width=2.2cm, minimum height=1.1cm}]
+\node[box] (s1) {Read the input};
+\node[box, right=of s1] (s2) {Encode it};
+\node[box, right=of s2] (s3) {Pool the parts};
+\node[box, right=of s3] (s4) {Predict};
+\draw[-{Stealth}] (s1) -- (s2);
+\draw[-{Stealth}] (s2) -- (s3);
+\draw[-{Stealth}] (s3) -- (s4);
+\end{tikzpicture}
+\end{adjustbox}
+\caption{The method, step by step.}
+\label{fig:fig1}
+\end{figure}
+
+\section{Results}
+Our model reaches 91.2, as Figure~\ref{fig:fig2} shows.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.95\linewidth, height=5.2cm, ymin=0, tick label style={font=\scriptsize}, label style={font=\small}, ymajorgrids, grid style={black!10}, axis lines*=left, xlabel={Model}, ylabel={Accuracy}, ybar, bar width=18pt, xtick={1,2,3}, xticklabels={{Ours},{Baseline A},{Baseline B}}, enlarge x limits=0.25, nodes near coords, nodes near coords style={font=\tiny}]
+\addplot[fill=fseries1, draw=none] coordinates {(1,91.2) (2,88.7) (3,87.9)};
+\end{axis}
+\end{tikzpicture}
+\caption{Accuracy of each model.}
+\label{fig:fig2}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\begin{tabular}{lrr}
+\toprule
+Model & Accuracy & Memory (GB) \\
+\midrule
+Ours & 91.2 & 12 \\
+Baseline A & 88.7 & 14 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.95\linewidth, height=5.2cm, ymin=0, tick label style={font=\scriptsize}, label style={font=\small}, ymajorgrids, grid style={black!10}, axis lines*=left, xlabel={Input tokens}, ylabel={Accuracy}, legend style={at={(0.5,1.03)}, anchor=south, legend columns=-1, draw=none, font=\scriptsize}]
+\addplot[color=fseries1, mark=*, line width=1pt, mark size=1.6pt] coordinates {(1024,86.1) (4096,89.4) (16384,91.2)};
+\addplot[color=fseries2, mark=*, line width=1pt, mark size=1.6pt] coordinates {(1024,85) (4096,87.2) (16384,88.7)};
+\legend{Ours,Baseline A}
+\end{axis}
+\end{tikzpicture}
+\caption{Accuracy by input length.}
+\label{fig:fig3}
+\end{figure}
+
+\section{Conclusion}
+The method works on long inputs.
+
+% AI use: say how AI tools were used if your venue asks. A statement you can adapt:
+% The authors used Forge, an AI writing assistant, to draft and revise the text of this paper from the authors' own notes and results, and to find related work on Semantic Scholar or OpenAlex. The authors reviewed and edited the content and take full responsibility for it.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}

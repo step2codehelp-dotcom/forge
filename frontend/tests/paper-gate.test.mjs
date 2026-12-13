@@ -80,6 +80,13 @@ test('integrity gate: the failure modes', () => {
     sections: { 'Related Work': 'Reported baselines show that a GCN attains 0.84 [@wu2018molnet].', Results: 'In our runs GCN [@wu2018molnet] reaches 0.84.' } });
   assert.deepEqual(own.map(x => [x.mode, x.section]), [[2, 'Related Work']]);
   assert.match(own[0].problem, /0\.84 is from your own results, but this sentence credits it to \[@wu2018molnet\]/);
+  // From a live paper: it mentioned "the author's notes", and wrote a number in words to dodge the check.
+  const leak = IG.gateFindings({ notes: 'AdamW, learning rate 3e-5, inputs up to 16,384 tokens.', refs: [], sections: {
+    Method: 'Training follows the protocol described in the author’s notes. We use AdamW at a learning rate of three times ten to the power minus five.',
+    Setup: 'Inputs reach sixteen thousand three hundred eighty-four tokens. We train for ten epochs. The notes we keep in a log are short.' } });
+  assert.deepEqual(IG.confirmed(leak).map(x => [x.mode, x.section]), [[10, 'Method'], [3, 'Method'], [3, 'Setup']]);   // "ten epochs" and "notes we keep" are fine
+  assert.match(leak[1].problem, /written in words \("ten to the power"\)/);
+  assert.equal(IG.MODES[10], 'Mentions the notes it was written from');
 });
 
 test('LaTeX that compiles: Unicode from models, and placeholders after a line break', () => {
@@ -163,4 +170,26 @@ test('LaTeX in each venue\'s format', () => {
   assert.match(tex('iclr'), /\\usepackage\{iclr2027_conference,times\}[\s\S]*\\section\*\{AI Use Statement\}/);
   assert.match(tex('acl'), /\\usepackage\[review\]\{acl\}[\s\S]*\\IfFileExists\{acl\.sty\}\{\}\{\\bibliographystyle\{plainnat\}\}/);
   assert.match(tex('springer-nature'), /\\documentclass\[pdflatex,sn-mathphys-num\]\{sn-jnl\}[\s\S]*\\abstract\{We pool graphs\.\}[\s\S]*\\keywords\{graphs, pooling\}\n\n\\maketitle[\s\S]*\\item AI Use Declaration:/);
+});
+
+test('the preview PDF: exact venues, the Springer Nature stand-in, and older llncs', () => {
+  const exact = VN.VENUE_ORDER.filter(id => VN.previewFiles(VN.venueOf(id)).exact);
+  assert.deepEqual(exact.sort(), ['acm', 'article', 'arxiv', 'elsevier', 'ieee-conf', 'ieee-journal', 'lncs'].sort());
+  VN.VENUE_ORDER.filter(id => id !== 'springer-nature').forEach(id => assert.deepEqual(VN.previewFiles(VN.venueOf(id)).files, {}, id));
+  const sn = VN.previewFiles(VN.venueOf('springer-nature'));
+  assert.deepEqual(Object.keys(sn.files), ['sn-jnl.cls']);
+  const cls = sn.files['sn-jnl.cls'];
+  assert.match(cls, /NOT Springer Nature's class/);
+  assert.match(cls, /\\ProvidesClass\{sn-jnl\}/);
+  // Every sn-jnl command paper.tex uses is defined by the stand-in.
+  const paper = { outline: PA.withVenueSections(outline, VN.venueOf('springer-nature')), sections: { Introduction: '## Introduction\n\nHi.' }, refs: [], figures: [], abstract: 'A.', keywords: ['a', 'b', 'c', 'd'] };
+  const tex = PA.toLatex(paper, VN.venueOf('springer-nature'));
+  ['fnm', 'sur', 'email', 'affil', 'orgdiv', 'orgname', 'orgaddress', 'city', 'country', 'abstract', 'keywords', 'backmatter'].forEach(c => {
+    assert.ok(tex.includes('\\' + c), 'paper.tex uses \\' + c);
+    assert.match(cls, new RegExp('\\\\(?:new|renew)command\\\\' + c + '\\b'), 'stand-in defines \\' + c);
+  });
+  assert.match(VN.readme(VN.venueOf('springer-nature'), [], []), /it needs sn-jnl\.cls to compile/);
+  const lncs = PA.toLatex(Object.assign({}, paper, { outline: PA.withVenueSections(outline, VN.venueOf('lncs')) }), VN.venueOf('lncs'));
+  assert.ok(lncs.indexOf('\\ifdefined\\credits\\else\\newenvironment{credits}') < lncs.indexOf('\\begin{document}'));
+  assert.match(lncs, /\\providecommand\{\\discintname\}/);
 });
