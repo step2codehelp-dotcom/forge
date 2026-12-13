@@ -29,6 +29,12 @@ Project rules for Forge. Forge sends this file with every request, so the style 
 - Add every new npm package to `package.json` with an exact version.
 - Every setting comes from an environment variable and is listed in `.env.example`.
 - Keep `/api/health` and the smoke test working.
+- API shapes: a list route returns a JSON array, create and update return the saved object, delete returns 204. (The browser preview answers /api calls with sample data in these shapes.)
+
+## Look
+
+- The design comes from Forge UI (`frontend/src/forge-ui.css`) and its theme (`frontend/src/theme.css`), described in `DESIGN.md`. Plain elements already look finished; build screens from its classes (`.header`, `.card`, `.grid`, `.list`, `.empty`, `.badge`, `.alert`...).
+- Do not edit `forge-ui.css`. Change colours, fonts and corners in `theme.css`. This app's own styles go in `frontend/src/App.css`, using the theme variables (`var(--accent)`, `var(--surface)`...), never hard-coded colours.
 
 ## Environment variables
 

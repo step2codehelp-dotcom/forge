@@ -5,7 +5,9 @@ import { keyHelpHTML, startsFree, keyHelp, hostOf } from './keyhelp.js';
 import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK } from './engine/blocks.js';
 import { runChecks } from './engine/checks.js';
 import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest } from './engine/preview.js';
-import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, stepSystem, editSystem, fixSystem, handoff, editRetryPrompt, checksPrompt, previewPrompt, pastedErrorPrompt, staticForgeMd, staticReadme } from './engine/prompts.js';
+import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, stepSystem, editSystem, fixSystem, designSystem, designPrompt, reviewSystem, reviewPrompt, handoff, editRetryPrompt, checksPrompt, previewPrompt, pastedErrorPrompt, staticForgeMd, staticReadme } from './engine/prompts.js';
+import { THEMES, kitFiles, kitPaths, hasKit, ensureKit, defaultDesign, parseDesign, designMd, themeCss, modelTier } from './engine/kit.js';
+import { styleFindings } from './engine/look.js';
 import { safeName, downloadZip, exportPptx, exportDocx, exportXlsx, longDate, XLSX_FIRST_ROW } from './engine/exports.js';
 import { layoutAt, isDark, kickerOf, figuresOf, labelOf, density, twoCols, cardBox, figBox, headBox, keyFigure, whenOf, closingLines, plain as plainText } from './engine/deck.js';
 import { createDesktopUI } from './desktop-ui.js';
@@ -1533,7 +1535,7 @@ async function runPlan(ctx) {
   const s1 = addStep(ctx, { label: 'Making a plan', detail: 'Waiting for ' + sourceName(ctx.model) });
   m.streaming = true;
   const res = await streamModel(ctx, {
-    system: planSystem(), prompt: m.request,
+    system: planSystem({ tier: tierOf(ctx) }), prompt: m.request,
     onOpen: () => { s1.detail = 'Thinking · ' + (ctx.modelLabel || ctx.model.name); renderMsg(chat, m); },
     onInfo: (label, detail) => { s1.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, m); },
     onDelta: t => { m.text = t; renderMsg(chat, m); }
@@ -1588,6 +1590,7 @@ async function runBuild(ctx) {
   await createServerRun(chat, r);
   try {
     if (!r.applied) await applyTemplate(ctx, r);
+    if (!r.designed && hasKit(ws.files)) await designLook(ctx, r);
   } catch (e) { failStep(ctx, r, 0, e); throw e; }
   for (let i = 0; i < r.steps.length; i++) {
     if (r.steps[i].status === 'done' || r.steps[i].status === 'skipped') continue;
@@ -1596,9 +1599,12 @@ async function runBuild(ctx) {
   r.current = r.steps.length;
   renderMsg(chat, m);
   const make = (req, recent) => handoff({ goal: r.goal, files: ws.files, plan: planFor(r), request: req, recent: recent });
-  const fin = await finalChecks(ctx, { system: fixSystem(), make: make, runId: r.server ? r.id : undefined });
-  const tests = await deskTests(ctx, { system: fixSystem(), make: make, runId: r.server ? r.id : undefined });
+  keepKit(ws, r.design);
+  const fin = await finalChecks(ctx, { system: fixSystem(kitOpts(ctx)), make: make, runId: r.server ? r.id : undefined });
+  const tests = await deskTests(ctx, { system: fixSystem(kitOpts(ctx)), make: make, runId: r.server ? r.id : undefined });
   if (tests) fin.note = tests.text + (fin.note ? ' ' + fin.note : '');
+  fin.look = await reviewLook(ctx, { make: make, runId: r.server ? r.id : undefined });
+  if (fin.look && fin.look.note) fin.note = (fin.note ? fin.note + ' ' : '') + fin.look.note;
   r.status = 'done';
   serverRun(r, () => hooks.api.patchRun(r.id, { status: 'done', current_step: r.steps.length }));
   m.summary = runSummary(r, fin);
@@ -1620,6 +1626,11 @@ async function applyTemplate(ctx, r) {
     st.detail = plural(Object.keys(t.files).length, 'file') + ' · needs ' + t.needs;
     ws.active = ['frontend/src/App.jsx', 'frontend/index.html', 'backend/main.py', 'backend/app.js'].find(p => ws.files[p] != null) || ws.active;
   }
+  // Forge UI: the design kit and a first theme, so the app looks finished whatever the model writes.
+  const design = r.design || defaultDesign(r.goal), kf = kitFiles(r.template, design);
+  Object.keys(kf).forEach(p => add(p, kf[p]));
+  add('DESIGN.md', designMd(design, r.goal));
+  keepKit(ws, design);
   ws.template = r.template; r.applied = true;
   endStep(ctx, st);
   if (isCur(chat)) setTab(chat, 'editor');
@@ -1635,12 +1646,13 @@ async function runStepAt(ctx, r, i, resumed) {
   serverRun(r, () => hooks.api.patchRun(r.id, { status: 'running', current_step: i }).then(() => hooks.api.patchStep(r.id, i, { status: 'running' })));
   const extra = resumed ? 'Resumed after a pause. Unfinished work on this step was thrown away, so do the whole step.' : '';
   const res = await turnWithRetries(ctx, {
-    system: stepSystem({ preview: r.template !== 'static' }),
+    system: stepSystem(Object.assign({ preview: r.template !== 'static' }, kitOpts(ctx))),
     label: 'Step ' + (i + 1) + ' of ' + n + ': ' + st.title,
     prompt: handoff({ goal: r.goal, files: ws.files, plan: planFor(r), stepIndex: i, stepTitle: st.title, recent: ctx.recent, extra: extra }),
     retry: (req, paths) => handoff({ goal: r.goal, files: ws.files, plan: planFor(r), request: req, recent: paths }),
     runId: r.server ? r.id : undefined, step: i
   });
+  keepKit(ws, r.design);
   st.status = 'done'; st.summary = shortSummary(res.prose); st.files = res.changed;
   if (res.failures.length) st.note = plural(res.failures.length, 'change') + ' could not be applied: ' + res.failures.map(f => f.path).join(', ');
   ctx.recent = res.changed.concat(ctx.recent.filter(p => !res.changed.includes(p))).slice(0, 8);
@@ -1650,6 +1662,101 @@ async function runStepAt(ctx, r, i, resumed) {
     files_changed: res.changed.slice(0, 500), tokens_in: res.tokensIn, tokens_out: res.tokensOut, error: st.note ? st.note.slice(0, 4000) : null }));
   checkpointLater(chat, r);
 }
+// ---------------------------------------------------------------- the design agents
+const tierOf = ctx => modelTier(ctx.model, ctx.modelLabel);
+const kitOpts = ctx => ({ kit: hasKit(ctx.chat.ws.files), tier: tierOf(ctx) });
+/** Keep Forge UI, the theme and the fonts linked, whatever the model rewrote. */
+function keepKit(ws, design) {
+  const changed = ensureKit(ws.files, design);
+  changed.forEach(p => { if (!ws.order.includes(p)) ws.order.push(p); });
+  return changed;
+}
+// Designer: picks the theme, fonts and layout before any code, and writes DESIGN.md. If the
+// model's answer is unusable, Forge picks a theme from the request, so the build always goes on.
+async function designLook(ctx, r) {
+  const chat = ctx.chat, ws = chat.ws, tier = tierOf(ctx);
+  const st = addStep(ctx, { label: 'Designer · Picking the look', detail: 'Theme, fonts and layout' });
+  let design = defaultDesign(r.goal);
+  try {
+    const res = await streamModel(ctx, { system: designSystem({ tier: tier }), prompt: designPrompt(r.goal, r.steps), runId: r.server ? r.id : undefined,
+      onInfo: (label, detail) => { st.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, ctx.msg); }, onDelta: () => {} });
+    design = parseDesign(res.text, r.goal);
+  } catch (e) {
+    if (e === CANCEL || ctx.cancelled) throw e;
+    // A failed designer answer is not worth stopping for: the steps meet the same error if it lasts.
+  }
+  ctx.check();
+  const k = kitPaths(ws.files);
+  if (k) ws.files[k.theme] = themeCss(design);
+  ws.files['DESIGN.md'] = designMd(design, r.goal);
+  if (!ws.order.includes('DESIGN.md')) ws.order.push('DESIGN.md');
+  keepKit(ws, design);
+  r.design = design; r.designed = true;
+  const t = THEMES[design.theme];
+  st.detail = t.name + ' theme · ' + design.heading + (design.body !== design.heading ? ' and ' + design.body : '') + (design.fromModel ? '' : ' · picked by Forge');
+  endStep(ctx, st);
+  scheduleSave();
+}
+/** The files the reviewer most likely changes: the app's CSS and its main screens. */
+function lookFiles(files) {
+  return Object.keys(files).filter(p => /(^|\/)(App|app|style|styles|index|main)\.css$|(^|\/)(App\.[jt]sx|index\.html|app\.js)$|\/components\/[^/]+\.[jt]sx$/.test(p) && !/node_modules|dist\//.test(p)).slice(0, 8);
+}
+async function collectAudit(ctx) {
+  const chat = ctx.chat, ws = chat.ws;
+  if (!isCur(chat)) return null;
+  ws.pvAudit = null;
+  ws.previewKey++;
+  setTab(chat, 'preview');
+  const t0 = Date.now();
+  while (Date.now() - t0 < 12000) {
+    await ctx.wait(200);
+    if (!isCur(chat) || ws.tab !== 'preview') return null;
+    if (ws.pvAudit) return ws.pvAudit;
+  }
+  return null;
+}
+// Reviewer: looks at the finished app (the code and the live preview) and polishes it. Small and
+// standard models only fix what the checks found; large models always get a polish pass. A polish
+// that breaks the checks or the preview is undone.
+async function reviewLook(ctx, o) {
+  const chat = ctx.chat, ws = chat.ws, tier = tierOf(ctx);
+  if (!hasKit(ws.files) || ctx.cancelled || !findEntry(ws.files)) return null;
+  const st = addStep(ctx, { label: 'Reviewer · Checking the look', detail: 'Opening the preview' });
+  try {
+    const audit = await collectAudit(ctx);
+    const findings = styleFindings(ws.files);
+    (audit || []).forEach(x => { if (!(/no CSS uses them/.test(x) && findings.some(f => /no CSS defines them/.test(f)))) findings.push(x); });
+    if (!findings.length && tier !== 'large') {
+      st.detail = audit ? 'Looks finished' : 'The code looks fine · the preview was not on screen';
+      endStep(ctx, st);
+      return { findings: [] };
+    }
+    st.detail = findings.length ? plural(findings.length, 'thing') + ' to polish' : 'Adding a final polish';
+    endStep(ctx, st);
+    const before = { files: Object.assign({}, ws.files), order: ws.order.slice() };
+    const checksBefore = runChecks(ws.files).length, errsBefore = previewErrorTexts(ws).length;
+    const res = await turnWithRetries(ctx, { system: reviewSystem({ tier: tier }), label: 'Reviewer · Polishing the look', runId: o.runId,
+      prompt: o.make(reviewPrompt(findings, { tier: tier }), lookFiles(ws.files)), retry: o.make });
+    keepKit(ws, ctx.msg.run && ctx.msg.run.design);
+    if (!res.changed.length) return { findings: findings };
+    const errs = await collectPreviewErrors(ctx);
+    if (runChecks(ws.files).length > checksBefore || (errs && errs.length > errsBefore)) {
+      ws.files = before.files; ws.order = before.order; ws.drafts = {};
+      if (isCur(chat)) renderWorkspace();
+      endStep(ctx, addStep(ctx, { label: 'Reviewer · Undid the polish', detail: 'It broke something, so the app is kept as it was' }), 'error');
+      return { findings: findings, reverted: true };
+    }
+    return { findings: findings, polished: true };
+  } catch (e) {
+    ws.drafts = {};
+    if (st.status === 'running') endStep(ctx, st, 'stopped');
+    if (e === CANCEL || ctx.cancelled) return { note: 'You stopped the look review.' };
+    const p = pauseFrom(e, { text: '' });
+    if (!p) throw e;
+    return { note: 'The look review stopped early: ' + p.message };
+  }
+}
+
 // Pause (section 8.4): drop the step's unfinished work, put the step back to todo, keep the reason.
 function failStep(ctx, r, i, e) {
   const chat = ctx.chat, ws = chat.ws, st = r.steps[i];
@@ -1760,6 +1867,12 @@ function runSummary(r, fin) {
   if (fin.problems && fin.problems.length) out.push('', plural(fin.problems.length, 'check') + ' still ' + (fin.problems.length === 1 ? 'fails' : 'fail') + ': ' + fin.problems.slice(0, 3).map(p => (p.file ? '`' + p.file + '` ' : '') + p.message).join(' · ') + ' See the **Run** tab.');
   else out.push('', 'All checks passed: imports, packages, ports, `.env.example` and README commands.');
   if (fin.previewErrors && fin.previewErrors.length) out.push('', 'The preview still shows ' + plural(fin.previewErrors.length, 'error') + '. Open the **Preview** tab to see ' + (fin.previewErrors.length === 1 ? 'it' : 'them') + '.');
+  if (r.design && THEMES[r.design.theme]) {
+    const lk = fin.look || {};
+    out.push('', 'Look: the **' + THEMES[r.design.theme].name + '** theme with ' + r.design.heading + '. ' +
+      (lk.polished ? 'The reviewer polished ' + (lk.findings.length ? plural(lk.findings.length, 'detail') : 'the finish') + '. ' : lk.reverted ? "The reviewer's polish broke something, so it was undone. " : '') +
+      'Change colours and fonts in `theme.css`, or ask for a different look.');
+  }
   if (fin.note) out.push('', fin.note);
   out.push('', r.template === 'static' ? 'Try it in the **Preview** tab. **Download ZIP** gives you the files.'
     : 'The **Preview** tab shows the frontend only. To run the whole app, open the **Run** tab: download the ZIP and run the commands shown there.');
@@ -1777,16 +1890,17 @@ async function runEdit(ctx) {
   const goal = (chat.messages.find(x => x.role === 'user') || {}).text || m.request;
   const make = (req, recent) => handoff({ goal: goal, files: ws.files, request: req, recent: recent });
   try {
-    const res = await turnWithRetries(ctx, { system: m.fix ? fixSystem() : editSystem(), label: m.fix ? 'Fixing it' : 'Making the change', prompt: make(m.request, ws.active ? [ws.active] : []), retry: make,
+    const res = await turnWithRetries(ctx, { system: m.fix ? fixSystem(kitOpts(ctx)) : editSystem(kitOpts(ctx)), label: m.fix ? 'Fixing it' : 'Making the change', prompt: make(m.request, ws.active ? [ws.active] : []), retry: make,
       onText: t => { m.text = t; m.streaming = true; } });
     m.streaming = false; m.text = res.text;
     // Blocks in the answer that never reached the files, not even after asking again.
     m.failedSegs = res.firstFailures.filter(f => !res.changed.includes(f.path)).map(f => f.seg);
     if (!res.changed.length) { m.note = res.failures.length ? 'The change could not be applied to the files.' : 'No files were changed.'; renderMsg(chat, m); return; }
-    const fin = await finalChecks(ctx, { system: fixSystem(), make: make });
+    keepKit(ws);
+    const fin = await finalChecks(ctx, { system: fixSystem(kitOpts(ctx)), make: make });
     if (fin.problems.length) m.note = plural(fin.problems.length, 'check') + ' still ' + (fin.problems.length === 1 ? 'fails' : 'fail') + '. See the Run tab.';
     if (fin.note) m.note = (m.note ? m.note + ' ' : '') + fin.note;
-    const tests = await deskTests(ctx, { system: fixSystem(), make: make });
+    const tests = await deskTests(ctx, { system: fixSystem(kitOpts(ctx)), make: make });
     if (tests && tests.ok) m.checked = tests.text;
     else if (tests) m.note = (m.note ? m.note + ' ' : '') + tests.text.replace(/`/g, '');
   } catch (e) {
@@ -3251,7 +3365,7 @@ function runPreview(chat) {
 let pvSeq = 0;
 function renderPreview(body, chat) {
   const ws = chat.ws, entry = findEntry(ws.files);
-  ws.pvErrors = []; PV.ready = false;
+  ws.pvErrors = []; ws.pvMock = false; PV.ready = false;
   if (!entry) {
     body.innerHTML = emptyPane('eye', 'Nothing to preview yet', ws.order.length ? 'This project has no index.html, so there is no page to show here.' + (chat.readOnly ? '' : ' The Run tab shows how to run it on your computer.') : 'Ask the agent to build an app and its frontend runs here.');
     return;
@@ -3279,6 +3393,8 @@ function onPreviewMessage(e) {
   if (!d || d.forgePreview !== 1 || !f || e.source !== f.contentWindow) return;
   const chat = cur(), ws = chat.ws;
   if (d.type === 'ready') { PV.ready = true; return; }
+  if (d.type === 'audit') { ws.pvAudit = Array.isArray(d.issues) ? d.issues.slice(0, 8).map(x => String(x).slice(0, 500)) : []; return; }
+  if (d.type === 'mock') { ws.pvMock = true; updatePvBar(chat); return; }
   let item = null;
   if (d.type === 'error') item = { kind: 'error', text: String(d.message || 'Error').slice(0, 600) + (d.line ? ' (line ' + d.line + ')' : '') };
   else if (d.type === 'console') item = { kind: 'error', text: 'console.error: ' + String(d.message || '').slice(0, 600) };
@@ -3296,11 +3412,12 @@ function updatePvBar(chat) {
   const bar = $('#pvBar');
   if (!bar || !isCur(chat)) return;
   const ws = chat.ws, errs = previewErrorTexts(ws), backend = ws.pvErrors.filter(x => x.kind === 'backend');
-  if (!errs.length && !backend.length) { bar.hidden = true; return; }
+  if (!errs.length && !backend.length && !ws.pvMock) { bar.hidden = true; return; }
   bar.hidden = false;
   bar.innerHTML = (errs.length ? '<div class="pv-row err">' + ic('alert') + '<b>' + plural(errs.length, 'error') + '</b><span class="pv-first" title="' + esc(errs[0]) + '">' + esc(errs[0].split('\n')[0]) + '</span><span class="spacer"></span>' +
       (chat.running ? '' : '<button class="mini primary" data-act="pv-fix">' + ic('wrench') + ' Fix with AI</button>') + '</div>' : '') +
-    (backend.length ? '<div class="pv-row info">' + ic('globe') + '<span>The backend does not run in the browser preview, so ' + plural(backend.length, 'call') + ' to it failed here. That is expected: run the app on your computer to try ' + (backend.length === 1 ? 'it' : 'them') + '.</span><button class="mini ghost" data-act="open-tab" data-tab="run">How to run</button></div>' : '');
+    (backend.length ? '<div class="pv-row info">' + ic('globe') + '<span>The backend does not run in the browser preview, so ' + plural(backend.length, 'call') + ' to it failed here. That is expected: run the app on your computer to try ' + (backend.length === 1 ? 'it' : 'them') + '.</span><button class="mini ghost" data-act="open-tab" data-tab="run">How to run</button></div>'
+      : ws.pvMock ? '<div class="pv-row info">' + ic('globe') + '<span>Sample data: the backend does not run in the browser preview, so Forge answers its calls with data kept in this tab. Run the app on your computer to use the real database.</span><button class="mini ghost" data-act="open-tab" data-tab="run">How to run</button></div>' : '');
 }
 // Open in a new tab: a wrapper page on this site holds the app in a sandboxed iframe (never a blob URL).
 function openPreviewTab(chat) {

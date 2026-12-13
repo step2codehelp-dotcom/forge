@@ -36,7 +36,7 @@ function render(items) {
     span.textContent = item.title;
     label.append(box, span);
     const del = document.createElement('button');
-    del.className = 'ghost';
+    del.className = 'btn-ghost btn-sm';
     del.textContent = 'Delete';
     del.addEventListener('click', async () => {
       await request(`/items/${item.id}`, { method: 'DELETE' });

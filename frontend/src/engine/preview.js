@@ -110,6 +110,172 @@ export const CAPTURE = '(function(){var P=function(d){try{d.forgePreview=1;paren
   'X.prototype.send=function(){var x=this;x.addEventListener("loadend",function(){if(!x.status||x.status>=400)P({type:"request",url:String(x.__u),status:x.status})});return sd.apply(this,arguments)}}' +
   'addEventListener("load",function(){P({type:"ready"})})})();';
 
+// The backend can't run in the browser, so for full-stack projects the preview answers /api calls
+// itself with sample data kept in the tab, following the API rules in every template's FORGE.md:
+// lists are JSON arrays, create and update return the saved object, delete returns 204.
+// Written as a real function (tested in tests/preview.test.mjs) and sent as text.
+export function forgeMock(win) {
+  var w = win || window, f = w.fetch;
+  if (!f || w.__forgeMock) return;
+  var db = {}, seq = 1, told = false;
+  var P = function (d) { try { d.forgePreview = 1; w.parent.postMessage(d, '*'); } catch (e) { /* not in a frame */ } };
+  var USER = { id: 1, name: 'Preview user', email: 'you@example.com' };
+  var ACTIONS = /^(toggle|complete|completed|done|undo|archive|unarchive|pin|unpin|like|star|restore|favorite|favourite)$/;
+  var reply = function (status, data) {
+    return new w.Response(status === 204 ? null : JSON.stringify(data), { status: status, headers: { 'Content-Type': 'application/json' } });
+  };
+  var flip = function (item, action) {
+    var keys = action === 'pin' || action === 'unpin' ? ['pinned', 'is_pinned'] : /archive/.test(action) ? ['archived', 'is_archived']
+      : /like|star|fav/.test(action) ? ['liked', 'starred', 'favorite', 'favourite'] : ['done', 'completed', 'is_done', 'is_completed', 'complete'];
+    var key = keys.filter(function (k) { return k in item; })[0] || keys[0];
+    item[key] = /^un|undo/.test(action) ? false : action === 'toggle' ? !item[key] : true;
+  };
+  function handle(method, parts, query, data) {
+    if (!told) { told = true; P({ type: 'mock' }); }
+    if (!parts.length || /^(health|status|ping)$/.test(parts[0])) return reply(200, { status: 'ok' });
+    var last = parts[parts.length - 1];
+    if (method === 'POST' && /^(login|signin|sign-in|register|signup|sign-up)$/.test(last)) {
+      return reply(200, { token: 'preview-token', user: Object.assign({}, USER, data && data.name ? { name: data.name } : {}, data && data.email ? { email: data.email } : {}) });
+    }
+    if (/^(logout|signout|sign-out)$/.test(last)) return reply(200, { ok: true });
+    if (parts.length === 1 && /^(me|user|profile|session|account)$/.test(parts[0]) && method === 'GET') return reply(200, USER);
+    var action = null;
+    if (parts.length >= 3 && ACTIONS.test(last)) { action = last; parts = parts.slice(0, -1); }
+    var id = parts.length % 2 === 0 ? parts[parts.length - 1] : null;
+    var col = (id == null ? parts : parts.slice(0, -1)).join('/');
+    var list = db[col] || (db[col] = []);
+    var find = function () { for (var i = 0; i < list.length; i++) if (String(list[i].id) === String(id)) return i; return -1; };
+    var now = new Date().toISOString();
+    if (id == null) {
+      if (method === 'GET') {
+        var out = list.slice();
+        query.forEach(function (v, k) {
+          if (!v) return;
+          if (/^(q|query|search|term|keyword|s|filter)$/.test(k)) {
+            var t = v.toLowerCase();
+            out = out.filter(function (it) { return Object.keys(it).some(function (key) { return typeof it[key] === 'string' && it[key].toLowerCase().indexOf(t) >= 0; }); });
+          } else if (out.length && k in out[0]) out = out.filter(function (it) { return String(it[k]) === v; });
+        });
+        return reply(200, out);
+      }
+      if (method === 'POST') {
+        var item = Object.assign({}, data && typeof data === 'object' && !Array.isArray(data) ? data : {}, { id: seq++, created_at: now, updated_at: now });
+        list.unshift(item);
+        return reply(201, item);
+      }
+      if (method === 'DELETE') { list.length = 0; return reply(204, null); }
+      return reply(405, { error: 'Not allowed' });
+    }
+    var i = find();
+    if (i < 0) return reply(404, { error: 'Not found' });
+    if (action) { flip(list[i], action); list[i].updated_at = now; return reply(200, list[i]); }
+    if (method === 'GET') return reply(200, list[i]);
+    if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
+      Object.assign(list[i], data && typeof data === 'object' ? data : {}, { id: list[i].id, updated_at: now });
+      return reply(200, list[i]);
+    }
+    if (method === 'DELETE') { list.splice(i, 1); return reply(204, null); }
+    return reply(405, { error: 'Not allowed' });
+  }
+  w.__forgeMock = true;
+  w.fetch = function (input, init) {
+    var url = typeof input === 'string' ? input : (input && input.url) || String(input);
+    var m = /^(?:https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?)?(?:\.{0,2}\/)?api\/([^?#]*)(?:\?([^#]*))?/.exec(url);
+    if (!m) return f.apply(this, arguments);
+    var method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+    var body = init && init.body, data = null;
+    if (typeof body === 'string') { try { data = JSON.parse(body); } catch (e) { data = null; } }
+    else if (body && typeof body.forEach === 'function' && !(body instanceof w.Blob)) { data = {}; body.forEach(function (v, k) { data[k] = v; }); }
+    var parts = m[1].split('/').filter(Boolean).map(function (x) { try { return decodeURIComponent(x); } catch (e) { return x; } });
+    var query = new w.URLSearchParams(m[2] || '');
+    return new Promise(function (resolve) { setTimeout(function () { resolve(handle(method, parts, query, data)); }, 120); });
+  };
+}
+
+// The reviewer's eyes on the page: after it loads, report what looks unfinished.
+export function forgeAudit(win) {
+  var w = win || window, d = w.document;
+  var P = function (x) { try { x.forgePreview = 1; w.parent.postMessage(x, '*'); } catch (e) { /* not in a frame */ } };
+  var rgb = function (c) { var m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(c || ''); return m ? [+m[1], +m[2], +m[3], m[4] == null ? 1 : +m[4]] : null; };
+  var lum = function (c) { var a = c.slice(0, 3).map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }); return 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]; };
+  var name = function (el) {
+    var t = (el.textContent || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 30);
+    return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.classList.length ? '.' + el.classList[0] : '') + (t ? ' "' + t + '"' : '');
+  };
+  var bgOf = function (el) {
+    for (var n = el; n && n.nodeType === 1; n = n.parentElement) {
+      var s = w.getComputedStyle(n);
+      if (s.backgroundImage && s.backgroundImage !== 'none') return null;
+      var c = rgb(s.backgroundColor);
+      if (c && c[3] >= 0.9) return c;
+    }
+    return [255, 255, 255, 1];
+  };
+  function run(tries) {
+    var b = d.body;
+    if (!b) return;
+    if ((b.innerText || '').trim().length < 15 && !b.querySelector('img,svg,canvas,video') && tries < 3) { setTimeout(function () { run(tries + 1); }, 1000); return; }
+    var out = [], W = w.innerWidth, H = w.innerHeight;
+    var fam = w.getComputedStyle(b).fontFamily.toLowerCase();
+    if (/^("?times new roman"?|"?times"?|serif)\s*(,|$)/.test(fam)) out.push('The page uses the browser\'s default serif font: no font is set on body, or the CSS did not load.');
+    var plain = 0, pex = '';
+    d.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=hidden]):not([type=range]):not([type=color]):not([type=file]),textarea,select,button').forEach(function (el) {
+      if (!el.offsetParent) return;
+      var s = w.getComputedStyle(el);
+      if (s.fontSize === '13.3333px' || /inset|outset/.test(s.borderTopStyle) || /^rgb\((239|240), (239|240), (239|240)\)$/.test(s.backgroundColor)) { plain++; if (!pex) pex = name(el); }
+    });
+    if (plain) out.push(plain + ' form controls still look like plain browser controls (for example ' + pex + '). Style them with Forge UI or the theme variables.');
+    var low = 0, lex = '', seen = 0;
+    var els = d.querySelectorAll('h1,h2,h3,h4,h5,p,span,a,li,label,button,td,th,small,strong,em,div');
+    for (var i = 0; i < els.length && seen < 500; i++) {
+      var el = els[i], own = false;
+      for (var k = 0; k < el.childNodes.length; k++) if (el.childNodes[k].nodeType === 3 && el.childNodes[k].textContent.trim()) { own = true; break; }
+      if (!own || !el.offsetParent) continue;
+      seen++;
+      var s = w.getComputedStyle(el), fg = rgb(s.color), bg = bgOf(el);
+      if (!fg || !bg || fg[3] < 0.5 || s.opacity === '0') continue;
+      var l1 = lum(fg), l2 = lum(bg), ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      var big = parseFloat(s.fontSize) >= 18.6 || (parseFloat(s.fontSize) >= 14 && +s.fontWeight >= 700);
+      if (ratio < (big ? 2.2 : 3)) { low++; if (!lex) lex = name(el); }
+    }
+    if (low) out.push(low + ' pieces of text are hard to read against their background (for example ' + lex + '). Use --text, --text-2 or --text-3 on the theme surfaces.');
+    var sw = d.documentElement.scrollWidth;
+    if (sw > W + 4) {
+      var wide = null;
+      d.querySelectorAll('body *').forEach(function (el) { var r = el.getBoundingClientRect(); if (r.right > W + 4 && r.width > 40 && (!wide || r.width > wide.getBoundingClientRect().width)) wide = el; });
+      out.push('The page is ' + (sw - W) + 'px wider than the window, so it scrolls sideways' + (wide ? ' (' + name(wide) + ')' : '') + '.');
+    }
+    var huge = null;
+    d.querySelectorAll('body *').forEach(function (el) {
+      if (huge) return;
+      var s = w.getComputedStyle(el), r = el.getBoundingClientRect();
+      if (s.backgroundImage !== 'none' && /gradient/.test(s.backgroundImage) && (r.width > W * 1.6 || r.height > H * 2.5) && /absolute|fixed/.test(s.position)) huge = el;
+    });
+    if (huge) out.push('A very large decorative shape (' + name(huge) + ') spills far past the window. Keep decorations inside the screen.');
+    var txt = (b.innerText || '').trim();
+    if (txt.length < 15 && !b.querySelector('img,svg,canvas,video')) out.push('The page shows almost nothing.');
+    var broken = [].filter.call(d.images, function (im) { return im.complete && !im.naturalWidth && im.getAttribute('src'); });
+    if (broken.length) out.push(broken.length + ' image' + (broken.length > 1 ? 's' : '') + ' did not load (' + String(broken[0].getAttribute('src')).slice(0, 80) + ').');
+    var known = {}, take = function (rules) {
+      for (var r = 0; r < rules.length; r++) {
+        if (rules[r].cssRules) take(rules[r].cssRules);
+        var sel = rules[r].selectorText, m, re = /\.(-?[_a-zA-Z][\w-]*)/g;
+        if (sel) while ((m = re.exec(sel))) known[m[1]] = 1;
+      }
+    };
+    for (var j = 0; j < d.styleSheets.length; j++) { try { take(d.styleSheets[j].cssRules); } catch (e) { /* another origin's sheet */ } }
+    var miss = [];
+    d.querySelectorAll('[class]').forEach(function (el) {
+      if (el.closest('svg')) return;
+      el.classList.forEach(function (c) { if (!known[c] && !/^(js-|is-|has-)/.test(c) && miss.indexOf(c) < 0) miss.push(c); });
+    });
+    if (miss.length) out.push('These classes are on the page but no CSS uses them: .' + miss.slice(0, 12).join(', .') + '.');
+    P({ type: 'audit', issues: out.slice(0, 8) });
+  }
+  w.__forgeAudit = function () { run(3); };
+  w.addEventListener('load', function () { setTimeout(function () { run(0); }, 1200); });
+}
+
 function errorPage(message) {
   return '<!doctype html><html><head><meta charset="utf-8"><' + SCR + '>' + CAPTURE + '</' + SCR + '>' +
     '<style>body{margin:0;font:14px/1.5 system-ui,sans-serif;background:#1a0f0c;color:#ffd9cc;padding:24px}pre{white-space:pre-wrap;font:12.5px/1.6 ui-monospace,monospace;background:#0f0a08;border:1px solid #5a2a1c;border-radius:8px;padding:14px}</style>' +
@@ -225,7 +391,8 @@ export async function buildPreview(files) {
   } catch (e) {
     return { html: errorPage(e && e.message ? e.message : String(e)), kind: 'error', entry: entry, backend: backend, error: e && e.message };
   }
-  const capture = '<' + SCR + '>' + CAPTURE + '</' + SCR + '>';
+  const capture = (backend ? '<' + SCR + '>(' + forgeMock.toString() + ')()</' + SCR + '>' : '') +
+    '<' + SCR + '>' + CAPTURE + '</' + SCR + '><' + SCR + '>(' + forgeAudit.toString() + ')()</' + SCR + '>';
   if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + capture);
   else if (/<html[^>]*>/i.test(html)) html = html.replace(/<html[^>]*>/i, m => m + '<head>' + capture + '</head>');
   else html = capture + html;

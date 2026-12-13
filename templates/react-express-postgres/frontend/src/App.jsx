@@ -39,26 +39,39 @@ export default function App() {
   }
 
   return (
-    <main className="app">
-      <h1>My list</h1>
-      <form className="add" onSubmit={add}>
+    <div className="app">
+      <header className="header">
+        <div>
+          <h1>My list</h1>
+          <p>{loading ? 'Loading…' : items.length === 1 ? '1 item' : `${items.length} items`}</p>
+        </div>
+      </header>
+
+      {error && <div className="alert error" role="alert">{error}</div>}
+
+      <form className="card add" onSubmit={add}>
         <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Add an item" aria-label="New item" />
         <button type="submit">Add</button>
       </form>
-      {error && <p className="error">{error}</p>}
-      {loading ? <p className="muted">Loading…</p> : items.length === 0 ? <p className="muted">Nothing here yet.</p> : (
-        <ul className="items">
+
+      {loading ? <div className="spinner" aria-label="Loading" /> : items.length === 0 ? (
+        <div className="empty">
+          <h3>Nothing here yet</h3>
+          <p>Add your first item above.</p>
+        </div>
+      ) : (
+        <ul className="list">
           {items.map(item => (
             <li key={item.id} className={item.done ? 'done' : ''}>
               <label>
                 <input type="checkbox" checked={item.done} onChange={() => toggle(item)} />
                 <span>{item.title}</span>
               </label>
-              <button className="ghost" onClick={() => remove(item)} aria-label={'Delete ' + item.title}>Delete</button>
+              <button className="btn-ghost btn-sm" onClick={() => remove(item)} aria-label={'Delete ' + item.title}>Delete</button>
             </li>
           ))}
         </ul>
       )}
-    </main>
+    </div>
   );
 }

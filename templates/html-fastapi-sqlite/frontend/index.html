@@ -8,14 +8,22 @@
   </head>
   <body>
     <main class="app">
-      <h1>My list</h1>
-      <form class="add" id="addForm">
+      <header class="header">
+        <div>
+          <h1>My list</h1>
+          <p>Saved in your database</p>
+        </div>
+      </header>
+      <div class="alert error" id="error" role="alert" hidden></div>
+      <form class="card add" id="addForm">
         <input id="title" placeholder="Add an item" aria-label="New item" />
         <button type="submit">Add</button>
       </form>
-      <p class="error" id="error" hidden></p>
-      <ul class="items" id="items"></ul>
-      <p class="muted" id="empty" hidden>Nothing here yet.</p>
+      <ul class="list" id="items"></ul>
+      <div class="empty" id="empty" hidden>
+        <h3>Nothing here yet</h3>
+        <p>Add your first item above.</p>
+      </div>
     </main>
     <script src="app.js"></script>
   </body>
