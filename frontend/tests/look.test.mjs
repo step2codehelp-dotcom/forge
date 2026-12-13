@@ -158,3 +158,12 @@ test('the checks send classes with no CSS back to be fixed, in projects with For
   // Older projects without the kit are left alone.
   assert.deepEqual(runChecks({ 'index.html': '<div class="whatever">x</div>' }).filter(x => x.check === 'styles'), []);
 });
+
+test("today's free OpenRouter models get the right size", () => {
+  const t = m => modelTier({ model: m });
+  assert.equal(t('nvidia/nemotron-3-ultra-550b-a55b:free'), 'large', '55B active is not small');
+  assert.equal(t('google/gemma-4-31b-it:free'), 'standard');
+  assert.equal(t('nvidia/nemotron-3.5-super-vl:free'), 'standard');
+  for (const m of ['google/gemma-4-26b-a4b-it:free', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', 'nvidia/nemotron-3.5-lightning:free',
+    'recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free', 'liquid/lfm-3-1.7b:free', 'qwen2.5-coder:7b', 'llama-3.1-8b-instant']) assert.equal(t(m), 'small', m);
+});
