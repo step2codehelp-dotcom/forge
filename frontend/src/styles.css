@@ -1097,3 +1097,9 @@ button.bell-item:hover,button.bell-item:focus-visible{background:var(--hover);co
 .bell-empty{display:flex;flex-direction:column;align-items:center;gap:10px;margin:0;padding:26px 18px;text-align:center;font-size:13px;color:var(--text-3)}
 .bell-empty .i{width:22px;height:22px;opacity:.6}
 @media (prefers-reduced-motion:reduce){.bell-pop{animation:none}}
+/* Paper mode: a free PDF of each reference that has one */
+.src .src-main{flex:1;min-width:0}
+.src .src-pdf{align-self:center;flex:none;display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;font-weight:600;color:var(--text);text-decoration:none;background:var(--bg)}
+.src .src-pdf svg{width:13px;height:13px}
+.src .src-pdf:hover{border-color:var(--accent-text);color:var(--accent-text)}
+.src-note{font-size:12px;color:var(--text-2);margin:0 12px 12px}

@@ -172,6 +172,21 @@ def test_retracted_papers_left_out():
     assert _from_openalex(dict(item, is_retracted=False)) is not None
 
 
+def test_free_pdf_links():
+    """Each paper carries a free, legal copy when one is known: OpenAlex's open-access PDF, Semantic Scholar's, or arXiv's."""
+    from app.routers.papers import _from_openalex, _from_s2
+    base = {"display_name": "Graph pooling", "publication_year": 2020, "authorships": [{"author": {"display_name": "A B"}}]}
+    assert _from_openalex(dict(base, best_oa_location={"pdf_url": "https://repo.org/p.pdf"}))["pdf"] == "https://repo.org/p.pdf"
+    assert _from_openalex(dict(base, primary_location={"is_oa": True, "pdf_url": "https://pub.org/p.pdf"}))["pdf"] == "https://pub.org/p.pdf"
+    assert _from_openalex(dict(base, primary_location={"is_oa": False, "pdf_url": "https://pub.org/paywall.pdf"}))["pdf"] == ""
+    assert _from_openalex(dict(base, doi="https://doi.org/10.48550/arxiv.1806.08804"))["pdf"] == "https://arxiv.org/pdf/1806.08804"
+    s2 = {"paperId": "x", "title": "T", "year": 2019, "authors": [{"name": "C D"}]}
+    assert _from_s2(dict(s2, openAccessPdf={"url": "https://s2.org/a.pdf"}))["pdf"] == "https://s2.org/a.pdf"
+    assert _from_s2(dict(s2, externalIds={"ArXiv": "1706.03762"}))["pdf"] == "https://arxiv.org/pdf/1706.03762"
+    assert _from_s2(dict(s2, openAccessPdf={"url": ""}))["pdf"] == ""
+    assert _from_s2(dict(s2, openAccessPdf={"url": "javascript:alert(1)"}))["pdf"] == ""
+
+
 def test_turned_off(client, user, monkeypatch):
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "papers_enabled", False)
@@ -193,6 +208,10 @@ def test_mock_paper_agents():
     assert "[[fig1]]" in first and "97.3%" in first          # the unsupported claim the integrity gate must catch
     fixed = mock_answer("# Your task now\nRewrite the section \"Discussion\" in full.", "paper", 30, "You are a section writer of Forge Paper")
     assert "97.3%" not in fixed
+    # EMPTY-SECTION: the Introduction comes back as unfinished reasoning only, which tests the retry and the stop.
+    empty = mock_answer("# The author's notes\nEMPTY-SECTION\n\n# Your task now\nWrite section 1 of 6: \"Introduction\".", "paper", 30,
+                        "You are a section writer of Forge Paper")
+    assert empty.startswith("<think>") and "</think>" not in empty and "##" not in empty
 
 
 def test_paper_purpose_and_test_answers(client, user):

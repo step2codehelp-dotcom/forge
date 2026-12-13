@@ -43,6 +43,9 @@ test('figures go at their [[figN]] line, or at the end of their section', () => 
   assert.equal(PA.placeFigures('One.\n\n[[fig1]]\n\nTwo.', 'Method', figs, r), 'One.\n\n<fig1>\n\nTwo.');
   assert.equal(PA.placeFigures('Only text.', 'Results', figs, r), 'Only text.\n\n<fig2>');
   assert.equal(PA.placeFigures('x\n[[fig9]]\ny', 'Method', figs, r), 'x\n\ny\n\n<fig1>');   // an unknown token goes
+  // A marker inside a sentence (as a live model wrote it) goes after that paragraph, never shown as text.
+  assert.equal(PA.placeFigures('Figure 2 shows the scores. [[fig2]]\n\nNext.', 'Results', figs, r), 'Figure 2 shows the scores.\n\n<fig2>\n\nNext.');
+  assert.equal(PA.placeFigures('As shown ([[fig1]]), it works.', 'Method', figs, r), 'As shown, it works.\n\n<fig1>');
 });
 
 test('integrity gate: the failure modes', () => {
@@ -72,6 +75,25 @@ test('integrity gate: the failure modes', () => {
   assert.ok(!/SGD|0\.95|30\.1%|Surprisingly|a@b\.com|\| GCN/.test(r.sections.Results + r.sections.Method));
   assert.match(r.sections.Results, /\| Ours \| 0\.91 \|/);
   assert.match(IG.texWarnings(f.slice(0, 1))[0], /^% WARNING: Potential failure mode 6 \(Method detail not in your notes\) in Method: .* Verify before submission\.$/);
+  // The author's own number credited to a cited paper (as a live paper did), but not when the sentence says "our".
+  const own = IG.gateFindings({ notes: 'GCN 0.84, ours 0.91.', refs: [{ key: 'wu2018molnet', abstract: 'A benchmark of molecular datasets.' }],
+    sections: { 'Related Work': 'Reported baselines show that a GCN attains 0.84 [@wu2018molnet].', Results: 'In our runs GCN [@wu2018molnet] reaches 0.84.' } });
+  assert.deepEqual(own.map(x => [x.mode, x.section]), [[2, 'Related Work']]);
+  assert.match(own[0].problem, /0\.84 is from your own results, but this sentence credits it to \[@wu2018molnet\]/);
+});
+
+test('LaTeX that compiles: Unicode from models, and placeholders after a line break', () => {
+  // Overleaf's errors on a live paper: "Unicode character U+202F" and "Illegal unit of measure" from "\\ [email]".
+  assert.equal(PA.texEscape('ROC‑AUC 0.91 % — “best” × 3, α ≤ 0.5 café \u{1F680}'),
+    'ROC-AUC 0.91\\,\\% --- ``best\'\' \\ensuremath{\\times} 3, \\ensuremath{\\alpha} \\ensuremath{\\leq} 0.5 café ');
+  const p = { outline: { title: 'T x', kind: 'empirical', sections: [{ name: 'Results' }] }, sections: { Results: '## Results\n\nWe reach 0.91 ± 0.02.' },
+    refs: [{ key: 'a2020b', title: 'A “paper”', authors: ['Jörg Ö', 'Li — Wei'], year: 2020, abstract: '' }], abstract: 'Abs.', figures: [] };
+  for (const id of VN.VENUE_ORDER) {
+    const tex = PA.toLatex(p, VN.venueOf(id));
+    assert.ok(!/[ -⁯ ±]/.test(tex), id + ' has a character pdfLaTeX cannot print');
+    assert.ok(!/\\\\\s*\[/.test(tex), id + ' has a bracket right after a line break');
+  }
+  assert.ok(!/[ -⁯]/.test(PA.toBibtex(p.refs)));
 });
 
 test('safe revision: no new unsupported claims or limitations', () => {
@@ -101,6 +123,10 @@ test('venues: detection, page limits and the cutoff', () => {
   const o = PA.withVenueSections({ sections: [{ name: 'Introduction' }, { name: 'Conclusion' }] }, VN.venueOf('acl'));
   assert.deepEqual(o.sections.map(s => s.name + (s.extra ? '*' : '')), ['Introduction', 'Conclusion', 'Limitations*']);
   assert.ok(VN.readme(VN.venueOf('neurips'), []).includes('Formatting_Instructions_For_NeurIPS_2026.zip'));
+  // Free copies of the cited papers: listed with their number in the paper, linked not copied.
+  const free = VN.readme(VN.venueOf('ieee-conf'), [], [{ n: 2, title: 'DiffPool', year: 2018, pdf: 'https://arxiv.org/pdf/1806.08804' }]);
+  assert.match(free, /## Free copies of the cited papers\n\n.*links to them; it doesn't copy them\.\n- \[2\] DiffPool \(2018\): https:\/\/arxiv\.org\/pdf\/1806\.08804\n/);
+  assert.ok(!VN.readme(VN.venueOf('ieee-conf'), [], []).includes('Free copies'));
 });
 
 test('abstract: keywords, highlights and the word limit', () => {

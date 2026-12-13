@@ -139,7 +139,8 @@ export function venueFor(P) {
   return P && P.pages ? Object.assign({}, v, { pages: P.pages }) : v;
 }
 /** README.md for the LaTeX ZIP: how to open it on Overleaf and what this venue still needs from the author. */
-export function readme(v, warnings) {
+/** The README of the LaTeX ZIP; `free` are cited papers with a free PDF (linked, not copied). */
+export function readme(v, warnings, free) {
   const lines = ['# Your paper', '', 'Made with Forge Paper mode, in the ' + v.name + ' format.', '',
     '## Open it on Overleaf', '', '1. On overleaf.com choose New Project, then Upload Project, and upload this ZIP.', '2. Compile paper.tex with pdfLaTeX.'];
   if (v.files) {
@@ -159,5 +160,9 @@ export function readme(v, warnings) {
     v.pagesNote ? '- ' + v.pagesNote : '',
     v.official ? '- Author guidelines: ' + v.official : '');
   if (warnings && warnings.length) lines.push('', '## Check these first', '', ...warnings.map(w => '- ' + w));
+  if (free && free.length) {
+    lines.push('', '## Free copies of the cited papers', '', 'Open-access or arXiv copies, numbered as in the paper. Forge links to them; it doesn\'t copy them.', '',
+      ...free.map(r => '- ' + (r.n ? '[' + r.n + '] ' : '') + r.title + ' (' + r.year + '): ' + r.pdf));
+  }
   return lines.filter(l => l !== '').join('\n').replace(/\n(#+ )/g, '\n\n$1').replace(/(#+ [^\n]+)\n/g, '$1\n\n') + '\n';
 }

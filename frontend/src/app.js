@@ -2107,7 +2107,7 @@ async function paperCall(ctx, system, prompt, o) {
     }
   }
   if (o && o.onText) o.onText(text);
-  return text.replace(/<think>[\s\S]*?<\/think>/g, '');
+  return text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '');   // also reasoning cut off before its end
 }
 // What the writer, the reviser and the checks need to know about the venue and the paper.
 const paperOpts = P => ({ kind: P.outline.kind, venue: VN.venueFor(P) });
@@ -2125,7 +2125,8 @@ function paperDraft(ctx, name, partial, base) {
   refresh(chat, 'document');
 }
 const refSource = (r, cited) => ({ t: r.title, d: [r.venue, r.year].filter(Boolean).join(' · ') + (cited ? '' : ' · not cited'),
-  s: r.authors.slice(0, 4).join(', ') + (r.authors.length > 4 ? ' et al.' : ''), u: r.url || (r.doi ? 'https://doi.org/' + r.doi : '') });
+  s: r.authors.slice(0, 4).join(', ') + (r.authors.length > 4 ? ' et al.' : ''), u: r.url || (r.doi ? 'https://doi.org/' + r.doi : ''),
+  p: /^https?:\/\//.test(r.pdf || '') ? r.pdf : '' });
 async function paperWrite(ctx) {
   const chat = ctx.chat, msg = ctx.msg, P = msg.paper, tier = tierOf(ctx), V = VN.venueFor(P);
   if (!P.outline) {
@@ -2149,13 +2150,25 @@ async function paperWrite(ctx) {
     const i = P.next, s = secs[i], where = 'section ' + (i + 1) + ' of ' + secs.length;
     const st = addStep(ctx, { label: 'Writing ' + s.name, detail: where });
     const prevText = i > 0 ? PA.stripHeading(P.sections[secs[i - 1].name] || '') : '';
-    const text = await paperCall(ctx, PA.sectionSystem(paperOpts(P)),
+    const write = () => paperCall(ctx, PA.sectionSystem(paperOpts(P)),
       PA.sectionPrompt({ outline: P.outline, index: i, refs: P.refs, notes: P.notes, prevText: prevText, words: PA.sectionWords(s.name, tier, perSection), figures: P.figures }),
       { step: st, detail: where, onText: t => paperDraft(ctx, s.name, PA.sectionFrom(t, s.name)) });
-    const c = PA.cleanCites(PA.sectionFrom(text, s.name), P.refs);
+    let c = PA.cleanCites(PA.sectionFrom(await write(), s.name), P.refs);
+    // A busy free model sometimes answers with nothing (or only its reasoning): ask once more,
+    // then stop so Continue can try again, rather than keep an empty section.
+    if (PA.stripHeading(c.text).length < 80) {
+      st.detail = where + ' · the answer was empty, asking again';
+      renderMsg(ctx.chat, ctx.msg);
+      c = PA.cleanCites(PA.sectionFrom(await write(), s.name), P.refs);
+      if (PA.stripHeading(c.text).length < 80) {
+        st.detail = 'the model answered with no text, twice';
+        endStep(ctx, st, 'error');
+        throw new Paused('provider_down', 'The model sent back an empty ' + s.name + ' twice. Press Continue to try again, or pick another model.');
+      }
+    }
     P.sections[s.name] = c.text; P.dropped += c.unknown.length;
     st.detail = sectionNote(c);
-    endStep(ctx, st, PA.stripHeading(c.text).length < 80 ? 'error' : 'done');
+    endStep(ctx, st);
     P.next++;
     paperDraft(ctx); scheduleSave();
   }
@@ -2328,13 +2341,15 @@ async function paperReview(ctx, rounds) {
       const c = PA.cleanCites(PA.sectionFrom(text, name), P.refs);
       // Safe revision: a rewrite that adds unsupported claims or new limitations is not kept.
       const why = IG.revisionProblem(gateInput(P), name, draft[name], c.text);
+      const empty = !why && PA.stripHeading(c.text).length <= 200;
       if (why) st.detail = 'Kept the earlier version: ' + why;
+      else if (empty) st.detail = 'Kept the earlier version: the model\'s answer was empty';
       else {
-        if (PA.stripHeading(c.text).length > 200) draft[name] = c.text;
+        draft[name] = c.text;
         P.dropped += c.unknown.length;
         st.detail = sectionNote(c);
       }
-      endStep(ctx, st, why ? 'error' : 'done');
+      endStep(ctx, st, why || empty ? 'error' : 'done');
     }
     const r = await review(draft, P.round + 2);
     P.round++;
@@ -2438,8 +2453,12 @@ function paperInfoHTML(m) {
 function renderReferences(body, chat) {
   const ws = chat.ws;
   if (!ws.sources.length) { body.innerHTML = emptyPane('book', 'No references yet', 'Paper mode finds them on Semantic Scholar or OpenAlex, and the paper cites only these.'); return; }
-  body.innerHTML = '<div class="toolbar"><span class="tb-title">' + plural(ws.sources.length, 'reference') + '</span><span class="spacer"></span><span class="ws-title">Numbered as in the paper</span></div>' +
-    '<div class="src-list">' + ws.sources.map((x, i) => '<div class="src"><div class="fav">' + (i + 1) + '</div><div><div class="st">' + (x.u ? '<a href="' + esc(x.u) + '" target="_blank" rel="noopener noreferrer">' + esc(x.t) + '</a>' : esc(x.t)) + '</div><div class="sd">' + esc(x.d) + '</div><div class="ss">' + esc(x.s) + '</div></div></div>').join('') + '</div>';
+  const free = ws.sources.filter(x => x.p).length;
+  body.innerHTML = '<div class="toolbar"><span class="tb-title">' + plural(ws.sources.length, 'reference') + '</span><span class="spacer"></span><span class="ws-title">' +
+    (free ? free + ' with a free PDF · ' : '') + 'Numbered as in the paper</span></div>' +
+    '<div class="src-list">' + ws.sources.map((x, i) => '<div class="src"><div class="fav">' + (i + 1) + '</div><div class="src-main"><div class="st">' + (x.u ? '<a href="' + esc(x.u) + '" target="_blank" rel="noopener noreferrer">' + esc(x.t) + '</a>' : esc(x.t)) + '</div><div class="sd">' + esc(x.d) + '</div><div class="ss">' + esc(x.s) + '</div></div>' +
+      (x.p ? '<a class="src-pdf" href="' + esc(x.p) + '" target="_blank" rel="noopener noreferrer" title="A free, legal copy of this paper">' + ic('download') + 'PDF</a>' : '') + '</div>').join('') + '</div>' +
+    (free ? '<p class="src-note">PDF opens a free, legal copy (open access or arXiv). Forge links to these papers; it doesn\'t copy them.</p>' : '');
 }
 // The LaTeX project: paper.tex in the venue's format, refs.bib (only the references it cites) and a README.
 function latexFiles(P) {
@@ -2448,7 +2467,7 @@ function latexFiles(P) {
   const warnings = IG.texWarnings(found);
   return {
     'paper.tex': PA.toLatex(Object.assign({}, P, { warnings: warnings }), V), 'refs.bib': PA.toBibtex(P.refs, body),
-    'README.md': VN.readme(V, found.map(f => f.section + ': ' + f.problem))
+    'README.md': VN.readme(V, found.map(f => f.section + ': ' + f.problem), PA.refsInOrder(P).cited.map((r, i) => Object.assign({}, r, { n: i + 1 })).filter(r => /^https?:\/\//.test(r.pdf || '')))
   };
 }
 function downloadLatex(P) {

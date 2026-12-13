@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api/papers", tags=["papers"])
 per_user = SlidingWindow(limit=40, window_seconds=60)
 
 S2_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
-S2_FIELDS = "title,authors,year,venue,externalIds,abstract,url,citationCount"
+S2_FIELDS = "title,authors,year,venue,externalIds,abstract,url,citationCount,openAccessPdf"
 OPENALEX_URL = "https://api.openalex.org/works"
 CACHE_TTL = 24 * 3600
 _cache: dict[str, tuple[float, str, list[dict]]] = {}
@@ -49,6 +49,7 @@ class Paper(BaseModel):
     url: str = ""
     abstract: str = ""
     citations: int = 0
+    pdf: str = ""   # a free, legal open-access copy (the publisher's, a repository's or arXiv), when one is known
 
 
 class PaperSearchOut(BaseModel):
@@ -89,17 +90,22 @@ def _paper(**kw) -> dict | None:
     url = _text(kw.get("url"), 1000)
     if not url.startswith(("https://", "http://")):
         url = f"https://doi.org/{doi}" if doi else ""
+    pdf = _text(kw.get("pdf"), 1000)
+    arxiv = re.match(r"10\.48550/arxiv\.(.+)$", doi, re.I)
+    if not pdf.startswith(("https://", "http://")):
+        pdf = f"https://arxiv.org/pdf/{arxiv.group(1)}" if arxiv else ""   # every arXiv paper is free to read
     return {"id": _text(kw.get("id"), 120), "title": title, "authors": authors, "year": year,
             "venue": _text(kw.get("venue"), 200), "doi": doi, "url": url,
-            "abstract": _text(kw.get("abstract"), 700), "citations": int(kw.get("citations") or 0)}
+            "abstract": _text(kw.get("abstract"), 700), "citations": int(kw.get("citations") or 0), "pdf": pdf}
 
 
 def _from_s2(item: dict) -> dict | None:
     ext = item.get("externalIds") or {}
     return _paper(id="s2:" + str(item.get("paperId") or ""), title=item.get("title"),
                   authors=[a.get("name") for a in item.get("authors") or []], year=item.get("year"),
-                  venue=item.get("venue"), doi=ext.get("DOI"), url=item.get("url"),
-                  abstract=item.get("abstract"), citations=item.get("citationCount"))
+                  venue=item.get("venue"), doi=ext.get("DOI") or (f"10.48550/arXiv.{ext['ArXiv']}" if ext.get("ArXiv") else None),
+                  url=item.get("url"), abstract=item.get("abstract"), citations=item.get("citationCount"),
+                  pdf=(item.get("openAccessPdf") or {}).get("url"))
 
 
 def _abstract(inverted: dict | None) -> str:
@@ -114,11 +120,13 @@ def _from_openalex(item: dict) -> dict | None:
     if item.get("is_retracted"):   # a retracted paper is never cited
         return None
     loc = item.get("primary_location") or {}
+    best = item.get("best_oa_location") or {}
+    pdf = best.get("pdf_url") or (loc.get("pdf_url") if loc.get("is_oa") else None)
     return _paper(id="oa:" + str(item.get("id") or "").rsplit("/", 1)[-1], title=item.get("display_name") or item.get("title"),
                   authors=[(a.get("author") or {}).get("display_name") for a in item.get("authorships") or []],
                   year=item.get("publication_year"), venue=(loc.get("source") or {}).get("display_name"),
                   doi=item.get("doi"), url=loc.get("landing_page_url") or item.get("doi"),
-                  abstract=_abstract(item.get("abstract_inverted_index")), citations=item.get("cited_by_count"))
+                  abstract=_abstract(item.get("abstract_inverted_index")), citations=item.get("cited_by_count"), pdf=pdf)
 
 
 async def search_s2(query: str, limit: int, year_max: int | None = None) -> list[dict]:
@@ -142,7 +150,7 @@ async def search_s2(query: str, limit: int, year_max: int | None = None) -> list
 async def search_openalex(query: str, limit: int, year_max: int | None = None) -> list[dict]:
     s = get_settings()
     params = {"search": query, "per-page": limit,
-              "select": "id,display_name,authorships,publication_year,primary_location,doi,cited_by_count,abstract_inverted_index,is_retracted"}
+              "select": "id,display_name,authorships,publication_year,primary_location,best_oa_location,doi,cited_by_count,abstract_inverted_index,is_retracted"}
     if year_max:
         params["filter"] = f"publication_year:<{year_max + 1}"
     if s.openalex_mailto.strip():

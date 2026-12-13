@@ -88,7 +88,15 @@ export function gateFindings(p) {
           add(3, 'confirmed', name, s, n + ' is not a possible value here.', 'Check the number against your notes.');
           continue;
         }
-        if (have.has(v)) continue;
+        if (have.has(v)) {
+          // The author's own number credited to a cited paper (a live paper wrote "GCN attains 0.84 [11]"
+          // with 0.84 from the author's runs): flagged unless the sentence says it is the author's result.
+          if (keys.length && !ours && !keys.some(k => refs[k] && numberSet(refs[k].abstract).has(v))) {
+            add(2, 'confirmed', name, s, n + ' is from your own results, but this sentence credits it to ' + keys.map(k => '[@' + k + ']').join(' ') + '.',
+              'Say it is your result ("in our experiments"), or keep the citation only for the method.');
+          }
+          continue;
+        }
         if (keys.length) {
           if (!keys.some(k => refs[k] && numberSet(refs[k].abstract).has(v))) {
             add(2, 'confirmed', name, s, n + ' is credited to ' + keys.map(k => '[@' + k + ']').join(' ') + ', but the abstract of that paper doesn\'t contain it.', 'Remove the number or say only what the cited abstract says.');

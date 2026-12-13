@@ -6,7 +6,7 @@
 // Adapted from PaperOrchestra (Song et al., 2026, arXiv:2604.05018) and its open skill pack
 // (github.com/Ar9av/PaperOrchestra, MIT): its pipeline, reviewer rubric, halt rules and failure-mode gates.
 
-import { figureDataUrl, figureTex, figurePreamble } from './figures.js';
+import { figureDataUrl, figureTex, figurePreamble, texUnicode } from './figures.js';
 import { AI_USE } from './venues.js';
 
 const NOTES_CHARS = 9000;
@@ -164,6 +164,7 @@ function rules(o) {
   return [
     'Rules you must follow:',
     '- Write only from the author\'s notes and the reference list below. Don\'t use what you remember about other papers, and never invent authors, affiliations, acknowledgements, funding, datasets, URLs or code links.',
+    '- Use the author\'s names for datasets, tasks and methods exactly as written. Never spell out an abbreviation (such as a dataset name) or say what a dataset contains or measures unless the notes or a cited abstract says so.',
     '- Cite related work only with the keys from the reference list, written as [@key] or [@key1; @key2] before the full stop. Never cite a paper that is not on the list, never invent authors, titles or years, and only say what its title and abstract support.',
     o.kind === 'empirical'
       ? '- Every number about the author\'s own work must come from the author\'s notes, copied exactly. Never invent results, datasets, baselines or ablations, and never call something "essential" or "key to performance" unless the notes show a comparison without it.'
@@ -446,7 +447,14 @@ export function placeFigures(text, name, figures, render) {
   const mine = (figures || []).filter(f => f.section === name), byId = {};
   (figures || []).forEach(f => { byId[f.id] = f; });
   const used = new Set();
-  let t = String(text || '').replace(FIG_TOKEN, (m, id) => {
+  // A model sometimes puts the marker inside a sentence: the figure goes after that paragraph.
+  const lifted = String(text || '').split(/\n{2,}/).map(par => {
+    if (/^[ \t]*\[\[fig\d+\]\][ \t]*$/.test(par.trim())) return par;
+    const ids = [];
+    const rest = par.replace(/[ \t]*(?:\(\[\[(fig\d+)\]\]\)|\[\[(fig\d+)\]\])/g, (m, a, b) => { ids.push(a || b); return ''; });
+    return ids.length ? [rest.replace(/[ \t]+$/gm, '')].concat(ids.map(id => '[[' + id + ']]')).join('\n\n') : par;
+  }).join('\n\n');
+  let t = lifted.replace(FIG_TOKEN, (m, id) => {
     const f = byId[id];
     if (!f || used.has(id)) return '';
     used.add(id);
@@ -479,7 +487,7 @@ export function refsInOrder(p) {
 
 // ---------------------------------------------------------------- LaTeX and BibTeX (for Overleaf)
 const TEX_ESC = { '\\': '\\textbackslash{}', '&': '\\&', '%': '\\%', $: '\\$', '#': '\\#', _: '\\_', '{': '\\{', '}': '\\}', '~': '\\textasciitilde{}', '^': '\\textasciicircum{}' };
-export const texEscape = s => String(s || '').replace(/[\\&%$#_{}~^]/g, c => TEX_ESC[c]);
+export const texEscape = s => texUnicode(String(s || '').replace(/[\\&%$#_{}~^]/g, c => TEX_ESC[c]));
 /** Inline Markdown to LaTeX: escaping, **bold**, *italic*, `code` and [@key] citations, with the venue's citation command. */
 export function texInline(s, cite) {
   const cites = [];
@@ -554,7 +562,7 @@ export function toLatex(p, venue) {
     doc = ['\\documentclass[' + (v.journal ? 'journal' : 'conference') + ']{IEEEtran}', '\\usepackage{cite}', '\\usepackage{amsmath,amssymb}', '\\usepackage{graphicx}',
       '\\usepackage{booktabs}', '\\usepackage{url}', ...figPre, '', '\\begin{document}', '', '\\title{' + title + '}',
       ...(v.journal ? ['\\author{[Author names]% <- this % stops a space', '\\thanks{[Affiliations and funding.]}}', '\\markboth{[Journal name], Vol.~[X], No.~[Y], [Month Year]}{[Short title]}']
-        : ['\\author{\\IEEEauthorblockN{[Author names]}', '\\IEEEauthorblockA{\\textit{[Department]} \\\\ \\textit{[Organization]} \\\\ [City, Country] \\\\ [email]}}']),
+        : ['\\author{\\IEEEauthorblockN{[Author names]}', '\\IEEEauthorblockA{\\textit{[Department]} \\\\ \\textit{[Organization]} \\\\ {[City, Country]} \\\\ {[email]}}}']),
       '', '\\maketitle', '', ...abstractEnv, '', '\\begin{IEEEkeywords}', kws.join(', '), '\\end{IEEEkeywords}', '', body,
       '\\section*{Acknowledgment}', check, ai, '', ...bib('IEEEtran')];
   } else if (kind === 'lncs') {
@@ -592,7 +600,7 @@ export function toLatex(p, venue) {
       ifSty(sty + '.sty', '\\usepackage{' + sty + '}', '\\usepackage[margin=1in]{geometry}\\usepackage{natbib}'),
       '% Final version: \\usepackage[main,final]{' + sty + '}. arXiv version: \\usepackage[preprint]{' + sty + '}.',
       '\\usepackage[utf8]{inputenc}', '\\usepackage[T1]{fontenc}', '\\usepackage{hyperref}', '\\usepackage{url}', '\\usepackage{booktabs}', '\\usepackage{amsmath}', '\\usepackage{microtype}', ...figPre, '',
-      '\\title{' + title + '}', '\\author{[Author names] \\\\ [Organization] \\\\ \\texttt{[email]}}', '', '\\begin{document}', '\\maketitle', '', ...abstractEnv, '', body, ...aiComment, '',
+      '\\title{' + title + '}', '\\author{[Author names] \\\\ {[Organization]} \\\\ \\texttt{[email]}}', '', '\\begin{document}', '\\maketitle', '', ...abstractEnv, '', body, ...aiComment, '',
       ...bib('plainnat'), '', '\\newpage', ifSty('checklist.tex', '\\input{checklist.tex}',
         '\\section*{NeurIPS Paper Checklist}\\textbf{[Add checklist.tex from the NeurIPS 2026 style files here and answer every question. A paper without the checklist is rejected without review.]}')];
   } else if (kind === 'icml') {
@@ -606,7 +614,7 @@ export function toLatex(p, venue) {
     doc = ['\\documentclass{article}', '% Uses the official ' + sty + '.sty when it is next to this file (see README.md); otherwise a plain layout.',
       ifSty(sty + '.sty', '\\usepackage{' + sty + ',times}', '\\usepackage[margin=1in]{geometry}\\usepackage{natbib}'),
       '\\usepackage{hyperref}', '\\usepackage{url}', '\\usepackage{booktabs}', '\\usepackage{amsmath}', ...figPre, '',
-      '\\title{' + title + '}', '\\author{[Author names] \\\\ [Organization] \\\\ \\texttt{[email]}}', '% \\iclrfinalcopy % the camera-ready version only', '',
+      '\\title{' + title + '}', '\\author{[Author names] \\\\ {[Organization]} \\\\ \\texttt{[email]}}', '% \\iclrfinalcopy % the camera-ready version only', '',
       '\\begin{document}', '\\maketitle', '', ...abstractEnv, '', body, '\\section*{' + v.aiTitle + '}', check, ai, '',
       ifSty(sty + '.bst', '\\bibliographystyle{' + sty + '}', '\\bibliographystyle{plainnat}'), '\\bibliography{refs}'];
   } else if (kind === 'acl') {
@@ -614,7 +622,7 @@ export function toLatex(p, venue) {
       ifSty('acl.sty', '\\usepackage[review]{acl}', '\\usepackage[a4paper,margin=1in]{geometry}\\usepackage{natbib}'),
       '% Final version: \\usepackage{acl}. arXiv version: \\usepackage[preprint]{acl}.',
       '\\usepackage{times}', '\\usepackage{latexsym}', '\\usepackage[T1]{fontenc}', '\\usepackage[utf8]{inputenc}', '\\usepackage{microtype}', '\\usepackage{inconsolata}',
-      '\\usepackage{booktabs}', '\\usepackage{amsmath}', ...figPre, '', '\\title{' + title + '}', '\\author{[Author names] \\\\ [Organization] \\\\ \\texttt{[email]}}', '',
+      '\\usepackage{booktabs}', '\\usepackage{amsmath}', ...figPre, '', '\\title{' + title + '}', '\\author{[Author names] \\\\ {[Organization]} \\\\ \\texttt{[email]}}', '',
       '\\begin{document}', '\\maketitle', '', ...abstractEnv, '', body, ...aiComment, '', '% acl.sty sets the bibliography style (acl_natbib) itself.',
       ifSty('acl.sty', '', '\\bibliographystyle{plainnat}'), '\\bibliography{refs}'];
   } else {
@@ -626,7 +634,7 @@ export function toLatex(p, venue) {
   return head.concat(doc, ['', '\\end{document}', '']).join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
-const bibEsc = s => String(s || '').replace(/[{}]/g, '').replace(/([&%$#_])/g, '\\$1');
+const bibEsc = s => texUnicode(String(s || '').replace(/[{}]/g, '').replace(/([&%$#_])/g, '\\$1'));
 /** refs.bib: the references the paper cites. */
 export function toBibtex(refs, text) {
   const used = new Set(citedKeys(text));

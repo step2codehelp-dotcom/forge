@@ -191,7 +191,32 @@ function dataUrl(f) {
 
 // ---------------------------------------------------------------- LaTeX (pgfplots and TikZ)
 const TEX_ESC = { '\\': '\\textbackslash{}', '&': '\\&', '%': '\\%', $: '\\$', '#': '\\#', _: '\\_', '{': '\\{', '}': '\\}', '~': '\\textasciitilde{}', '^': '\\textasciicircum{}' };
-const tex = s => String(s || '').replace(/[\\&%$#_{}~^]/g, c => TEX_ESC[c]);
+// Characters models often write that pdfLaTeX can't print: each becomes LaTeX (Overleaf showed
+// "Unicode character U+202F" errors for a real paper). Run it after escaping.
+const GREEK = 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi o pi rho varsigma sigma tau upsilon phi chi psi omega'.split(' ');
+const UNI = {
+  ' ': '~', ' ': ' ', ' ': ' ', ' ': ' ', ' ': ' ', ' ': ' ', ' ': '~', ' ': ' ', ' ': '\\,', ' ': '\\,', ' ': '\\,', ' ': ' ',
+  '​': '', '‌': '', '‍': '', '⁠': '', '﻿': '', '­': '',
+  '‐': '-', '‑': '-', '‒': '--', '–': '--', '—': '---', '―': '---', '−': '\\ensuremath{-}',
+  '‘': '`', '’': "'", '‚': ',', '“': '``', '”': "''", '„': ',,', '′': "'", '″': "''",
+  '…': '\\ldots{}', '•': '\\textbullet{}', '·': '\\ensuremath{\\cdot}', '×': '\\ensuremath{\\times}', '÷': '\\ensuremath{\\div}',
+  '±': '\\ensuremath{\\pm}', '≤': '\\ensuremath{\\leq}', '≥': '\\ensuremath{\\geq}', '≠': '\\ensuremath{\\neq}', '≈': '\\ensuremath{\\approx}',
+  '∼': '\\ensuremath{\\sim}', '∞': '\\ensuremath{\\infty}', '→': '\\ensuremath{\\rightarrow}', '←': '\\ensuremath{\\leftarrow}', '↔': '\\ensuremath{\\leftrightarrow}',
+  '⇒': '\\ensuremath{\\Rightarrow}', '∈': '\\ensuremath{\\in}', '∑': '\\ensuremath{\\sum}', '√': '\\ensuremath{\\surd}', '∂': '\\ensuremath{\\partial}',
+  '°': '\\ensuremath{^\\circ}', 'µ': '\\ensuremath{\\mu}', '²': '\\ensuremath{^2}', '³': '\\ensuremath{^3}', '¹': '\\ensuremath{^1}',
+  '‰': '\\textperthousand{}', '€': 'EUR', '™': '\\texttrademark{}', '®': '\\textregistered{}', '©': '\\textcopyright{}'
+};
+GREEK.forEach((g, i) => { if (g !== 'o' && g !== 'varsigma') UNI[String.fromCharCode(0x3b1 + i)] = '\\ensuremath{\\' + g + '}'; });
+['Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega'].forEach(g => {
+  UNI[String.fromCharCode(0x391 + GREEK.indexOf(g.toLowerCase()))] = '\\ensuremath{\\' + g + '}';
+});
+/** Text for pdfLaTeX: known symbols become LaTeX; other symbols, emoji and scripts it can't print are left out. */
+export function texUnicode(s) {
+  return String(s || '').replace(/[^\x00-\x7f]/gu, c => c in UNI ? UNI[c]
+    : /[À-ɏḀ-ỿ]/.test(c) ? c        // accented Latin letters: pdfLaTeX's UTF-8 input handles these
+    : '');
+}
+const tex = s => texUnicode(String(s || '').replace(/[\\&%$#_{}~^]/g, c => TEX_ESC[c]));
 /** Preamble lines the figures need (colours defined once). */
 export function figurePreamble() {
   return ['\\usepackage{pgfplots}', '\\usepackage{adjustbox}', '\\pgfplotsset{compat=1.17}', '\\usetikzlibrary{arrows.meta,positioning}',

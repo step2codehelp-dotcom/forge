@@ -238,7 +238,7 @@ def _mock_paper(system: str, prompt: str) -> str | None:
     """Answers for Paper mode's agents (outline, plotting, section writer, reviewer, editor). None for anything else.
     A survey when the notes have no results, an empirical paper when they do. One section claims a number that
     isn't in the notes, so the integrity gate has something to catch; the rewrite drops it, unless the notes say
-    ALWAYS-UNSUPPORTED, which tests the gate's stop."""
+    ALWAYS-UNSUPPORTED, which tests the gate's stop. EMPTY-SECTION makes the Introduction come back empty."""
     if "Forge Paper" not in system:
         return None
     if "outline agent" in system:
@@ -307,6 +307,8 @@ def _mock_paper(system: str, prompt: str) -> str | None:
     m = re.search(r'(?:Write section \d+ of \d+: |Rewrite the section )"([^"]+)"', prompt)
     name = m.group(1) if m else "Section"
     revised = "Rewrite the section" in prompt
+    if name == "Introduction" and not revised and "EMPTY-SECTION" in prompt:
+        return "<think>Planning the introduction before writing it"   # reasoning cut off: no section text
     body = [f"## {name}", "",
             f"This section{' (revised)' if revised else ''} covers {name.lower()}. Earlier work set out the main ideas{cite(0)}, "
             f"and later studies refined them{cite(1)}.",
