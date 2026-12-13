@@ -332,6 +332,8 @@ KEEP_GOING = "Switch to My key or Local to keep going."
 GROUPS = {
     "agent": {"answers": 10, "window": timedelta(hours=1)},   # a long document: 8 parts at most
     "code": {"answers": 30, "window": timedelta(hours=3)},    # a build: the plan, up to 7 steps, retries and fixes
+    "look": {"answers": 30, "window": timedelta(hours=3)},    # the art director's look at the build's screenshot
+    "paper": {"answers": 40, "window": timedelta(hours=6)},   # a paper: outline, figures, sections, integrity fixes, 3 review rounds
 }
 
 

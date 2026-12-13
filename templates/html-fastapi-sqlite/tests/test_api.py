@@ -22,5 +22,12 @@ def test_items():
     assert client.delete(f"/api/items/{item['id']}").status_code == 204
 
 
+def test_errors_say_what_is_wrong():
+    r = client.post("/api/items", json={"title": ""})
+    assert r.status_code == 400 and "title" in r.json()["error"]
+    r = client.patch("/api/items/999999", json={"done": True})
+    assert r.status_code == 404 and r.json() == {"error": "Item not found."}
+
+
 def test_page():
     assert "My list" in client.get("/").text

@@ -17,3 +17,19 @@ test('health check answers even when the database is down', async () => {
     server.close();
   }
 });
+
+test('bad input, broken JSON and unknown routes get a JSON error', async () => {
+  const server = createApp(fakeDb).listen(0);
+  await once(server, 'listening');
+  const base = `http://localhost:${server.address().port}/api`;
+  try {
+    const empty = await fetch(base + '/items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"title":"  "}' });
+    assert.equal(empty.status, 400);
+    assert.match((await empty.json()).error, /required/);
+    const broken = await fetch(base + '/items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{oops' });
+    assert.equal(broken.status, 400);
+    assert.equal((await fetch(base + '/nothing-here')).status, 404);
+  } finally {
+    server.close();
+  }
+});

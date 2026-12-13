@@ -17,7 +17,7 @@ Project rules for Forge. Forge sends this file with every request, so the style 
 ## Folder layout
 
 - `frontend/` the web page: `index.html`, `style.css`, `app.js`
-- `backend/main.py` the API routes, `backend/db.py` the database, `backend/seed.py` sample data
+- `backend/main.py` the API routes, `backend/db.py` the database, `backend/seed.py` loads the sample data in `backend/sample-data.json`
 - `run.py` starts the server, `tests/` smoke tests
 
 ## Rules
@@ -35,6 +35,15 @@ Project rules for Forge. Forge sends this file with every request, so the style 
 
 - The design comes from Forge UI (`frontend/forge-ui.css`) and its theme (`frontend/theme.css`), described in `DESIGN.md`. Plain elements already look finished; build screens from its classes (`.header`, `.card`, `.grid`, `.list`, `.empty`, `.badge`, `.alert`...).
 - Do not edit `forge-ui.css`. Change colours, fonts and corners in `theme.css`. This app's own styles go in `frontend/style.css`, using the theme variables (`var(--accent)`, `var(--surface)`...), never hard-coded colours.
+- Icons come from Forge UI: `<i class="icon icon-plus" aria-hidden="true"></i>` (the names are listed in `forge-ui.css`). Never emoji or symbols as icons. One accent colour; no glows, glass blur, gradient text or eyebrow labels.
+
+## Backend
+
+- Validate every input with Pydantic models (`Field(min_length=..., max_length=...)`). Bad input is answered with `{ "error": "..." }` by the handlers in `backend/main.py`.
+- Status codes: `201` created, `204` deleted, `404` when a record is missing (`HTTPException(404, "Item not found.")`), `409` for duplicates. Never send tracebacks to the browser.
+- Keep the routes of one resource together. When the app has more than one resource, use an `APIRouter` per resource in `backend/routes/`.
+- Store `created_at` and return it as `createdAt`. Lists come newest first.
+- Sample data lives in `backend/sample-data.json`, keyed by API path (`{ "expenses": [...] }` for `/api/expenses`) with the field names the API returns. `python -m backend.seed` loads it into the database and the browser preview starts with it, so the app never opens empty. Write 6 to 10 realistic records, and update this file and `backend/seed.py` whenever the data model changes.
 
 ## Environment variables
 

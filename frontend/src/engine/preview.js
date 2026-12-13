@@ -163,10 +163,21 @@ export function forgeWatch(win) {
 // itself with sample data kept in the tab, following the API rules in every template's FORGE.md:
 // lists are JSON arrays, create and update return the saved object, delete returns 204.
 // Written as a real function (tested in tests/preview.test.mjs) and sent as text.
-export function forgeMock(win) {
+export function forgeMock(win, seed) {
   var w = win || window, f = w.fetch;
   if (!f || w.__forgeMock) return;
   var db = {}, seq = 1, told = false;
+  // Start with the project's sample data (backend/sample-data.json, keyed by API path), so the first
+  // screen shows realistic records instead of an empty list. The first record is the newest.
+  if (seed && typeof seed === 'object' && !Array.isArray(seed)) Object.keys(seed).forEach(function (k) {
+    if (!Array.isArray(seed[k])) return;
+    var n = seed[k].length, col = k.replace(/^\/+|\/+$/g, '').replace(/^api\//, '');
+    db[col] = seed[k].slice(0, 200).map(function (it, i) {
+      var t = new Date(Date.now() - i * 26 * 3600000).toISOString();
+      return Object.assign({ id: n - i, created_at: t, updated_at: t, createdAt: t, updatedAt: t }, it && typeof it === 'object' ? it : { value: it });
+    });
+    seq = Math.max(seq, n + 1);
+  });
   var P = function (d) { try { d.forgePreview = 1; w.parent.postMessage(d, '*'); } catch (e) { /* not in a frame */ } };
   var USER = { id: 1, name: 'Preview user', email: 'you@example.com' };
   var ACTIONS = /^(toggle|complete|completed|done|undo|archive|unarchive|pin|unpin|like|star|restore|favorite|favourite)$/;
@@ -208,7 +219,7 @@ export function forgeMock(win) {
         return reply(200, out);
       }
       if (method === 'POST') {
-        var item = Object.assign({}, data && typeof data === 'object' && !Array.isArray(data) ? data : {}, { id: seq++, created_at: now, updated_at: now });
+        var item = Object.assign({}, data && typeof data === 'object' && !Array.isArray(data) ? data : {}, { id: seq++, created_at: now, updated_at: now, createdAt: now, updatedAt: now });
         list.unshift(item);
         return reply(201, item);
       }
@@ -217,10 +228,10 @@ export function forgeMock(win) {
     }
     var i = find();
     if (i < 0) return reply(404, { error: 'Not found' });
-    if (action) { flip(list[i], action); list[i].updated_at = now; return reply(200, list[i]); }
+    if (action) { flip(list[i], action); list[i].updated_at = list[i].updatedAt = now; return reply(200, list[i]); }
     if (method === 'GET') return reply(200, list[i]);
     if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
-      Object.assign(list[i], data && typeof data === 'object' ? data : {}, { id: list[i].id, updated_at: now });
+      Object.assign(list[i], data && typeof data === 'object' ? data : {}, { id: list[i].id, updated_at: now, updatedAt: now });
       return reply(200, list[i]);
     }
     if (method === 'DELETE') { list.splice(i, 1); return reply(204, null); }
@@ -242,6 +253,37 @@ export function forgeMock(win) {
 }
 
 // The reviewer's eyes on the page: after it loads, report what looks unfinished.
+/**
+ * Runs inside the preview: on request, takes a screenshot of the page (modern-screenshot, MIT,
+ * loaded from esm.sh) and posts it back as a JPEG data URL for the art director.
+ */
+export const SHOT_LIB = 'https://esm.sh/modern-screenshot@4.7.0';
+export function forgeShot(win, lib) {
+  var w = win || window, d = w.document;
+  w.addEventListener('message', function (e) {
+    var id = e.data && e.data.forgeShot;
+    if (!id || e.source !== w.parent) return;
+    var P = function (x) { x.forgePreview = 1; x.type = 'shot'; x.id = id; try { w.parent.postMessage(x, '*'); } catch (er) { /* not in a frame */ } };
+    var W = Math.max(320, Math.min(1440, w.innerWidth)), H = Math.min(2200, Math.max(w.innerHeight, d.documentElement.scrollHeight));
+    var bg = function () {
+      var c = [d.body, d.documentElement].map(function (n) { return n ? w.getComputedStyle(n).backgroundColor : ''; }).filter(function (c) { return c && !/rgba\(0, 0, 0, 0\)|transparent/.test(c); });
+      return c[0] || '#ffffff';
+    };
+    // Show the end state of every animation, so a fade-in that has not played is not captured as a blank page.
+    try { (d.getAnimations ? d.getAnimations() : []).forEach(function (a) { try { a.finish(); } catch (er) { /* endless, like a spinner */ } }); } catch (er) { /* old browser */ }
+    // Built with Function so no bundler rewrites the import() when this code is copied into the page.
+    new Function('u', 'return import(u)')(lib).then(function (m) {
+      return m.createContext(d.documentElement, { width: W, height: H, scale: Math.min(1, 1100 / W), quality: 0.8, backgroundColor: bg(), timeout: 8000, workerNumber: 0,
+        filter: function (n) { return !(n.nodeType === 1 && n.tagName === 'SCRIPT'); } }).then(function (ctx) {
+        // The preview's sandbox blocks the helper frame the library makes for default styles, so give it
+        // an empty one: every computed style is then written inline, which is slower but exact.
+        ctx.sandbox = { remove: function () {} };
+        return m.domToJpeg(ctx).then(function (url) { try { m.destroyContext(ctx); } catch (er) { /* already gone */ } return url; });
+      });
+    }).then(function (url) { P({ url: url, width: W, height: H }); }, function (err) { P({ error: String((err && err.message) || err).slice(0, 200) }); });
+  });
+}
+
 export function forgeAudit(win) {
   var w = win || window, d = w.document;
   var P = function (x) { try { x.forgePreview = 1; w.parent.postMessage(x, '*'); } catch (e) { /* not in a frame */ } };
@@ -319,7 +361,40 @@ export function forgeAudit(win) {
       el.classList.forEach(function (c) { if (!known[c] && !/^(js-|is-|has-)/.test(c) && miss.indexOf(c) < 0) miss.push(c); });
     });
     if (miss.length) out.push('These classes are on the page but no CSS uses them: .' + miss.slice(0, 12).join(', .') + '.');
-    P({ type: 'audit', issues: out.slice(0, 8) });
+    // AI-template habits that hide behind classes (Impeccable's detector, rewritten for the page)
+    var PIC = /\p{Extended_Pictographic}/u, act = d.activeElement, all = d.querySelectorAll('body *');
+    var gt = 0, gex = '', side = 0, sex = '', glow = 0, glex = '', tiny = 0, tex = '', emo = 0, eex = '';
+    for (var q = 0; q < all.length && q < 4000; q++) {
+      var e = all[q];
+      if (!e.offsetParent || e.closest('svg')) continue;
+      var cs = w.getComputedStyle(e), txt0 = (e.textContent || '').trim();
+      if ((cs.webkitBackgroundClip === 'text' || cs.backgroundClip === 'text') && txt0) { gt++; if (!gex) gex = name(e); }
+      if ((parseFloat(cs.borderLeftWidth) || 0) >= 2 && cs.borderLeftStyle !== 'none' && (parseFloat(cs.borderTopWidth) || 0) < 1 && (parseFloat(cs.borderRightWidth) || 0) < 1 && (parseFloat(cs.borderTopRightRadius) || 0) > 2) { side++; if (!sex) sex = name(e); }
+      if (e !== act && cs.boxShadow && cs.boxShadow !== 'none') {
+        var layers = cs.boxShadow.split(/,(?![^(]*\))/);
+        for (var y = 0; y < layers.length; y++) {
+          var mm = /^\s*(rgba?\([^)]*\))\s+(-?[\d.]+)px\s+(-?[\d.]+)px\s+([\d.]+)px/.exec(layers[y]), gc = mm && rgb(mm[1]);
+          if (gc && +mm[2] === 0 && +mm[3] === 0 && +mm[4] >= 8 && gc[3] > 0.15 && Math.max(gc[0], gc[1], gc[2]) - Math.min(gc[0], gc[1], gc[2]) > 40) { glow++; if (!glex) glex = name(e); break; }
+        }
+      }
+      var ownText = false;
+      for (var z = 0; z < e.childNodes.length; z++) if (e.childNodes[z].nodeType === 3 && e.childNodes[z].textContent.trim()) { ownText = true; break; }
+      if (ownText && parseFloat(cs.fontSize) < 12 && cs.visibility !== 'hidden') { tiny++; if (!tex) tex = name(e); }
+      if (/^(BUTTON|A)$/.test(e.tagName) && PIC.test(Array.from(txt0).slice(0, 1).join(''))) { emo++; if (!eex) eex = name(e); }
+    }
+    var nest = null;
+    d.querySelectorAll('.card .card,.card .panel,.panel .card,.card .tile,.tile .card').forEach(function (e) {
+      if (nest || !e.offsetParent) return;
+      var cs = w.getComputedStyle(e), bc = rgb(cs.borderTopColor);
+      if ((parseFloat(cs.borderTopWidth) || 0) >= 1 && bc && bc[3] > 0.05 && (parseFloat(cs.borderTopLeftRadius) || 0) > 2) nest = e;
+    });
+    if (gt) out.push('Gradient text on the page (' + gex + '). Use plain text with more weight or size, or the accent colour.');
+    if (glow) out.push(glow + ' element' + (glow > 1 ? 's have' : ' has') + ' a coloured glow (' + glex + '). Use no shadow, or a soft offset shadow such as var(--shadow).');
+    if (side) out.push(side + ' rounded box' + (side > 1 ? 'es have' : ' has') + ' a thick border down one side (' + sex + '). Use a full border, a tinted background or a leading icon.');
+    if (nest) out.push('A card sits inside another card (' + name(nest) + '). Keep one card and divide its inside with spacing or a divider.');
+    if (emo >= 2) out.push(emo + ' buttons or links start with an emoji (' + eex + '). Use Forge UI icons: <i class="icon icon-plus" aria-hidden="true"></i>.');
+    if (tiny >= 2) out.push(tiny + ' pieces of text are smaller than 12px (' + tex + '). Use at least 13px.');
+    P({ type: 'audit', issues: out.slice(0, 12) });
   }
   w.__forgeAudit = function () { run(3); };
   w.addEventListener('load', function () { setTimeout(function () { run(0); }, 1200); });
@@ -398,6 +473,19 @@ async function bundleModules(files, entry, rootDir) {
   return { script: out, externals: Object.keys(ext), modules: order.length };
 }
 
+/** The project's sample data (backend/sample-data.json, see FORGE.md) for the preview's fake backend, or null. */
+export function sampleData(files) {
+  const p = ['backend/sample-data.json', 'server/sample-data.json', 'sample-data.json'].find(x => files[x] != null)
+    || Object.keys(files).find(x => /(^|\/)sample-data\.json$/.test(x) && !/node_modules/.test(x));
+  if (!p) return null;
+  try {
+    const v = JSON.parse(files[p]);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 /**
  * Build the preview page. Returns {html, kind, entry, backend, note}.
  * kind: 'none' (nothing to show), 'static' or 'bundled'.
@@ -441,8 +529,9 @@ export async function buildPreview(files) {
   } catch (e) {
     return { html: errorPage(e && e.message ? e.message : String(e)), kind: 'error', entry: entry, backend: backend, error: e && e.message };
   }
-  const capture = (backend ? '<' + SCR + '>(' + forgeMock.toString() + ')()</' + SCR + '>' : '') +
+  const capture = (backend ? '<' + SCR + '>(' + forgeMock.toString() + ')(window,' + JSON.stringify(sampleData(files)).replace(/</g, '\\u003c') + ')</' + SCR + '>' : '') +
     '<' + SCR + '>' + CAPTURE + '</' + SCR + '><' + SCR + '>(' + forgeWatch.toString() + ')()</' + SCR + '><' + SCR + '>(' + forgeAudit.toString() + ')()</' + SCR + '>' +
+    '<' + SCR + '>(' + forgeShot.toString() + ')(window,' + JSON.stringify(SHOT_LIB) + ')</' + SCR + '>' +
     (kind === 'bundled' ? LOADING_STYLE : '');
   if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + capture);
   else if (/<html[^>]*>/i.test(html)) html = html.replace(/<html[^>]*>/i, m => m + '<head>' + capture + '</head>');

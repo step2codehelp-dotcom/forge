@@ -1,0 +1,163 @@
+// Paper mode's venue templates: each publisher's or conference's official LaTeX class or style file, its
+// front matter (where the title, authors, abstract and keywords go), bibliography style, citation command,
+// page limit, abstract length, anonymity, required sections and AI-use disclosure, and the guidelines the
+// writer follows. Checked against the official author pages and template files in December 2026.
+// IEEEtran, llncs, acmart and elsarticle ship with TeX Live, so paper.tex compiles on Overleaf as it is.
+// The NeurIPS, ICML, ICLR and ACL style files and Springer Nature's sn-jnl class are not in TeX Live and
+// state no licence that allows Forge to copy them, so paper.tex uses them when they sit next to it (the
+// README says where to get them) and otherwise compiles as a plain article.
+
+// The disclosure Forge pre-fills: the author checks it and makes it true before submitting.
+export const AI_USE = 'The authors used Forge, an AI writing assistant, to draft and revise the text of this paper from the authors\' own notes and results, and to find related work on Semantic Scholar or OpenAlex. The authors reviewed and edited the content and take full responsibility for it.';
+
+const VENUES = {
+  article: {
+    id: 'article', kind: 'article', name: 'Plain article', columns: 1, wpp: 600, pages: null, anonymous: false, cite: 'citep',
+    abstractMax: 220, keywords: { label: 'Keywords', min: 4, max: 6 }, ai: 'comment'
+  },
+  arxiv: {
+    id: 'arxiv', kind: 'article', name: 'arXiv preprint', columns: 1, wpp: 600, pages: null, anonymous: false, cite: 'citep',
+    abstractMax: 250, abstractNote: 'arXiv shows the abstract outside the paper (at most 1,920 characters), so write it as plain text.',
+    keywords: { label: 'Keywords', min: 4, max: 6 }, ai: 'comment',
+    official: 'https://info.arxiv.org/help/submit_tex.html'
+  },
+  'ieee-conf': {
+    id: 'ieee-conf', kind: 'ieee', name: 'IEEE conference', columns: 2, wpp: 950, pages: null, anonymous: false, cite: 'cite',
+    abstractMax: 250, abstractNote: 'One paragraph with no abbreviations, footnotes, references or equations.',
+    keywords: { label: 'Index Terms', min: 3, max: 5 },
+    guidelines: ['define every abbreviation at its first use in the text.', 'refer to figures as "Fig. N".'],
+    pagesNote: 'Each IEEE conference sets its own page limit and review rules: check the call for papers.',
+    ai: 'ack', aiNote: 'IEEE asks you to disclose AI-generated content in the Acknowledgment: the AI system, the sections and the extent.',
+    official: 'https://conferences.ieeeauthorcenter.ieee.org/write-your-paper/'
+  },
+  'ieee-journal': {
+    id: 'ieee-journal', kind: 'ieee', journal: true, name: 'IEEE journal (Transactions)', columns: 2, wpp: 1000, pages: null, anonymous: false, cite: 'cite',
+    abstractMax: 250, abstractNote: 'One paragraph with no abbreviations, footnotes, references or equations.',
+    keywords: { label: 'Index Terms', min: 3, max: 5 },
+    guidelines: ['define every abbreviation at its first use in the text.', 'refer to figures as "Fig. N".'],
+    pagesNote: 'Each IEEE journal sets its own length rules: check its information for authors.',
+    ai: 'ack', aiNote: 'IEEE asks you to disclose AI-generated content in the Acknowledgment: the AI system, the sections and the extent.',
+    official: 'https://journals.ieeeauthorcenter.ieee.org/create-your-ieee-journal-article/'
+  },
+  lncs: {
+    id: 'lncs', kind: 'lncs', name: 'Springer LNCS (proceedings)', columns: 1, wpp: 430, pages: null, anonymous: false, cite: 'cite',
+    abstractMax: 250, abstractNote: 'Between 150 and 250 words.', keywords: { label: 'Keywords', min: 3, max: 6 },
+    pagesNote: 'Each conference sets its own page limit: check the call for papers.',
+    ai: 'comment', aiNote: 'Springer Nature asks for an AI Use Declaration at the end of the paper; check what your conference asks.',
+    official: 'https://www.overleaf.com/latex/templates/springer-lecture-notes-in-computer-science/kzwwpvhwnvfj'
+  },
+  'springer-nature': {
+    id: 'springer-nature', kind: 'sn', name: 'Springer Nature journal', columns: 1, wpp: 480, pages: null, anonymous: false, cite: 'cite',
+    abstractMax: 250, keywords: { label: 'Keywords', min: 4, max: 6 },
+    files: [{ name: 'sn-jnl.cls and the sn-*.bst files', from: 'the official Springer Nature LaTeX template', url: 'https://www.springernature.com/gp/authors/campaigns/latex-author-support' }],
+    guidelines: ['write the Methods so they say exactly what was done; the journal\'s declarations are filled in by the author.'],
+    pagesNote: 'Each journal sets its own length rules: check its submission guidelines.',
+    ai: 'declarations', aiNote: 'Springer Nature asks for an AI Use Declaration at the end of the paper.',
+    official: 'https://www.overleaf.com/latex/templates/springer-nature-latex-template/gsvvftmrppwq'
+  },
+  acm: {
+    id: 'acm', kind: 'acm', name: 'ACM conference (acmart)', columns: 2, wpp: 950, pages: null, anonymous: true, cite: 'cite',
+    abstractMax: 250, keywords: { label: 'Keywords', min: 4, max: 6 },
+    guidelines: ['every figure needs a text description for readers who can\'t see it; Forge adds one from the caption.'],
+    pagesNote: 'Each ACM conference sets its own page limit and review rules: check the call for papers.',
+    ai: 'comment', aiNote: 'ACM\'s authorship policy changed in 2025; check your venue\'s call for papers for what to disclose about AI use.',
+    official: 'https://www.acm.org/publications/proceedings-template'
+  },
+  elsevier: {
+    id: 'elsevier', kind: 'elsevier', name: 'Elsevier journal (elsarticle)', columns: 1, wpp: 480, pages: null, anonymous: false, cite: 'cite',
+    abstractMax: 250, keywords: { label: 'Keywords', min: 4, max: 6 }, highlights: true,
+    pagesNote: 'Each journal\'s Guide for Authors sets the abstract length, keywords and reference style.',
+    ai: 'elsevier', aiNote: 'Elsevier requires a declaration of generative AI use in its own section just before the references.',
+    official: 'https://www.elsevier.com/researcher/author/policies-and-guidelines/latex-instructions'
+  },
+  neurips: {
+    id: 'neurips', kind: 'neurips', name: 'NeurIPS 2026', columns: 1, wpp: 680, pages: 9, anonymous: true, cite: 'citep',
+    abstractMax: 200, abstractNote: 'One paragraph.', keywords: null, sty: 'neurips_2026',
+    files: [{ name: 'neurips_2026.sty and checklist.tex', from: 'the NeurIPS 2026 style files', url: 'https://media.neurips.cc/Conferences/NeurIPS2026/Formatting_Instructions_For_NeurIPS_2026.zip' }],
+    guidelines: ['the main text has at most 9 pages including figures and tables; references, appendices and the paper checklist don\'t count.', 'no acknowledgements in the submitted version.'],
+    ai: 'comment', aiNote: 'NeurIPS asks you to describe LLM use only when it is an important or original part of the method; the paper checklist has a question on it.',
+    official: 'https://neurips.cc/Conferences/2026/CallForPapers', overleaf: 'https://www.overleaf.com/latex/templates/formatting-instructions-for-neurips-2026/bjdwqfdkyftc'
+  },
+  icml: {
+    id: 'icml', kind: 'icml', name: 'ICML 2027', columns: 2, wpp: 850, pages: 8, anonymous: true, cite: 'citep',
+    abstractMax: 160, abstractNote: 'One paragraph, ideally 4 to 6 sentences.', keywords: { label: 'Keywords', min: 3, max: 6 }, sty: 'icml2027',
+    files: [{ name: 'icml2027.sty and icml2027.bst', from: 'the ICML 2027 style files', url: 'https://media.icml.cc/Conferences/ICML2027/styles/icml2027.zip' }],
+    extraSections: [{ name: 'Impact Statement', goal: 'The potential broader impact of the work, as ICML requires. It doesn\'t count toward the page limit.' }],
+    guidelines: ['the main body has at most 8 pages; references, the appendix and the Impact Statement don\'t count.'],
+    ai: 'section', aiTitle: 'AI Disclosure Statement', aiNote: 'ICML requires an AI Disclosure Statement, unnumbered, before the references.',
+    official: 'https://icml.cc/Conferences/2027/AuthorInstructions'
+  },
+  iclr: {
+    id: 'iclr', kind: 'iclr', name: 'ICLR 2027', columns: 1, wpp: 680, pages: 9, anonymous: true, cite: 'citep',
+    abstractMax: 200, abstractNote: 'One paragraph.', keywords: null, sty: 'iclr2027_conference',
+    files: [{ name: 'iclr2027_conference.sty and iclr2027_conference.bst', from: 'the ICLR 2027 template', url: 'https://github.com/ICLR/Master-Template/tree/master/iclr2027' }],
+    guidelines: ['the main text has at most 9 pages at submission; references, appendices and the statements don\'t count. A longer paper is rejected without review.'],
+    ai: 'section', aiTitle: 'AI Use Statement', aiNote: 'ICLR requires a section disclosing AI use, and the same in the submission form.',
+    official: 'https://iclr.cc/Conferences/2027/AuthorGuidelines'
+  },
+  acl: {
+    id: 'acl', kind: 'acl', name: 'ACL, EMNLP or NAACL (ARR)', columns: 2, wpp: 820, pages: 8, anonymous: true, cite: 'citep',
+    abstractMax: 200, abstractNote: 'At most 200 words.', keywords: null, sty: 'acl',
+    files: [{ name: 'acl.sty and acl_natbib.bst', from: 'the official ACL style files', url: 'https://github.com/acl-org/acl-style-files' }],
+    extraSections: [{ name: 'Limitations', goal: 'The limitations of the work. ACL requires this section (a paper without it is rejected without review); it doesn\'t count toward the page limit.' }],
+    guidelines: ['a long paper has at most 8 pages (a short paper 4); Limitations, references and appendices don\'t count.'],
+    ai: 'comment', aiNote: 'ACL asks you to disclose AI writing help in the Responsible NLP Checklist, with details in the Acknowledgements of the final version.',
+    official: 'https://acl-org.github.io/ACLPUB/formatting.html'
+  }
+};
+export const VENUE_ORDER = ['article', 'arxiv', 'ieee-conf', 'ieee-journal', 'lncs', 'springer-nature', 'acm', 'elsevier', 'neurips', 'icml', 'iclr', 'acl'];
+export const venueOf = id => VENUES[id] || VENUES.article;
+
+/** The venue a request names ("for NeurIPS", "IEEE format", "Elsevier journal"), or null. */
+export function detectVenue(text) {
+  const t = String(text || '');
+  const rules = [
+    ['neurips', /\bNeur ?IPS\b|\bNIPS\b/i], ['icml', /\bICML\b/], ['iclr', /\bICLR\b/],
+    ['acl', /\b(ACL|EMNLP|NAACL|EACL|AACL)\b|ACL Rolling Review/],
+    ['ieee-journal', /\bIEEE\s+(Trans(actions)?|Access|journal)\b|\bIEEE\b[^.\n]{0,40}\bjournal\b/i], ['ieee-conf', /\bIEEE(tran)?\b/i],
+    ['acm', /\bACM\b|\bacmart\b|\bSIG(CHI|MOD|IR|KDD|GRAPH|COMM|CSE|PLAN)\b/i],
+    ['elsevier', /\bElsevier\b|\belsarticle\b/i],
+    ['springer-nature', /\bSpringer Nature\b|\bSpringer\b[^.\n]{0,30}\bjournal\b|\bsn-jnl\b/i], ['lncs', /\bLNCS\b|Lecture Notes in Computer Science|\bSpringer\b|\bllncs\b/i],
+    ['arxiv', /\b(for|on|to) arXiv\b|\barXiv (preprint|paper|submission)\b/i]
+  ];
+  const hit = rules.find(([, re]) => re.test(t));
+  return hit ? hit[0] : null;
+}
+/** A page limit the request names ("8 pages", "a 6-page paper"), or null. */
+export function pagesFrom(text) {
+  const m = /\b(\d{1,2})[- ]pages?\b/i.exec(String(text || ''));
+  const n = m ? +m[1] : 0;
+  return n >= 2 && n <= 40 ? n : null;
+}
+/** The venue for a new paper: the one the author picked, else the one the request names, else a plain article. */
+export function pickVenue(picked, text) {
+  return picked && picked !== 'auto' && VENUES[picked] ? picked : detectVenue(text) || 'article';
+}
+/** The paper's venue, with the page limit the author asked for, if any. */
+export function venueFor(P) {
+  const v = venueOf(P && P.venue);
+  return P && P.pages ? Object.assign({}, v, { pages: P.pages }) : v;
+}
+/** README.md for the LaTeX ZIP: how to open it on Overleaf and what this venue still needs from the author. */
+export function readme(v, warnings) {
+  const lines = ['# Your paper', '', 'Made with Forge Paper mode, in the ' + v.name + ' format.', '',
+    '## Open it on Overleaf', '', '1. On overleaf.com choose New Project, then Upload Project, and upload this ZIP.', '2. Compile paper.tex with pdfLaTeX.'];
+  if (v.files) {
+    lines.push('', '## Add the official ' + v.name + ' files', '',
+      'Forge can\'t include them. Download ' + v.files.map(f => f.name + ' from ' + f.from + ': ' + f.url).join('; ') + '.',
+      'Put them next to paper.tex. Until then paper.tex compiles as a plain article, so the layout and page count are not final.');
+    if (v.overleaf) lines.push('Or open the official template on Overleaf (' + v.overleaf + ') and upload paper.tex and refs.bib into it.');
+  }
+  lines.push('', '## Before you submit', '',
+    '- Read every section and check every reference: you are the author.',
+    v.anonymous ? '- This version is anonymous for review. Add the authors only in the final version.' : '- Fill in the author names and affiliations.',
+    v.aiNote ? '- AI use: ' + v.aiNote + ' Forge added a statement for you to check.' : '',
+    v.kind === 'acm' ? '- Add your CCS concepts from https://dl.acm.org/ccs where paper.tex says so.' : '',
+    v.kind === 'neurips' ? '- Answer the NeurIPS paper checklist (checklist.tex). A paper without it is rejected without review.' : '',
+    v.kind === 'elsevier' ? '- Elsevier asks for the highlights as a separate file when you submit; they are also in paper.tex.' : '',
+    v.kind === 'sn' || v.kind === 'elsevier' || v.kind === 'lncs' ? '- Fill in the declarations at the end of paper.tex.' : '',
+    v.pagesNote ? '- ' + v.pagesNote : '',
+    v.official ? '- Author guidelines: ' + v.official : '');
+  if (warnings && warnings.length) lines.push('', '## Check these first', '', ...warnings.map(w => '- ' + w));
+  return lines.filter(l => l !== '').join('\n').replace(/\n(#+ )/g, '\n\n$1').replace(/(#+ [^\n]+)\n/g, '$1\n\n') + '\n';
+}

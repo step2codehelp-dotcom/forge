@@ -1,6 +1,7 @@
 """Streaming from any provider through LiteLLM (the only code path to providers), plus the mock model."""
 import asyncio
 import html
+import json
 import re
 import logging
 import os
@@ -136,7 +137,7 @@ button { padding: 10px 18px; border: 0; border-radius: 8px; background: #e85d2c;
 
 
 def _mock_title(prompt: str) -> str:
-    clean = re.sub(r"\[mock:[a-z]+(?:@\d+)?\]", "", prompt)
+    clean = re.sub(r"\[mock:[a-z]+(?:@\d+)?\]", "", prompt.split("\n\n# ")[0])   # the user's words, not Forge's build brief
     return " ".join(clean.split()[:8]) or "Mock app"
 
 
@@ -222,7 +223,118 @@ def _mock_agent(system: str, prompt: str) -> str | None:
     return None
 
 
+def _mock_results(text: str) -> list[str]:
+    """The author's own result numbers in a text (decimals, percentages, 3+ digits; not years), as Paper mode counts them."""
+    nums = re.findall(r"\d+\.\d+|\d+(?:\.\d+)?\s?%|\b\d{3,}\b", text)
+    return [n.strip() for n in nums if not re.fullmatch(r"(19|20)\d\d", n.strip())]
+
+
+def _mock_notes(prompt: str) -> str:
+    m = re.search(r"# The author's notes[^\n]*\n(.*?)(?:\n# |\Z)", prompt, re.S)
+    return m.group(1) if m else ""
+
+
+def _mock_paper(system: str, prompt: str) -> str | None:
+    """Answers for Paper mode's agents (outline, plotting, section writer, reviewer, editor). None for anything else.
+    A survey when the notes have no results, an empirical paper when they do. One section claims a number that
+    isn't in the notes, so the integrity gate has something to catch; the rewrite drops it, unless the notes say
+    ALWAYS-UNSUPPORTED, which tests the gate's stop."""
+    if "Forge Paper" not in system:
+        return None
+    if "outline agent" in system:
+        m = re.search(r"# What the author wants\n(.+)", prompt)
+        topic = _mock_title(m.group(1) if m else prompt).rstrip(".")
+        generic = {"survey", "paper", "position", "short", "study", "review", "write", "with", "from", "about", "small", "neurips", "ieee", "format"}
+        words = [w for w in re.findall(r"[A-Za-z]+", topic) if len(w) > 3 and w.lower() not in generic][:4] or ["research"]
+        empirical = len(_mock_results(prompt)) >= 3
+        names = ([("Introduction", "Motivate the problem and state the contributions"), ("Related Work", "Group the references by theme"),
+                  ("Method", "Describe the approach"), ("Results", "Report the results from the notes"), ("Discussion", "What the results mean"),
+                  ("Conclusion", "Sum up")] if empirical else
+                 [("Introduction", "Motivate the topic and state the question"), ("Background", "Define the terms"),
+                  ("Related Work", "Group the references by theme"), ("Main Approaches", "Compare the approaches"),
+                  ("Open Problems", "What is still unsolved"), ("Conclusion", "Sum up")])
+        return json.dumps({
+            "title": f"{topic[:1].upper()}{topic[1:]}" + ("" if empirical else ": a survey of methods and open problems"),
+            "kind": "empirical" if empirical else "survey", "question": f"What is known about {topic.lower()}, and what is still open?",
+            "contributions": ["A map of the main approaches", "A comparison of their trade-offs", "A list of open problems"],
+            "sections": [{"name": n, "goal": g, "points": []} for n, g in names],
+            "queries": [" ".join(words), " ".join(words[:2]) + " methods", " ".join(words[:2]) + " evaluation"],
+            "key_papers": [{"title": "Attention Is All You Need", "year": 2017}],
+        })
+    if "plotting agent" in system:
+        notes = _mock_notes(prompt)
+        found = re.search(r"Sections: (.+)", prompt)
+        secs = [x.strip() for x in found.group(1).split(",")] if found else ["Results"]
+        figs = []
+        method = next((x for x in secs if x in ("Method", "Main Approaches", "Background")), None)
+        if method:
+            figs.append({"kind": "flow", "section": method, "caption": "Overview of the approach, from data to evaluation.",
+                         "steps": ["Collect data", "Build the model", "Evaluate", "Compare"]})
+        pairs = re.findall(r"([A-Z][\w-]{1,20})[^\d\n]{0,15}?(\d+\.\d+)", notes)
+        if len(pairs) >= 2:
+            figs.append({"kind": "bar", "section": "Results" if "Results" in secs else secs[-2], "caption": "The main measure for each setting in the notes.",
+                         "x_label": "Setting", "y_label": "Score", "categories": [a for a, _ in pairs[:4]],
+                         "series": [{"name": "Score", "values": [float(b) for _, b in pairs[:4]]}]})
+        return json.dumps({"figures": figs})
+    if "editor of Forge Paper" in system:
+        names = re.findall(r"^\d+\. ([^:\n]+)", prompt, re.M)
+        ask = prompt.split("# The author asks", 1)[-1].lower()
+        return json.dumps({"sections": [n for n in names if n.lower() in ask][:3] or names[:1]})
+    if "reviewer of Forge Paper" in system:
+        r = re.search(r"Review round (\d+)", prompt)
+        n = int(r.group(1)) if r else 1
+        names = re.findall(r"^\d+\. ([^:\n]+)", prompt, re.M) or ["Introduction"]
+        base = 58 + 9 * (n - 1)
+        pick = [x for x in names if x in ("Related Work", "Main Approaches", "Introduction")] or names
+        return json.dumps({
+            "scores": {"depth": base, "execution": base + 2, "flow": base + 6, "clarity": base + 8, "evidence": base - 4, "style": base + 10},
+            "summary": "A clear survey that needs more comparison between the approaches." if n == 1 else "Better comparisons; the open problems could be sharper.",
+            "strengths": ["Clear structure", "Cites the main work"],
+            "weaknesses": [{"section": pick[0], "problem": "The approaches are listed rather than compared.", "fix": "Compare them on cost, accuracy and data needs."},
+                           {"section": pick[-1], "problem": "Some claims have no citation.", "fix": "Cite a reference for each claim."}][: 2 if n == 1 else 1],
+        })
+    keys = re.findall(r"^\[@([A-Za-z0-9_:-]+)\]", prompt, re.M)
+    cite = lambda i: f" [@{keys[i % len(keys)]}]" if keys else ""
+    if "Write the abstract" in prompt:
+        nums = _mock_results(_mock_notes(prompt))
+        text = ("This paper surveys the main approaches to the topic, groups them by the problem they solve, and compares their "
+                "trade-offs in cost, accuracy and the data they need. " + (f"The method reaches an accuracy of {nums[0]} in the authors' experiments. " if nums else "") +
+                "It closes with the open problems that matter most. Forge test model: this text is a placeholder that shows how Paper mode works.")
+        text += "\n\nKeywords: test model; paper mode; placeholder text; forge"
+        if "Highlights:" in prompt:
+            text += "\nHighlights:\n- Compares the main approaches on cost and accuracy\n- Lists the open problems that matter most\n- Placeholder text from the Forge test model"
+        return text
+    m = re.search(r'(?:Write section \d+ of \d+: |Rewrite the section )"([^"]+)"', prompt)
+    name = m.group(1) if m else "Section"
+    revised = "Rewrite the section" in prompt
+    body = [f"## {name}", "",
+            f"This section{' (revised)' if revised else ''} covers {name.lower()}. Earlier work set out the main ideas{cite(0)}, "
+            f"and later studies refined them{cite(1)}.",
+            "", f"Two lines of work stand out. The first favours simple methods that are cheap to run{cite(2)}; the second trades "
+            f"cost for accuracy{cite(3)}. Forge test model: this text is a placeholder."]
+    if name == "Related Work":
+        body += ["", "### Themes", "", "- Methods" + cite(0) + cite(1), "- Evaluation" + cite(2), "- Data" + cite(4),
+                 "", "One study is often cited without a source [@made2020up]."]
+    if name == "Main Approaches" and not revised:
+        body += ["", "| Approach | Cost | Data needs |", "|---|---|---|", "| Simple | Low | Small |", "| Large | High | Large |"]
+    if name == "Results":
+        nums = _mock_results(_mock_notes(prompt))
+        if nums:
+            body += ["", f"The method reaches {nums[0]} on the main measure" + (f", against {nums[1]} for the baseline" if len(nums) > 1 else "") + "."]
+    for n, fid in re.findall(r"^Figure (\d+) \[\[(fig\d+)\]\]", prompt, re.M):
+        body += ["", f"Figure {n} shows this at a glance.", "", f"[[{fid}]]"]
+    if name in ("Main Approaches", "Discussion") and (not revised or "ALWAYS-UNSUPPORTED" in prompt):
+        body += ["", "Earlier systems reached 97.3% accuracy on this task."]
+    return "\n".join(body) + "\n"
+
+
 def mock_answer(prompt: str, purpose: str | None, n_tokens: int, system: str = "") -> str:
+    if purpose == "look":   # the art director's review of a screenshot
+        return ("- The page title is the same size as the rest of the header; make the h1 larger and bolder.\n"
+                "- The main action button blends in; make it the accent colour (button[type=submit] or .btn-primary).")
+    paper = _mock_paper(system, prompt)
+    if paper is not None:
+        return paper
     agent = _mock_agent(system, prompt)
     if agent is not None:
         return agent

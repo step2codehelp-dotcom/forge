@@ -5,14 +5,18 @@ import { keyHelpHTML, startsFree, keyHelp, hostOf } from './keyhelp.js';
 import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK } from './engine/blocks.js';
 import { runChecks } from './engine/checks.js';
 import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest, LOADING_PAGE } from './engine/preview.js';
-import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, stepSystem, editSystem, fixSystem, designSystem, designPrompt, reviewSystem, reviewPrompt, handoff, editRetryPrompt, checksPrompt, previewPrompt, pastedErrorPrompt, staticForgeMd, staticReadme } from './engine/prompts.js';
+import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, planPrompt, stepSystem, editSystem, fixSystem, designSystem, designPrompt, reviewSystem, reviewPrompt, lookSystem, lookPrompt, parseLook, handoff, editRetryPrompt, checksPrompt, previewPrompt, pastedErrorPrompt, staticForgeMd, staticReadme } from './engine/prompts.js';
 import { THEMES, kitFiles, kitPaths, hasKit, ensureKit, defaultDesign, parseDesign, designMd, themeCss } from './engine/kit.js';
-import { modelTier } from './engine/tier.js';
-import { styleFindings } from './engine/look.js';
+import { modelTier, canSee } from './engine/tier.js';
+import { styleFindings, sameTopic } from './engine/look.js';
 import { safeName, downloadZip, exportPptx, exportDocx, exportXlsx, longDate, XLSX_FIRST_ROW } from './engine/exports.js';
 import { layoutAt, isDark, kickerOf, figuresOf, labelOf, density, twoCols, cardBox, figBox, headBox, keyFigure, whenOf, closingLines, plain as plainText } from './engine/deck.js';
 import { createDesktopUI } from './desktop-ui.js';
 import { toLocalChat } from './sync.js';
+import * as PA from './engine/paper.js';
+import * as FG from './engine/figures.js';
+import * as IG from './engine/integrity.js';
+import * as VN from './engine/venues.js';
 import { askedFormat, targetWords, longPlan, chatTitle, shorten, parseContents, sectionsWritten, frontMatter, WORDS_PER_PAGE } from './engine/request.js';
 
 export function startApp(hooks) {
@@ -285,13 +289,19 @@ const S = { chats: [], cur: null, modelId: 'forge:auto', theme: 'dark', shared: 
 let sharedOpen = null;   // the shared chat on screen (view only); never in S.chats, so it is never saved or synced
 const cur = () => S.chats.find(c => c.id === S.cur) || (sharedOpen && sharedOpen.id === S.cur ? sharedOpen : undefined);
 const isCur = chat => !!chat && chat.id === S.cur;
-function newWS(mode) {
-  return { tab: mode === 'code' ? 'editor' : 'slides', files: {}, order: [], active: null, term: [], tests: null,
+function newWS(kind) {
+  const ws = { tab: kind === 'code' ? 'editor' : kind === 'paper' ? 'document' : 'slides', files: {}, order: [], active: null, term: [], tests: null,
     slides: [], slideIdx: 0, slidesTitle: '', doc: '', docWriting: false, sheet: null, sources: [], device: 'desktop', previewKey: 0, termBusy: false,
     drafts: {}, changed: [], pvErrors: [], template: null, checks: null, outFrom: null };
+  if (kind === 'paper') ws.paper = true;
+  return ws;
 }
+// Paper mode: an Agent chat whose workspace says paper (saved with the chat), listed with the other chats.
+const isPaper = c => !!c && c.mode === 'agent' && !!(c.ws && c.ws.paper);
+const chatKind = c => (isPaper(c) ? 'paper' : c.mode);
+const modeOf = kind => (kind === 'paper' ? 'agent' : kind);
 function createChat(mode) {
-  const c = { id: uid(), title: 'New chat', mode: mode, created: Date.now(), messages: [], ws: newWS(mode) };
+  const c = { id: uid(), title: 'New chat', mode: modeOf(mode), created: Date.now(), messages: [], ws: newWS(mode) };
   S.chats.unshift(c);
   return c;
 }
@@ -317,11 +327,13 @@ function codeCardHTML(lang, body, closed) {
   const n = body ? body.split('\n').length : 0;
   return '<div class="codecard">' + ic('file') + '<div><div class="n">' + esc(name) + '</div><div class="d">' + n + ' lines' + (closed ? '' : ' · writing…') + '</div></div><button class="mini" data-act="open-editor">' + ic('code') + ' Open in editor</button></div>';
 }
+// A figure: an image line whose source is a picture data URL (Paper mode's charts). Never a web address.
+const FIG_LINE = /^\s*!\[([^\]]*)\]\((data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+)\)\s*$/;
 function md(src, opt) {
   opt = opt || {};
   const lines = String(src).replace(/\r/g, '').split('\n');
   let out = '', i = 0;
-  const isBlock = l => /^```/.test(l) || /^#{1,6}\s/.test(l) || /^\s*[-*+]\s+/.test(l) || /^\s*\d+[.)]\s+/.test(l) || /^\s*\|/.test(l) || /^\s*(---+|\*\*\*+)\s*$/.test(l);
+  const isBlock = l => FIG_LINE.test(l) || /^```/.test(l) || /^#{1,6}\s/.test(l) || /^\s*[-*+]\s+/.test(l) || /^\s*\d+[.)]\s+/.test(l) || /^\s*\|/.test(l) || /^\s*(---+|\*\*\*+)\s*$/.test(l);
   while (i < lines.length) {
     const l = lines[i];
     if (/^```/.test(l)) {
@@ -331,6 +343,8 @@ function md(src, opt) {
       out += opt.codeCard ? codeCardHTML(lang, body, closed) : '<pre class="mdpre"><code>' + esc(body) + '</code></pre>';
       continue;
     }
+    const fig = FIG_LINE.exec(l);
+    if (fig) { out += '<figure class="md-fig"><img src="' + fig[2] + '" alt="' + esc(fig[1]) + '"><figcaption>' + inlineMd(fig[1]) + '</figcaption></figure>'; i++; continue; }
     if (/^#{1,6}\s/.test(l)) { const n = Math.min(3, l.match(/^#+/)[0].length); out += '<h' + n + '>' + inlineMd(l.replace(/^#+\s*/, '')) + '</h' + n + '>'; i++; continue; }
     if (/^\s*(---+|\*\*\*+)\s*$/.test(l)) { out += '<hr>'; i++; continue; }
     if (/^\s*\|/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
@@ -522,6 +536,11 @@ const SUGS = {
     { i: 'slides', t: 'Make a pitch deck on the EV market in India' },
     { i: 'doc', t: 'Write a research report on remote work trends' },
     { i: 'table', t: 'Create a monthly budget spreadsheet' }
+  ],
+  paper: [
+    { i: 'book', t: 'A survey of retrieval-augmented generation for small language models' },
+    { i: 'doc', t: 'A position paper on how to evaluate AI coding agents' },
+    { i: 'chart', t: 'A short paper on federated learning for hospitals, with an evaluation plan' }
   ]
 };
 
@@ -1069,8 +1088,8 @@ function parseTable(text) {
 const PAUSE_TITLES = {
   quota_exceeded: 'quota used up', rate_limited: 'too many requests', auth_failed: 'key not accepted',
   model_not_found: 'model not available', provider_down: 'provider problem', context_too_long: 'conversation too long',
-  content_refused: 'request refused', network: 'connection lost', interrupted: 'interrupted', error: 'error',
-  maintenance: 'maintenance', not_allowed: 'not allowed on this server', guardrail: 'stopped by guardrails'
+  content_refused: 'request refused', network: 'connection lost', interrupted: 'interrupted', stopped: 'you stopped it', error: 'error',
+  maintenance: 'maintenance', not_allowed: 'not allowed on this server', guardrail: 'stopped by guardrails', integrity: 'claims to check'
 };
 function pauseFrom(e, msg) {
   if (e && e.name === 'Paused') return { code: e.code, message: e.message, resets_at: e.resetsAt, partial: !!(msg.text || '').trim() };
@@ -1276,8 +1295,9 @@ function outputCardHTML(m) {
   const f = ASKED_FILE[o.file];
   // Asked for one file (a PDF, say): that download is the main button and the only one.
   const buttons = f ? dl(f[0], f[1], true) + '<button class="mini" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>'
-    : '<button class="mini primary" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>' + dl('office', k[2]) + (o.kind === 'sheet' ? dl('csv', 'CSV') : dl('pdf', 'PDF'));
-  const kindName = f && !(o.kind === 'slides' && o.file === 'pdf') ? f[2] : f ? 'Slides · PDF' : k[1];
+    : '<button class="mini primary" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>' + dl('office', k[2]) + (o.kind === 'sheet' ? dl('csv', 'CSV') : dl('pdf', 'PDF')) +
+      (m.paper && m.paper.outline ? dl('latex', 'LaTeX') : '');
+  const kindName = m.paper ? 'Paper' : f && !(o.kind === 'slides' && o.file === 'pdf') ? f[2] : f ? 'Slides · PDF' : k[1];
   return '<div class="outcard"><span class="oc-ic">' + ic(k[0]) + '</span><div class="oc-t"><b>' + esc(o.title) + '</b><small>' + esc(kindName) + ' · ' + esc(meta) + '</small></div>' +
     '<div class="oc-act">' + buttons + '</div></div>';
 }
@@ -1299,6 +1319,7 @@ function openOutput(chat, m) {
   openPane(); setTab(chat, k[3]); scheduleSave();
 }
 function downloadOutput(chat, m, fmt) {
+  if (fmt === 'latex' && m.paper && m.paper.outline) { downloadLatex(m.paper); return; }
   const o = outputOf(chat, m), kind = m.output.kind;
   if (kind === 'slides' && o.slides) {
     const title = o.title || 'Slides';
@@ -1328,6 +1349,9 @@ function printPdf(html) {
 // A document page, the same in the Document tab, the PDF and the Word file (exportDocx):
 // a dated ember line, a serif title over an ember rule, serif headings, dark table headers.
 const DOC_CSS = `
+.docpage figure.md-fig{margin:18px 0;break-inside:avoid}
+.docpage figure.md-fig img{display:block;max-width:100%;height:auto;margin:0 auto}
+.docpage figure.md-fig figcaption{font-size:13px;line-height:1.5;color:#57534E;margin-top:8px}
 .docpage{background:#fff;color:#44403C;font:15px/1.65 Calibri,"Segoe UI",system-ui,sans-serif;text-align:left}
 .docpage .dp-kick{font-size:10.5px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;color:#E8552A;margin:0 0 10px}
 .docpage h1{font:400 34px/1.15 Georgia,"Times New Roman",serif;color:#1C1917;margin:0 0 22px;padding-bottom:16px;border-bottom:2.5px solid #E8552A;letter-spacing:-.01em}
@@ -1543,7 +1567,7 @@ async function runPlan(ctx) {
   const s1 = addStep(ctx, { label: 'Making a plan', detail: 'Waiting for ' + sourceName(ctx.model) });
   m.streaming = true;
   const res = await streamModel(ctx, {
-    system: planSystem({ tier: tierOf(ctx) }), prompt: m.request,
+    system: planSystem({ tier: tierOf(ctx) }), prompt: planPrompt(m.request),
     onOpen: () => { s1.detail = 'Thinking · ' + (ctx.modelLabel || ctx.model.name); renderMsg(chat, m); },
     onInfo: (label, detail) => { s1.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, m); },
     onDelta: t => { m.text = t; renderMsg(chat, m); }
@@ -1617,7 +1641,7 @@ async function runBuild(ctx) {
   }
   r.current = r.steps.length;
   renderMsg(chat, m);
-  const make = (req, recent) => handoff({ goal: r.goal, files: ws.files, plan: planFor(r), request: req, recent: recent });
+  const make = (req, recent) => handoff({ goal: r.goal, brief: true, template: r.template, files: ws.files, plan: planFor(r), request: req, recent: recent });
   keepKit(ws, r.design);
   const fin = await finalChecks(ctx, { system: fixSystem(kitOpts(ctx)), make: make, runId: r.server ? r.id : undefined });
   const tests = await deskTests(ctx, { system: fixSystem(kitOpts(ctx)), make: make, runId: r.server ? r.id : undefined });
@@ -1668,8 +1692,8 @@ async function runStepAt(ctx, r, i, resumed) {
   const res = await turnWithRetries(ctx, {
     system: stepSystem(Object.assign({ preview: r.template !== 'static' }, kitOpts(ctx))),
     label: 'Step ' + (i + 1) + ' of ' + n + ': ' + st.title,
-    prompt: handoff({ goal: r.goal, files: ws.files, plan: planFor(r), stepIndex: i, stepTitle: st.title, recent: ctx.recent, extra: extra }),
-    retry: (req, paths) => handoff({ goal: r.goal, files: ws.files, plan: planFor(r), request: req, recent: paths }),
+    prompt: handoff({ goal: r.goal, brief: true, template: r.template, files: ws.files, plan: planFor(r), stepIndex: i, stepTitle: st.title, recent: ctx.recent, extra: extra }),
+    retry: (req, paths) => handoff({ goal: r.goal, brief: true, template: r.template, files: ws.files, plan: planFor(r), request: req, recent: paths }),
     runId: r.server ? r.id : undefined, step: i
   });
   keepKit(ws, r.design);
@@ -1735,38 +1759,96 @@ async function collectAudit(ctx) {
   }
   return null;
 }
-// Reviewer: looks at the finished app (the code and the live preview) and polishes it. Small and
-// standard models only fix what the checks found; large models always get a polish pass. A polish
-// that breaks the checks or the preview is undone.
+// The art director: a screenshot of the preview, looked at by a model that can see pictures, the way
+// Antigravity checks its own work. Forge Cloud picks such a model itself; My key needs one by name.
+function canLook(ctx) {
+  const m = ctx.model || {};
+  if (m.mode === 'mock') return true;
+  if (m.mode === 'platform') return (catalog.platform.models || []).some(x => x.vision);
+  if (m.mode === 'byok') return canSee(m.model);
+  return false;
+}
+/** A screenshot of the preview as a JPEG data URL ({ url, width, height }), or null. */
+function takeShot(ctx) {
+  const chat = ctx.chat, ws = chat.ws, f = $('#pv');
+  if (!isCur(chat) || ws.tab !== 'preview' || !f || !f.contentWindow) return Promise.resolve(null);
+  const id = 'shot-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  return new Promise(resolve => {
+    let timer = null;
+    const on = e => {
+      const d = e.data;
+      if (!d || d.forgePreview !== 1 || d.type !== 'shot' || d.id !== id || e.source !== f.contentWindow) return;
+      const ok = typeof d.url === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(d.url) && d.url.length < 2700000;
+      done(ok ? { url: d.url, width: +d.width || 0, height: +d.height || 0 } : null);
+    };
+    const done = v => { window.removeEventListener('message', on); clearTimeout(timer); resolve(v); };
+    window.addEventListener('message', on);
+    timer = setTimeout(() => done(null), 25000);
+    f.contentWindow.postMessage({ forgeShot: id }, '*');
+  });
+}
+/** The art director's findings: a list (empty when it looks good), or null when it could not look. */
+async function lookAtPreview(ctx, o) {
+  const chat = ctx.chat, msg = ctx.msg;
+  const st = addStep(ctx, { label: 'Art director · Looking at the screenshot', detail: 'Taking a screenshot of the preview' });
+  try {
+    const shot = await takeShot(ctx);
+    ctx.check();
+    if (!shot) { st.detail = 'No screenshot this time, so only the checks count'; endStep(ctx, st); return null; }
+    st.detail = 'Looking at it'; renderMsg(chat, msg);
+    let text = '';
+    const gen = gatewayStream({ model: ctx.model, system: lookSystem({ width: shot.width }), purpose: 'look', runId: o.runId, docId: ctx.groupId,
+      chat: chat, guardMsg: msg, signal: ctx.ac.signal, messages: [{ role: 'user', content: lookPrompt(o.goal), images: [shot.url] }],
+      onStop: () => {}, onOpen: () => {}, onNotice: () => {},
+      onInfo: label => { st.detail = label; renderMsg(chat, msg); },
+      onModel: label => { st.detail = 'Looking with ' + label; renderMsg(chat, msg); } });
+    for await (const d of gen) { ctx.check(); text += d; }
+    const items = parseLook(text);
+    st.detail = items.length ? plural(items.length, 'thing') + ' to fix' : 'Looks good';
+    endStep(ctx, st);
+    return items;
+  } catch (e) {
+    if (e === CANCEL || ctx.cancelled) { if (st.status === 'running') endStep(ctx, st, 'stopped'); throw e; }
+    st.detail = 'Skipped: ' + String((e && e.message) || 'the model could not look at it').slice(0, 160);   // the checks still count
+    endStep(ctx, st);
+    return null;
+  }
+}
+
+// Reviewer: looks at the finished app (the code, the live preview and, with a model that can see, a
+// screenshot) and polishes it. Small and standard models only fix what was found; large models always
+// get a polish pass. A polish that breaks the checks or the preview is undone.
 async function reviewLook(ctx, o) {
   const chat = ctx.chat, ws = chat.ws, tier = tierOf(ctx);
   if (!hasKit(ws.files) || ctx.cancelled || !findEntry(ws.files)) return null;
   const st = addStep(ctx, { label: 'Reviewer · Checking the look', detail: 'Opening the preview' });
   try {
     const audit = await collectAudit(ctx);
-    const findings = styleFindings(ws.files);
-    (audit || []).forEach(x => { if (!(/no CSS uses them/.test(x) && findings.some(f => /no CSS defines them/.test(f)))) findings.push(x); });
-    if (!findings.length && tier !== 'large') {
-      st.detail = audit ? 'Looks finished' : 'The code looks fine · the preview was not on screen';
-      endStep(ctx, st);
-      return { findings: [] };
-    }
-    st.detail = findings.length ? plural(findings.length, 'thing') + ' to polish' : 'Adding a final polish';
+    const goal = (ctx.msg.run && ctx.msg.run.goal) || '';
+    const findings = styleFindings(ws.files, { goal: goal });
+    (audit || []).forEach(x => {
+      if (/no CSS uses them/.test(x) && findings.some(f => /no CSS defines them/.test(f))) return;
+      if (!findings.some(f => sameTopic(f, x))) findings.push(x);
+    });
+    st.detail = (findings.length ? plural(findings.length, 'thing') + ' to polish' : 'Looks finished') + (audit ? '' : ' · the preview was not on screen');
     endStep(ctx, st);
+    const seen = audit && canLook(ctx) ? await lookAtPreview(ctx, { runId: o.runId, goal: goal }) : null;
+    (seen || []).forEach(x => findings.push('Seen in a screenshot of the preview: ' + x));
+    if (!findings.length && tier !== 'large') return { findings: [], looked: !!seen };
     const before = { files: Object.assign({}, ws.files), order: ws.order.slice() };
     const checksBefore = runChecks(ws.files).length, errsBefore = previewErrorTexts(ws).length;
     const res = await turnWithRetries(ctx, { system: reviewSystem({ tier: tier }), label: 'Reviewer · Polishing the look', runId: o.runId,
       prompt: o.make(reviewPrompt(findings, { tier: tier }), lookFiles(ws.files)), retry: o.make });
     keepKit(ws, ctx.msg.run && ctx.msg.run.design);
-    if (!res.changed.length) return { findings: findings };
+    if (!res.changed.length) return { findings: findings, looked: !!seen };
     const errs = await collectPreviewErrors(ctx);
     if (runChecks(ws.files).length > checksBefore || (errs && errs.length > errsBefore)) {
       ws.files = before.files; ws.order = before.order; ws.drafts = {};
       if (isCur(chat)) renderWorkspace();
       endStep(ctx, addStep(ctx, { label: 'Reviewer · Undid the polish', detail: 'It broke something, so the app is kept as it was' }), 'error');
-      return { findings: findings, reverted: true };
+      return { findings: findings, reverted: true, looked: !!seen };
     }
-    return { findings: findings, polished: true };
+    return { findings: findings, polished: true, looked: !!seen };
   } catch (e) {
     ws.drafts = {};
     if (st.status === 'running') endStep(ctx, st, 'stopped');
@@ -1892,6 +1974,7 @@ function runSummary(r, fin, kit) {
   if (r.design && THEMES[r.design.theme]) {
     const lk = fin.look || {};
     out.push('', 'Look: the **' + THEMES[r.design.theme].name + '** theme with ' + r.design.heading + '. ' +
+      (lk.looked ? 'The art director checked a screenshot of it. ' : '') +
       (lk.polished ? 'The reviewer polished ' + (lk.findings.length ? plural(lk.findings.length, 'detail') : 'the finish') + '. ' : lk.reverted ? "The reviewer's polish broke something, so it was undone. " : '') +
       'Change colours and fonts in `theme.css`, or ask for a different look.');
   }
@@ -1933,6 +2016,485 @@ async function runEdit(ctx) {
   }
   scheduleSave();
   checkpointLater(chat, null);
+}
+
+// ---------------------------------------------------------------- Paper mode
+// A research paper from an idea and the author's notes, written by a team of agents (engine/paper.js),
+// after PaperOrchestra (Song et al., 2026, arXiv:2604.05018; github.com/Ar9av/PaperOrchestra, MIT):
+//   1. the outline agent plans it for the venue (engine/venues.js: IEEE, Springer, ACM, Elsevier, NeurIPS...);
+//   2. side by side, the plotting agent plans figures from the notes (engine/figures.js: every value is
+//      checked against the notes, and Forge draws them) and the literature search finds references on
+//      Semantic Scholar or OpenAlex, never from the model, with the outline's key papers checked by title;
+//   3. a writer drafts each section citing only those references, to the venue's guidelines and length;
+//   4. the integrity gate (engine/integrity.js) checks every claim against the notes and the cited
+//      abstracts, fixes what it can once, and stops the paper on what is still unsupported;
+//   5. a reviewer scores the draft on six axes, also as a devil's advocate; the weakest sections are
+//      revised (never adding results or limitations) and a revision is kept only if the score doesn't drop.
+// The whole paper is one request (one Forge Cloud prompt). Its state is saved on the message, so a paused,
+// stopped or interrupted paper continues where it stopped. A later message in the chat changes the paper.
+const PAPER_NOTES = 9000;
+const PAPER_KINDS = { empirical: 'with your results', survey: 'survey', position: 'position paper' };
+const REF_SOURCES = { semanticscholar: 'Semantic Scholar', openalex: 'OpenAlex', test: 'test papers' };
+const FIG_KINDS = { bar: 'bar chart', line: 'line chart', flow: 'diagram' };
+
+async function runPaper(ctx) {
+  const chat = ctx.chat, msg = ctx.msg, at = chat.messages.indexOf(msg);
+  msg.paused = null; msg.error = null; msg.note = null;
+  if (!msg.paper) {
+    const u = chat.messages.slice(0, at).reverse().find(x => x.role === 'user');
+    const words = (u ? u.text : '').trim().slice(0, PAPER_NOTES);
+    const prev = chat.messages.slice(0, at).reverse().find(m => m.kind === 'paper' && m.paper && m.paper.stage === 'done');
+    const picked = chat.ws.paperVenue && chat.ws.paperVenue !== 'auto' ? chat.ws.paperVenue : null;
+    if (prev) {
+      // A change to the paper: this message gets its own copy, so the earlier one keeps its version.
+      const P = JSON.parse(JSON.stringify(prev.paper));
+      const keep = Math.max(0, PAPER_NOTES - words.length - 40);
+      Object.assign(P, { id: uid(), stage: 'edit', ask: words, notes: P.notes.slice(0, keep) + '\n\nAdded by the author later:\n' + words,
+        editPlan: null, editNext: 0, abstractDone: false, review: null, rounds: null, dropped: 0, gateHeld: null, gateDecision: null });
+      // "Make it an IEEE paper", or a different template picked: the paper moves to that venue.
+      const want = VN.detectVenue(words) || picked || P.venue || 'article';
+      if (want !== (P.venue || 'article')) {
+        // The sections only the old venue required go; the new venue's are added and written.
+        const need = (VN.venueOf(want).extraSections || []).map(e => e.name);
+        const kept = Object.assign({}, P.outline, { sections: P.outline.sections.filter(s => !s.extra || need.includes(s.name)) });
+        P.venue = want; P.venueChanged = true; P.outline = PA.withVenueSections(kept, VN.venueOf(want));
+      }
+      if (picked || VN.detectVenue(words)) chat.ws.paperVenue = want;   // the picker shows the paper's venue, so the next change keeps it
+      if (VN.pagesFrom(words)) P.pages = VN.pagesFrom(words);
+      msg.paper = P;
+    } else {
+      msg.paper = { id: uid(), stage: 'write', ask: words, notes: words, venue: VN.pickVenue(picked, words), pages: VN.pagesFrom(words), yearMax: PA.cutoffYear(words),
+        outline: null, refs: null, figures: null, sections: {}, next: 0, abstract: '', keywords: [], highlights: [], review: null, round: 0, dropped: 0, gate: null };
+    }
+  }
+  const P = msg.paper;
+  ctx.guardRequest = P.ask;   // the guardrails check the person's own words, not Forge's prompts
+  chat.ws.docWriting = true;
+  if (isCur(chat)) { setTab(chat, 'document'); if (window.innerWidth > 1000) $('#content').classList.remove('nows'); }
+  try {
+    if (P.stage === 'edit') await paperEdit(ctx);
+    else await paperWrite(ctx);
+  } catch (e) {
+    if (e === CANCEL || ctx.cancelled) msg.paused = { code: 'stopped', message: 'You stopped the paper. What was written is kept: Continue carries on from there.' };
+    throw e;
+  }
+  finishPaper(ctx);
+}
+// One answer from the model for the paper (purpose "paper": the same request id, so one prompt).
+async function paperCall(ctx, system, prompt, o) {
+  const model = ctx.model, chat = ctx.chat, msg = ctx.msg, st = o && o.step;
+  const apiId = model.mode === 'local' && model.provider !== 'openai' ? settings.ollamaModel : (model.model || model.mode);
+  const what = (o && o.detail) || '';
+  let text = '', last = 0;
+  ctx.stopReason = null;
+  const gen = (model.mode === 'local' || model.onPc ? localStream : gatewayStream)({
+    model: model, apiId: apiId, system: system, purpose: 'paper', docId: msg.paper.id, request: ctx.guardRequest, guardMsg: msg, chat: chat,
+    messages: [{ role: 'user', content: prompt }], signal: ctx.ac.signal,
+    onStop: r => { ctx.stopReason = r; },
+    onOpen: () => {},
+    onInfo: (label, detail) => { if (st) { st.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, msg); } },
+    onModel: label => { msg.modelLabel = label; ctx.modelLabel = label; renderMsg(chat, msg); },
+    onNotice: t => endStep(ctx, addStep(ctx, { label: 'Switched model', detail: t }))
+  });
+  for await (const d of gen) {
+    ctx.check();
+    text += d;
+    if (Date.now() - last > 200) {
+      last = Date.now();
+      if (st) st.detail = (what ? what + ' · ' : '') + '~' + Math.round(text.length / 4) + ' tokens';
+      if (o && o.onText) o.onText(text);
+      renderMsg(chat, msg);
+    }
+  }
+  if (o && o.onText) o.onText(text);
+  return text.replace(/<think>[\s\S]*?<\/think>/g, '');
+}
+// What the writer, the reviser and the checks need to know about the venue and the paper.
+const paperOpts = P => ({ kind: P.outline.kind, venue: VN.venueFor(P) });
+const gateInput = (P, sections) => ({ notes: P.notes, refs: P.refs || [], sections: sections || P.sections, abstract: P.abstract, figures: P.figures || [], venue: VN.venueFor(P) });
+// The paper so far in the Paper tab, with the section being written (or revised) as it streams in.
+function paperDraft(ctx, name, partial, base) {
+  const chat = ctx.chat, P = ctx.msg.paper;
+  if (!P.outline) return;
+  const sections = Object.assign({}, base || P.sections);
+  if (name) sections[name] = partial;
+  const done = P.outline.sections.filter(s => sections[s.name]);
+  chat.ws.doc = PA.assemblePaper({ outline: Object.assign({}, P.outline, { sections: done }), sections: sections, abstract: P.abstract, refs: P.refs || [],
+    figures: (P.figures || []).filter(f => sections[f.section]), keywords: P.keywords, highlights: P.highlights, venue: VN.venueFor(P) });
+  chat.ws.outFrom = null;
+  refresh(chat, 'document');
+}
+const refSource = (r, cited) => ({ t: r.title, d: [r.venue, r.year].filter(Boolean).join(' · ') + (cited ? '' : ' · not cited'),
+  s: r.authors.slice(0, 4).join(', ') + (r.authors.length > 4 ? ' et al.' : ''), u: r.url || (r.doi ? 'https://doi.org/' + r.doi : '') });
+async function paperWrite(ctx) {
+  const chat = ctx.chat, msg = ctx.msg, P = msg.paper, tier = tierOf(ctx), V = VN.venueFor(P);
+  if (!P.outline) {
+    const st = addStep(ctx, { label: 'Planning the paper', detail: 'outline agent · ' + V.name });
+    const text = await paperCall(ctx, PA.outlineSystem(V), PA.outlinePrompt(P.notes), { step: st, detail: 'outline agent' });
+    P.outline = PA.withVenueSections(PA.parseOutline(text, P.notes), V);
+    st.detail = plural(P.outline.sections.length, 'section') + ' · ' + PAPER_KINDS[P.outline.kind] + ' · ' + V.name + (P.pages ? ', ' + P.pages + ' pages' : '') +
+      (P.outline.fallback ? ' · the outline agent\'s answer wasn\'t usable, so a standard outline is used' : '');
+    endStep(ctx, st);
+    if (chat.autoTitle === 'first') { chat.title = shorten(P.outline.title, 60); chat.autoTitle = 'done'; renderHistory(); }
+    paperDraft(ctx); scheduleSave();
+  }
+  // The plotting agent and the literature search run side by side, as in PaperOrchestra.
+  const jobs = [];
+  if (!P.refs) jobs.push(paperRefs(ctx, tier));
+  if (!P.figures) jobs.push(paperFigures(ctx));
+  const failed = (await Promise.allSettled(jobs)).find(r => r.status === 'rejected');
+  if (failed) throw failed.reason;
+  const secs = P.outline.sections, perSection = PA.venueWordsPerSection(V, P.outline, (P.figures || []).length);
+  while (P.next < secs.length) {
+    const i = P.next, s = secs[i], where = 'section ' + (i + 1) + ' of ' + secs.length;
+    const st = addStep(ctx, { label: 'Writing ' + s.name, detail: where });
+    const prevText = i > 0 ? PA.stripHeading(P.sections[secs[i - 1].name] || '') : '';
+    const text = await paperCall(ctx, PA.sectionSystem(paperOpts(P)),
+      PA.sectionPrompt({ outline: P.outline, index: i, refs: P.refs, notes: P.notes, prevText: prevText, words: PA.sectionWords(s.name, tier, perSection), figures: P.figures }),
+      { step: st, detail: where, onText: t => paperDraft(ctx, s.name, PA.sectionFrom(t, s.name)) });
+    const c = PA.cleanCites(PA.sectionFrom(text, s.name), P.refs);
+    P.sections[s.name] = c.text; P.dropped += c.unknown.length;
+    st.detail = sectionNote(c);
+    endStep(ctx, st, PA.stripHeading(c.text).length < 80 ? 'error' : 'done');
+    P.next++;
+    paperDraft(ctx); scheduleSave();
+  }
+  if (!P.abstract) await paperAbstract(ctx);
+  if (P.stage === 'write' && P.gate !== 'done') await paperGate(ctx);
+  if (P.stage === 'write') {
+    await paperReview(ctx, tier === 'small' ? 1 : 3);
+    P.stage = 'final';
+  }
+}
+function sectionNote(c) {
+  const n = PA.citedKeys(c.text).length, words = PA.wordCount(PA.stripHeading(c.text).replace(/\[\[fig\d+\]\]/g, ''));
+  return words + ' words · ' + plural(n, 'reference') + ' cited' + (c.unknown.length ? ' · removed ' + plural(c.unknown.length, 'citation') + ' to papers not in the references' : '');
+}
+// The plotting agent: figures as data from the notes; Forge checks every value and draws them.
+async function paperFigures(ctx) {
+  const P = ctx.msg.paper;
+  const st = addStep(ctx, { label: 'Planning figures', detail: 'plotting agent' });
+  const text = await paperCall(ctx, FG.figureSystem(), FG.figurePrompt({ outline: P.outline, notes: P.notes }), { step: st, detail: 'plotting agent' });
+  const r = FG.parseFigures(text, { outline: P.outline, notes: P.notes });
+  P.figures = r.figures; P.figDropped = r.dropped;
+  const drop = r.dropped.length ? 'left out ' + plural(r.dropped.length, 'figure') + ': ' + r.dropped[0].why : '';
+  st.detail = r.figures.length ? r.figures.map(f => FIG_KINDS[f.kind] + ' in ' + f.section).join(', ') + (drop ? ' · ' + drop : '')
+    : drop ? 'No figures: ' + drop : 'No figures: the notes have nothing to plot';
+  endStep(ctx, st); scheduleSave();
+}
+async function paperRefs(ctx, tier) {
+  const msg = ctx.msg, P = msg.paper, test = ctx.model.mode === 'mock';
+  const st = addStep(ctx, { label: 'Finding references', detail: (test ? 'test papers' : 'Semantic Scholar') + (P.yearMax ? ' · published up to ' + P.yearMax : '') });
+  if (catalog.papers === false || !hooks.api.paperSearch) {
+    P.refs = [];
+    st.detail = 'Reference search is turned off on this server, so the paper cites nothing.';
+    endStep(ctx, st, 'error'); return;
+  }
+  const lists = [], failed = [];
+  let source = '', verified = null;
+  // The outline's key papers, looked up by title: kept only on a close match (PaperOrchestra's rule).
+  const keys = P.outline.keyPapers || [];
+  if (keys.length && hooks.api.paperVerify) {
+    st.detail = 'Checking ' + plural(keys.length, 'key paper'); renderMsg(ctx.chat, msg);
+    try {
+      const r = await hooks.api.paperVerify(keys, test, P.yearMax);
+      lists.push(r.papers || []); source = r.source; verified = (r.papers || []).length;
+    } catch (e) {
+      if (e === CANCEL || ctx.cancelled) throw CANCEL;
+    }
+  }
+  for (const q of P.outline.queries) {
+    ctx.check();
+    st.detail = 'Searching: ' + q; renderMsg(ctx.chat, msg);
+    try {
+      const r = await hooks.api.paperSearch(q, 8, test, P.yearMax);
+      lists.push(r.papers || []); source = source || r.source;
+    } catch (e) {
+      if (e === CANCEL || ctx.cancelled) throw CANCEL;
+      failed.push((e && e.message) || String(e));
+    }
+  }
+  ctx.check();
+  // A paper without an abstract can't support a claim, so it isn't cited (PaperOrchestra's rule).
+  let noAbstract = 0;
+  const usable = lists.map(l => l.filter(p => { const ok = String(p.abstract || '').trim().length >= 40; if (!ok) noAbstract++; return ok; }));
+  P.refs = PA.mergeRefs(usable, tier === 'small' ? 14 : 24).map(r => Object.assign(r, { abstract: String(r.abstract || '').slice(0, 600) }));
+  P.source = source;
+  ctx.chat.ws.sources = P.refs.map(r => refSource(r, true));
+  const bits = [plural(P.outline.queries.length, 'search', 'searches')];
+  if (verified !== null) bits.push(verified + ' of ' + plural(keys.length, 'key paper') + ' found');
+  if (noAbstract) bits.push(plural(noAbstract, 'result') + ' without an abstract left out');
+  if (P.yearMax) bits.push('published up to ' + P.yearMax);
+  st.detail = P.refs.length ? plural(P.refs.length, 'reference') + ' from ' + (REF_SOURCES[source] || source) + ' · ' + bits.join(' · ')
+    : failed.length ? 'The search failed (' + failed[0] + '), so the paper cites nothing.' : 'Nothing found, so the paper cites nothing.';
+  endStep(ctx, st, P.refs.length ? 'done' : 'error');
+  refresh(ctx.chat, 'sources'); scheduleSave();
+}
+async function paperAbstract(ctx) {
+  const P = ctx.msg.paper, V = VN.venueFor(P), max = V.abstractMax || 220;
+  const st = addStep(ctx, { label: 'Writing the abstract', detail: 'at most ' + max + ' words' + (V.keywords ? ' · ' + V.keywords.label.toLowerCase() : '') + (V.highlights ? ' · highlights' : '') });
+  const text = await paperCall(ctx, PA.sectionSystem(paperOpts(P)), PA.abstractPrompt(Object.assign({}, P, { venue: V })), { step: st, detail: 'abstract' });
+  const a = PA.parseAbstract(text, V);
+  const raw = PA.cleanCites(a.abstract.replace(/^\**abstract\**[:.]?\s*/i, ''), []).text.trim();
+  P.abstract = PA.fitAbstract(raw, max); P.keywords = a.keywords; P.highlights = a.highlights;
+  const n = PA.wordCount(P.abstract);
+  st.detail = n + ' words' + (PA.wordCount(raw) > n ? ' (cut to the ' + max + '-word limit)' : '') + (P.keywords.length ? ' · ' + plural(P.keywords.length, 'keyword') : '') +
+    (P.highlights.length ? ' · ' + plural(P.highlights.length, 'highlight') : '');
+  endStep(ctx, st, P.abstract ? 'done' : 'error');
+  paperDraft(ctx); scheduleSave();
+}
+// The integrity gate: PaperOrchestra's failure modes, checked without a model. Confirmed problems are
+// fixed once by rewriting their sections; what is still unsupported stops the paper for the author to
+// decide (remove those sentences, or keep them as warnings).
+async function paperGate(ctx) {
+  const P = ctx.msg.paper;
+  let bad = IG.confirmed(IG.gateFindings(gateInput(P)));
+  if (bad.length && !P.gateFixed) {
+    const st = addStep(ctx, { label: 'Checking every claim', detail: plural(bad.length, 'unsupported claim') + ' found · fixing' });
+    endStep(ctx, st, 'error');
+    const bySection = {};
+    bad.forEach(f => { (bySection[f.section] = bySection[f.section] || []).push(f); });
+    for (const name of Object.keys(bySection).filter(n => n !== 'Abstract' && P.sections[n]).slice(0, 3)) {
+      const list = bySection[name];
+      const fs = addStep(ctx, { label: 'Fixing ' + name, detail: plural(list.length, 'unsupported claim') });
+      const text = await paperCall(ctx, PA.reviseSystem(paperOpts(P)), PA.revisePrompt({ outline: P.outline, refs: P.refs, notes: P.notes, name: name, text: P.sections[name],
+        weaknesses: list.map(f => ({ problem: (f.sentence ? 'In "' + shorten(f.sentence, 200) + '": ' : '') + f.problem, fix: f.fix })) }),
+        { step: fs, detail: plural(list.length, 'claim'), onText: t => paperDraft(ctx, name, PA.sectionFrom(t, name)) });
+      const c = PA.cleanCites(PA.sectionFrom(text, name), P.refs);
+      const count = t => IG.confirmed(IG.gateFindings(gateInput(P, { [name]: t }))).filter(f => f.section === name).length;
+      const better = PA.stripHeading(c.text).length > 200 && count(c.text) < list.length;
+      if (better) { P.sections[name] = c.text; P.dropped += c.unknown.length; }
+      fs.detail = better ? (count(c.text) ? plural(count(c.text), 'claim') + ' still unsupported' : 'fixed') : 'the rewrite didn\'t help, so the section is unchanged';
+      endStep(ctx, fs, better && !count(c.text) ? 'done' : 'error');
+      paperDraft(ctx); scheduleSave();
+    }
+    if (bySection.Abstract) { P.abstract = ''; await paperAbstract(ctx); }
+    P.gateFixed = true;
+    bad = IG.confirmed(IG.gateFindings(gateInput(P)));
+  }
+  if (bad.length && !P.gateDecision) {
+    P.gateHeld = bad; scheduleSave();
+    throw new Paused('integrity', plural(bad.length, 'claim') + ' in the paper ' + (bad.length === 1 ? 'isn\'t' : 'aren\'t') + ' supported by your notes or the cited papers.');
+  }
+  const st = addStep(ctx, { label: 'Integrity check', detail: '' });
+  if (bad.length && P.gateDecision === 'remove') {
+    const r = IG.removeFlagged(P, bad);
+    P.sections = r.sections; P.abstract = r.abstract;
+    st.detail = 'Removed ' + plural(r.removed, 'unsupported sentence');
+  } else if (bad.length) {
+    P.keptClaims = bad;
+    st.detail = 'You kept ' + plural(bad.length, 'unsupported claim') + ': they are marked in paper.tex';
+  } else st.detail = 'Every number and citation checked against your notes and the cited abstracts';
+  P.gate = 'done'; P.gateHeld = null;
+  endStep(ctx, st, bad.length && P.gateDecision !== 'remove' ? 'error' : 'done');
+  paperDraft(ctx); scheduleSave();
+}
+// What the reviewer is told Forge's checks found: the gate's findings, citation coverage and hype words.
+function paperChecks(P, sections) {
+  const gate = IG.gateFindings(gateInput(P, sections)).map(f => ({ section: f.section === 'Abstract' ? '' : f.section, problem: (f.sentence ? 'In "' + shorten(f.sentence, 160) + '": ' : '') + f.problem, fix: f.fix }));
+  return PA.integrityFindings(sections, P).filter(f => !/numbers are not in/.test(f.problem)).concat(gate);
+}
+// The reviewer scores the draft; the weakest sections are revised, and a revision is kept only when the
+// score rises (or ties with no loss across the axes). PaperOrchestra's halt rules: stop at 80 (accept),
+// when the score drops (going back to the previous draft), when it stops rising, or after `rounds` revisions.
+async function paperReview(ctx, rounds) {
+  const P = ctx.msg.paper, names = P.outline.sections.map(s => s.name);
+  const review = async (sections, n) => {
+    const findings = paperChecks(P, sections);
+    const st = addStep(ctx, { label: 'Peer review · round ' + n, detail: 'scoring six axes' + (findings.length ? ' · Forge\'s checks flagged ' + plural(findings.length, 'thing') : '') });
+    const text = await paperCall(ctx, PA.reviewSystem(), PA.reviewPrompt(Object.assign({}, P, { sections: sections, round: n, findings: findings })), { step: st, detail: 'round ' + n });
+    const rv = PA.parseReview(text, names);
+    if (!rv) { st.detail = 'The reviewer\'s answer couldn\'t be read, so the review stops here.'; endStep(ctx, st, 'error'); return null; }
+    rv.findings = findings;
+    return { rv: rv, st: st };
+  };
+  if (!P.review) {
+    const r = await review(P.sections, 1);
+    if (!r) return;
+    P.review = r.rv; P.rounds = [{ score: r.rv.score, kept: true }];
+    r.st.detail = 'Score ' + r.rv.score + ' · ' + PA.band(r.rv.score) + ' · ' + plural(r.rv.weaknesses.length + r.rv.findings.length, 'point') + ' to fix';
+    endStep(ctx, r.st); scheduleSave();
+  }
+  while (P.round < rounds && P.review.score < 80 && !PA.plateau(P.rounds)) {
+    const points = P.review.weaknesses.concat(P.review.findings || []);
+    const pick = PA.sectionsToRevise(points, names, 2);
+    if (!pick.length) break;
+    const draft = Object.assign({}, P.sections);
+    for (const name of pick) {
+      const mine = points.filter(w => w.section === name || (!w.section && name === pick[0]));
+      const st = addStep(ctx, { label: 'Revising ' + name, detail: plural(mine.length, 'point') + ' from the review' });
+      const text = await paperCall(ctx, PA.reviseSystem(paperOpts(P)), PA.revisePrompt({ outline: P.outline, refs: P.refs, notes: P.notes, name: name, text: draft[name], weaknesses: mine }),
+        { step: st, detail: plural(mine.length, 'point'), onText: t => paperDraft(ctx, name, PA.sectionFrom(t, name), draft) });
+      const c = PA.cleanCites(PA.sectionFrom(text, name), P.refs);
+      // Safe revision: a rewrite that adds unsupported claims or new limitations is not kept.
+      const why = IG.revisionProblem(gateInput(P), name, draft[name], c.text);
+      if (why) st.detail = 'Kept the earlier version: ' + why;
+      else {
+        if (PA.stripHeading(c.text).length > 200) draft[name] = c.text;
+        P.dropped += c.unknown.length;
+        st.detail = sectionNote(c);
+      }
+      endStep(ctx, st, why ? 'error' : 'done');
+    }
+    const r = await review(draft, P.round + 2);
+    P.round++;
+    if (!r) break;
+    const keep = PA.keepRevision(P.review, r.rv);
+    P.rounds.push({ score: r.rv.score, kept: keep });
+    r.st.detail = 'Score ' + P.review.score + ' → ' + r.rv.score + ' · ' + (keep ? 'kept the revision' : 'went back to the previous draft') +
+      (keep && PA.plateau(P.rounds) ? ' · the score has stopped rising, so the review ends' : '');
+    endStep(ctx, r.st);
+    if (keep) { P.sections = draft; P.review = r.rv; }
+    paperDraft(ctx); scheduleSave();
+    if (!keep) break;
+  }
+}
+// A later message: the editor picks the sections it is about and they are rewritten with it. A new venue
+// adds the sections it requires and rewrites the abstract to its limits.
+async function paperEdit(ctx) {
+  const P = ctx.msg.paper, names = P.outline.sections.map(s => s.name);
+  if (!P.editPlan) {
+    const st = addStep(ctx, { label: 'Reading your request', detail: 'editor' });
+    const text = await paperCall(ctx, PA.editPlanSystem(), PA.editPlanPrompt(P, P.ask), { step: st, detail: 'editor' });
+    P.editPlan = PA.parseEditPlan(text, names, P.ask);
+    if (P.venueChanged) {
+      const missing = P.outline.sections.filter(s => s.extra && !P.sections[s.name]).map(s => s.name);
+      P.editPlan = { abstract: true, sections: (missing.length ? missing : []).concat(P.editPlan.sections.filter(n => !missing.includes(n))).slice(0, 3) };
+    }
+    st.detail = (P.venueChanged ? 'Moving it to ' + VN.venueOf(P.venue).name + ' · ' : '') +
+      (P.editPlan.sections.length ? 'Changing ' + P.editPlan.sections.join(', ') + (P.editPlan.abstract ? ' and the abstract' : '') : 'Changing the abstract');
+    endStep(ctx, st); scheduleSave();
+  }
+  const plan = P.editPlan;
+  while (P.editNext < plan.sections.length) {
+    const name = plan.sections[P.editNext];
+    const st = addStep(ctx, { label: (P.sections[name] ? 'Rewriting ' : 'Writing ') + name, detail: 'your request' });
+    const ask = P.sections[name] ? 'The author asks: ' + P.ask : 'Write this section from scratch for ' + VN.venueOf(P.venue).name + '.';
+    const text = await paperCall(ctx, PA.reviseSystem(paperOpts(P)),
+      PA.revisePrompt({ outline: P.outline, refs: P.refs, notes: P.notes, name: name, text: P.sections[name] || '## ' + name, weaknesses: [{ problem: ask, fix: '' }] }),
+      { step: st, detail: 'your request', onText: t => paperDraft(ctx, name, PA.sectionFrom(t, name)) });
+    const c = PA.cleanCites(PA.sectionFrom(text, name), P.refs);
+    if (PA.stripHeading(c.text).length > 80) P.sections[name] = c.text;
+    P.dropped += c.unknown.length;
+    st.detail = sectionNote(c);
+    endStep(ctx, st);
+    P.editNext++;
+    paperDraft(ctx); scheduleSave();
+  }
+  if (plan.abstract && !P.abstractDone) { P.abstract = ''; await paperAbstract(ctx); P.abstractDone = true; }
+  P.venueChanged = false;
+}
+// The warnings a finished paper carries: what the gate suspects, the claims the author kept, and the length.
+function paperWarnings(P) {
+  const V = VN.venueFor(P), found = IG.gateFindings(gateInput(P));
+  const list = found.filter(f => f.level === 'suspected').concat(found.filter(f => f.level === 'confirmed'));
+  const pages = PA.pageEstimate(P, V);
+  return { findings: list, pages: pages, over: !!(V.pages && pages && pages > V.pages) };
+}
+function finishPaper(ctx) {
+  const chat = ctx.chat, msg = ctx.msg, P = msg.paper, ws = chat.ws;
+  P.stage = 'done';
+  const w = paperWarnings(P);
+  P.findings = w.findings; P.pagesEst = w.pages;
+  msg.text = PA.assemblePaper(Object.assign({}, P, { venue: VN.venueFor(P) }));
+  const order = PA.refsInOrder(P);
+  ws.doc = msg.text; ws.docWriting = false; ws.outFrom = msg.id;
+  ws.sources = order.cited.map(r => refSource(r, true)).concat(order.rest.map(r => refSource(r, false)));
+  msg.output = Object.assign(outputMeta(msg.text, '', null, null), { file: null });
+  if (isCur(chat)) setTab(chat, 'document');
+  renderMsg(chat, msg); scheduleSave();
+}
+// Under a finished paper: the venue and length, the review score, references, figures and what the checks found.
+function paperInfoHTML(m) {
+  const P = m.paper;
+  if (!P || !P.outline) return '';
+  const V = VN.venueFor(P), cited = PA.refsInOrder(P).cited.length, bits = [];
+  const over = V.pages && P.pagesEst && P.pagesEst > V.pages;
+  bits.push(ic('doc') + '<span>' + esc(V.name) + (P.pagesEst ? ' · about ' + P.pagesEst + ' pages' + (V.pages ? ' of ' + V.pages : '') : '') + '</span>');
+  if (P.review) {
+    const kept = (P.rounds || []).filter((r, i) => i > 0 && r.kept).length;
+    bits.push(ic('check') + '<span>Reviewer score <b>' + Math.round(P.review.score) + '</b> · ' + esc(PA.band(P.review.score)) + (kept ? ' · ' + plural(kept, 'revision') + ' kept' : '') + '</span>');
+  }
+  bits.push(ic('book') + '<span>' + (P.refs.length ? plural(P.refs.length, 'reference') + ' from ' + esc(REF_SOURCES[P.source] || 'a scholarly index') + ' · ' + cited + ' cited' : 'No references') + '</span>');
+  if ((P.figures || []).length) bits.push(ic('chart') + '<span>' + plural(P.figures.length, 'figure') + ' drawn from your notes</span>');
+  if (P.dropped) bits.push(ic('x') + '<span>Removed ' + plural(P.dropped, 'citation') + ' to papers not in the references</span>');
+  let h = '<div class="paper-info">' + bits.map((b, i) => '<span class="pi' + (i === 0 && over ? ' warn' : '') + '">' + b + '</span>').join('') + '</div>';
+  if (over) h += '<div class="note">This is probably longer than ' + esc(V.name) + '\'s ' + V.pages + '-page limit. Ask for a shorter version, for example "Shorten the Related Work".</div>';
+  const found = P.findings || [];
+  if (found.length) {
+    const text = found.map(f => '- **' + f.section + ':** ' + (f.sentence ? '"' + shorten(f.sentence, 160) + '" ' : '') + f.problem).join('\n');
+    h += '<details class="out-text"><summary>' + ic('alert') + ' ' + plural(found.length, 'thing') + ' to check before you submit</summary><div class="md">' + md(text) + '</div></details>';
+  }
+  const rv = P.review;
+  if (rv && (rv.summary || rv.weaknesses.length)) {
+    const text = (rv.summary ? rv.summary + '\n\n' : '') + (rv.strengths.length ? '**Strengths**\n\n' + rv.strengths.map(x => '- ' + x).join('\n') + '\n\n' : '') +
+      (rv.weaknesses.length ? '**Still to improve**\n\n' + rv.weaknesses.map(w => '- ' + (w.section ? '**' + w.section + ':** ' : '') + w.problem).join('\n') : '');
+    h += '<details class="out-text"><summary>What the reviewer said</summary><div class="md">' + md(text) + '</div></details>';
+  }
+  const actions = '<div class="paper-acts"><button class="mini" data-act="paper-overleaf" data-id="' + m.id + '">' + ic('share') + ' Open in Overleaf</button></div>';
+  return h + actions + '<div class="paper-tip">' + (V.files ? 'Add the official ' + esc(V.name) + ' style files to the LaTeX project (the README says where). ' : '') +
+    'Read every section and check every reference before you submit it anywhere: you are the author.</div>';
+}
+function renderReferences(body, chat) {
+  const ws = chat.ws;
+  if (!ws.sources.length) { body.innerHTML = emptyPane('book', 'No references yet', 'Paper mode finds them on Semantic Scholar or OpenAlex, and the paper cites only these.'); return; }
+  body.innerHTML = '<div class="toolbar"><span class="tb-title">' + plural(ws.sources.length, 'reference') + '</span><span class="spacer"></span><span class="ws-title">Numbered as in the paper</span></div>' +
+    '<div class="src-list">' + ws.sources.map((x, i) => '<div class="src"><div class="fav">' + (i + 1) + '</div><div><div class="st">' + (x.u ? '<a href="' + esc(x.u) + '" target="_blank" rel="noopener noreferrer">' + esc(x.t) + '</a>' : esc(x.t)) + '</div><div class="sd">' + esc(x.d) + '</div><div class="ss">' + esc(x.s) + '</div></div></div>').join('') + '</div>';
+}
+// The LaTeX project: paper.tex in the venue's format, refs.bib (only the references it cites) and a README.
+function latexFiles(P) {
+  const V = VN.venueFor(P), body = P.outline.sections.map(s => P.sections[s.name] || '').join('\n');
+  const found = P.findings || [];
+  const warnings = IG.texWarnings(found);
+  return {
+    'paper.tex': PA.toLatex(Object.assign({}, P, { warnings: warnings }), V), 'refs.bib': PA.toBibtex(P.refs, body),
+    'README.md': VN.readme(V, found.map(f => f.section + ': ' + f.problem))
+  };
+}
+function downloadLatex(P) {
+  const name = safeName(P.outline.title, 'paper');
+  exportFile(() => downloadZip(latexFiles(P), name), name + '.zip');
+}
+// Overleaf's "Open in Overleaf" API: the project as one zip in a data URL, posted from a form in a new tab.
+async function openInOverleaf(id) {
+  const m = cur().messages.find(x => x.id === id);
+  if (!m || !m.paper || !m.paper.outline) return;
+  try {
+    const { default: JSZip } = await import('jszip');
+    const zip = new JSZip(), files = latexFiles(m.paper);
+    Object.keys(files).forEach(f => zip.file(f, files[f]));
+    const b64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
+    const form = document.createElement('form');
+    form.method = 'POST'; form.action = 'https://www.overleaf.com/docs'; form.target = '_blank'; form.style.display = 'none';
+    [['snip_uri', 'data:application/zip;base64,' + b64], ['engine', 'pdflatex'], ['main_document', 'paper.tex']].forEach(([k, v]) => {
+      const i = document.createElement('input'); i.type = 'hidden'; i.name = k; i.value = v; form.appendChild(i);
+    });
+    document.body.appendChild(form); form.submit(); form.remove();
+  } catch (e) { toast('Couldn\'t open Overleaf: ' + ((e && e.message) || e)); }
+}
+// The box when the integrity gate stops a paper: the unsupported claims, and the author's two choices.
+function integrityStopHTML(m) {
+  const list = (m.paper && m.paper.gateHeld) || [];
+  return '<div class="paused gate-stop"><div class="p-head">' + ic('alert') + '<b>Stopped · claims to check</b></div>' +
+    '<div class="p-msg">' + esc(m.paused.message) + ' Forge rewrote the sections once and they are still there, so the paper stops here instead of stating them as fact.</div>' +
+    '<ul class="gate-list">' + list.slice(0, 8).map(f => '<li><b>' + esc(f.section) + ':</b> ' + (f.sentence ? '<q>' + esc(shorten(f.sentence, 220)) + '</q> ' : '') + esc(f.problem) + '</li>').join('') + '</ul>' +
+    (list.length > 8 ? '<div class="p-tip">And ' + plural(list.length - 8, 'more') + '.</div>' : '') +
+    '<div class="p-actions"><button class="mini primary" data-act="paper-gate" data-choice="remove" data-id="' + m.id + '">' + ic('x') + ' Remove these sentences</button>' +
+    '<button class="mini" data-act="paper-gate" data-choice="keep" data-id="' + m.id + '">Keep them and continue</button></div>' +
+    '<div class="p-tip">Kept claims are listed under the paper and marked as warnings at the top of paper.tex.</div></div>';
+}
+function paperGateChoice(id, choice) {
+  const chat = cur(), m = chat.messages.find(x => x.id === id);
+  if (!m || !m.paper || chat.running || chat.readOnly) return;
+  m.paper.gateDecision = choice === 'keep' ? 'keep' : 'remove';
+  resume(id);
+}
+// The template picker beside the composer in a Paper chat.
+function venuePickerHTML(chat) {
+  const at = chat.ws.paperVenue || 'auto';
+  return '<label class="venue-pick" title="The format and author guidelines the paper follows">' + ic('doc') +
+    '<select id="paperVenue" aria-label="Paper template"' + (chat.readOnly ? ' disabled' : '') + '><option value="auto"' + (at === 'auto' ? ' selected' : '') + '>Template: from your request</option>' +
+    VN.VENUE_ORDER.map(id => '<option value="' + id + '"' + (at === id ? ' selected' : '') + '>' + esc(VN.venueOf(id).name) + '</option>').join('') + '</select></label>';
 }
 
 // ---------------------------------------------------------------- plan card
@@ -2042,7 +2604,8 @@ function sendNow(text, opts, target) {
   if (chat.title === 'New chat') { chat.title = chatTitle(text); chat.autoTitle = 'first'; }
   const am = { id: uid(), role: 'ai', model: model.id, modelLabel: modelLabel(model), live: true, steps: [], text: '', time: '' };
   let run = runLive;
-  if (chat.mode === 'code') {
+  if (isPaper(chat)) { am.kind = 'paper'; run = runPaper; }
+  else if (chat.mode === 'code') {
     if (o.request || chat.ws.order.length) { am.kind = 'edit'; am.request = o.request || text; am.fix = !!o.request; run = runEdit; }
     else {
       am.kind = 'run'; run = runPlan;
@@ -2074,7 +2637,7 @@ function launch(chat, am, ctx, run) {
     const runHandled = am.kind === 'run' && am.run && ['paused', 'stopped', 'failed'].includes(am.run.status);
     if (e === CANCEL || ctx.cancelled) {
       am.steps.forEach(s => { if (s.status === 'running') s.status = 'stopped'; });
-      if (!runHandled) am.note = 'Stopped. You can send a new message any time.';
+      if (!runHandled && am.kind !== 'paper') am.note = 'Stopped. You can send a new message any time.';   // a paper shows Continue
       return;
     }
     am.steps.forEach(s => { if (s.status === 'running') s.status = 'error'; });
@@ -2110,6 +2673,7 @@ function resume(id) {
   am.paused = null; am.error = null; am.note = null;
   am.model = model.id; am.modelLabel = modelLabel(model); am.live = true;
   if (am.kind === 'forgemd') { am.steps = []; am.text = ''; am.forge = null; launch(chat, am, ctx, runForgeMd); return; }
+  if (am.kind === 'paper') { launch(chat, am, ctx, runPaper); return; }   // carries on where the paper stopped
   if (am.kind === 'run') { am.steps = []; am.text = ''; launch(chat, am, ctx, runPlan); return; }
   if (am.kind === 'edit' || chat.mode === 'code') {
     if (!am.request) { const u = chat.messages.slice(0, chat.messages.indexOf(am)).reverse().find(x => x.role === 'user'); am.request = u ? u.text : ''; }
@@ -2653,7 +3217,7 @@ function renderHistory() {
   const item = c => {
     const title = c.mode === 'code' && c.title === 'New chat' ? 'New project' : c.title, mine = mineChat(c);
     return '<div class="hitem ' + (c.id === S.cur ? 'on' : '') + (mine ? '' : ' shared') + '" data-act="chat" data-id="' + c.id + '" title="' + esc(title + (mine ? '' : ' · ' + c.owner)) + '">' +
-      (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : 'sparkles')) +
+      (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : isPaper(c) ? 'book' : 'sparkles')) +
       '<span class="t">' + esc(title) + (mine ? '' : '<small>' + esc(c.owner || '') + (c.readOnly ? ' · view only' : '') + '</small>') + '</span>' + (mine ? soonHTML(c) +
       '<button class="hmore" data-act="row-menu" data-id="' + c.id + '" title="Rename, share or delete" aria-label="More for ' + esc(title) + '" aria-haspopup="menu" aria-expanded="false">' + ic('more') + '</button>' : '') + '</div>';
   };
@@ -2672,7 +3236,7 @@ function renderHistory() {
   $('#history').innerHTML = teamsHTML + sharedGroupHTML(code) +
     '<section class="hgroup" aria-label="' + g.label + '"><div class="side-label hg-head"><span>' + g.label + '</span>' +
     (list.length ? '<span class="hg-n">' + list.length + '</span>' : '') +
-    '<button class="hg-add" data-act="new-chat" data-mode="' + g.mode + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
+    '<button class="hg-add" data-act="new-chat" data-mode="' + (code ? g.mode : chatKind(cur())) + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
     (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') +
     (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + (code ? 'Projects' : 'Chats') + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>';
   const nb = $('.newchat'); if (nb) nb.innerHTML = ic('plus') + (code ? 'New project' : 'New chat');
@@ -2680,7 +3244,8 @@ function renderHistory() {
 }
 function renderTop() {
   const chat = cur(), m = getModel();
-  $('#modeAgent').classList.toggle('on', chat.mode === 'agent');
+  $('#modeAgent').classList.toggle('on', chatKind(chat) === 'agent');
+  const mp = $('#modePaper'); if (mp) mp.classList.toggle('on', isPaper(chat));   // an older page has no Paper button
   $('#modeCode').classList.toggle('on', chat.mode === 'code');
   $('#pickerBtn').innerHTML = '<span class="dot" style="background:' + m.color + '"></span><span class="pl">' + esc(m.name) + '</span>' + ic('chevD');
   renderMenuList();
@@ -3080,7 +3645,8 @@ function updateComposer() {
   btn.setAttribute('aria-label', running ? 'Stop' : 'Send');
   btn.title = running ? 'Stop the agent' : 'Send (Enter)';
   const planning = chat.mode === 'code' && chat.messages.some(x => x.kind === 'run' && x.run && x.run.status === 'planning');
-  $('#input').placeholder = chat.mode !== 'code' ? 'Ask for slides, a report, a spreadsheet…'
+  $('#input').placeholder = isPaper(chat) ? (chat.messages.some(x => x.kind === 'paper' && x.output) ? 'Ask for a change to the paper, or add notes and results…' : 'Describe the paper: the idea, and paste your notes or results…')
+    : chat.mode !== 'code' ? 'Ask for slides, a report, a spreadsheet…'
     : planning ? 'Approve the plan above, or say what to change in it…' : chat.ws.order.length ? 'Describe a change to make…' : 'Describe an app to build…';
   let hint;
   const cs = m.mode === 'platform' ? costState() : null;
@@ -3099,7 +3665,7 @@ function updateComposer() {
     hint = ic('key') + '<span>' + (m.onPc ? 'My key on this PC · ' : 'My key · ') + esc(m.providerName) + ' · ' + esc(m.model) + (used ? ' · ' + esc(used) : '') + '</span>';
   }
   else hint = ic('monitor') + '<span>Local · ' + esc(sourceName(m)) + ' · ' + esc(m.model) + '</span>';
-  $('#compHint').innerHTML = hint;
+  $('#compHint').innerHTML = (isPaper(chat) ? venuePickerHTML(chat) : '') + hint;
 }
 /** True for a small model in Code mode (the test model is exempt: it only plays back test answers). */
 function isSmallForCode(m) { return !!m && m.mode !== 'mock' && modelTier(m) === 'small'; }
@@ -3107,12 +3673,15 @@ isSmallForCode.mode = () => { const c = S.cur ? cur() : null; return !!c && c.mo
 function showCompErr(t) { $('#compErr').textContent = t; }
 
 function emptyHTML(mode) {
+  const paper = mode === 'paper';
   return '<div class="empty"><div class="big">' + markSVG() + '</div>' +
-    '<h1>' + (mode === 'code' ? 'What should we <em>build</em>?' : 'What can I <em>make</em> for you?') + '</h1>' +
-    '<p>' + (mode === 'code' ? 'Forge writes the code, runs it in a sandbox and shows you a live preview.' : 'Forge researches a topic, then makes slides, documents and spreadsheets.') + '</p>' +
+    '<h1>' + (mode === 'code' ? 'What should we <em>build</em>?' : paper ? 'What should we <em>write</em>?' : 'What can I <em>make</em> for you?') + '</h1>' +
+    '<p>' + (mode === 'code' ? 'Forge writes the code, runs it in a sandbox and shows you a live preview.'
+      : paper ? 'Forge plans a research paper, finds real references on Semantic Scholar, writes each section citing only those, and has a reviewer score and improve it. Paste your notes or results: it uses only your numbers.'
+      : 'Forge researches a topic, then makes slides, documents and spreadsheets.') + '</p>' +
     '<div class="sugs">' + SUGS[mode].map(s => '<div class="sug" data-act="sug" data-text="' + esc(s.t) + '" role="button" tabindex="0"><span class="s-i">' + ic(s.i) + '</span><span class="s-t">' + esc(s.t) + '</span></div>').join('') + '</div>' +
-    '<div class="sample-link">Or <a data-act="open-sample" data-mode="' + mode + '" data-text="' + esc(mode === 'code' ? 'Build a to-do app with filters' : 'Make a pitch deck on the EV market in India') + '" role="button" tabindex="0">try a finished sample</a> first. Samples are played back without AI.</div>' +
-    '<div class="switch-hint">Switch between <b>Agent</b> and <b>Code</b> at the top. Pick a model there too: Forge Cloud is free each day, or use your own key or a local model.</div></div>';
+    (paper ? '' : '<div class="sample-link">Or <a data-act="open-sample" data-mode="' + mode + '" data-text="' + esc(mode === 'code' ? 'Build a to-do app with filters' : 'Make a pitch deck on the EV market in India') + '" role="button" tabindex="0">try a finished sample</a> first. Samples are played back without AI.</div>') +
+    '<div class="switch-hint">Switch between <b>Agent</b>, <b>Paper</b> and <b>Code</b> at the top. Pick a model there too: Forge Cloud is free each day, or use your own key or a local model.</div></div>';
 }
 function stepHTML(s) {
   const icon = s.status === 'running' ? '<span class="spin"></span>'
@@ -3155,6 +3724,8 @@ function msgHTML(chat, m) {
     if (m.checked) h += '<div class="dk-checks">' + ic('check') + '<span>' + inlineMd(m.checked) + '</span></div>';
   } else if (m.kind === 'forgemd') {
     h += DK.enabled ? DK.forgeHTML(chat, m) : (m.text ? '<div class="md">' + answerHTML(m.text) + '</div>' : '');
+  } else if (m.kind === 'paper' && !running && m.output) {
+    h += paperInfoHTML(m) + outputCardHTML(m) + '<details class="out-text"><summary>Show the full text</summary><div class="md">' + md(m.text) + '</div></details>';
   } else if (!running && !m.streaming && (guessOutput(chat, m), m.output)) {
     h += outputCardHTML(m) + '<details class="out-text"><summary>Show the full text</summary><div class="md">' + md(m.text) + '</div></details>';
   } else if (m.text) h += '<div class="md">' + withCursor(md(m.text + (m.streaming ? CUR : ''), { codeCard: chat.mode === 'code' })) + '</div>';
@@ -3170,6 +3741,7 @@ function msgHTML(chat, m) {
   return h + '</div>';
 }
 function pausedHTML(m) {
+  if (m.paused.code === 'integrity') return integrityStopHTML(m);
   if (m.paused.code === 'guardrail') return guardStopHTML(m.paused.message, m.paused.partial ? 'The answer so far is kept.' : 'Nothing was sent to the AI.');
   const p = m.paused, title = PAUSE_TITLES[p.code] || 'stopped';
   const when = p.resets_at ? resetText(p.resets_at) : '';
@@ -3228,7 +3800,7 @@ function rateWhy(chat, id, why) {
 }
 function renderMessages() {
   const chat = cur(), box = $('#messages');
-  box.innerHTML = chat.messages.length ? chat.messages.map(m => msgHTML(chat, m)).join('') : emptyHTML(chat.mode);
+  box.innerHTML = chat.messages.length ? chat.messages.map(m => msgHTML(chat, m)).join('') : emptyHTML(chatKind(chat));
   box.scrollTop = box.scrollHeight;
 }
 const pendingMsgs = new Map();
@@ -3261,6 +3833,7 @@ const TABS = {
 // The Sources tab shows only when web search is set up (plan section 11) or a chat has sources.
 // In Agent mode only the kinds of result this chat has made show (all of them before the first one).
 const tabsFor = chat => {
+  if (isPaper(chat)) return [['document', 'Paper', 'doc'], ['sources', 'References', 'book']];
   const ws = chat.ws, all = TABS[chat.mode].filter(t => (t[0] !== 'sources' || catalog.search || ws.sources.length) && !(chat.readOnly && t[0] === 'run'));
   if (chat.mode !== 'agent') return all;
   const has = { slides: ws.slides.length > 0, document: !!ws.doc, sheet: !!ws.sheet, sources: ws.sources.length > 0 };
@@ -3414,11 +3987,16 @@ function renderPreview(body, chat) {
   $('#pv').srcdoc = LOADING_PAGE;   // not a white frame while the page is built
   const seq = ++pvSeq;
   bundlePreview(ws.files).then(r => {
-    const f = $('#pv');
-    if (seq !== pvSeq || !f) return;
+    const old = $('#pv');
+    if (seq !== pvSeq || !old) return;
     const k = $('#pvKind');
     if (k) k.textContent = r.kind === 'bundled' ? '· compiled in your browser' : r.backend ? '· frontend only' : '';
+    // The page goes into a fresh frame, written once: a second srcdoc in the same frame can leave
+    // Chrome painting the preview white although the app is running in it.
+    const f = old.cloneNode(false);
+    f.removeAttribute('srcdoc');
     f.srcdoc = r.html;
+    old.replaceWith(f);
   });
 }
 function onPreviewMessage(e) {
@@ -3428,7 +4006,8 @@ function onPreviewMessage(e) {
   if (d.type === 'ready') { PV.ready = true; return; }
   if (d.type === 'started') return;
   if (d.type === 'watched') { ws.pvWatched = true; return; }
-  if (d.type === 'audit') { ws.pvAudit = Array.isArray(d.issues) ? d.issues.slice(0, 8).map(x => String(x).slice(0, 500)) : []; return; }
+  if (d.type === 'shot') return;   // takeShot() listens for its own answer
+  if (d.type === 'audit') { ws.pvAudit = Array.isArray(d.issues) ? d.issues.slice(0, 12).map(x => String(x).slice(0, 500)) : []; return; }
   if (d.type === 'mock') { ws.pvMock = true; updatePvBar(chat); return; }
   let item = null;
   if (d.type === 'error') item = { kind: 'error', text: String(d.message || 'Error').slice(0, 600) + (d.line ? ' (line ' + d.line + ')' : '') };
@@ -3593,6 +4172,7 @@ function sheetCSV(sh) {
 }
 function renderSources(body, chat) {
   const ws = chat.ws;
+  if (isPaper(chat)) { renderReferences(body, chat); return; }
   if (!ws.sources.length) { body.innerHTML = emptyPane('globe', 'No sources yet', catalog.search ? 'When the agent searches the web, the pages it used are listed here.' : 'Web search is not set up on this server.'); return; }
   const sample = !ws.sources.some(x => x.u);
   body.innerHTML = '<div class="toolbar"><span class="tb-title">' + plural(ws.sources.length, 'source') + '</span><span class="spacer"></span><span class="ws-title">' + (sample ? 'Sample sources' : 'From the web search for the last answer') + '</span></div>' +
@@ -3633,8 +4213,8 @@ function fallbackCopy(t, done) {
 function switchChat(id) { if (S.cur === id) return; S.cur = id; renderAll(); scheduleSave(); if (isTeamChat(cur())) liveTick(); }
 function newChat(mode) {
   const c = cur();
-  if (c && !c.messages.length && !c.running) { if (mode && c.mode !== mode) { c.mode = mode; c.ws = newWS(mode); } renderAll(); $('#input').focus(); return; }
-  const n = createChat(mode || (c ? c.mode : 'agent'));
+  if (c && !c.messages.length && !c.running) { if (mode && chatKind(c) !== mode) { c.mode = modeOf(mode); c.ws = newWS(mode); } renderAll(); $('#input').focus(); return; }
+  const n = createChat(mode || (c ? chatKind(c) : 'agent'));
   S.cur = n.id; renderAll(); scheduleSave(); $('#input').focus();
 }
 function deleteChat(id) {
@@ -3651,15 +4231,15 @@ function deleteChat(id) {
 const isBlank = x => !x.messages.length && !x.running && !(x.ws && x.ws.order && x.ws.order.length);
 function setMode(mode) {
   const c = cur();
-  if (c.mode === mode) return;
-  const target = S.chats.find(x => x !== c && x.mode === mode && isBlank(x));
+  if (chatKind(c) === mode) return;
+  const target = S.chats.find(x => x !== c && chatKind(x) === mode && isBlank(x));
   if (target) {
     if (isBlank(c)) S.chats.splice(S.chats.indexOf(c), 1);
     S.cur = target.id; renderAll(); scheduleSave(); return;
   }
-  if (isBlank(c)) { c.mode = mode; c.ws = newWS(mode); renderAll(); scheduleSave(); return; }
+  if (isBlank(c)) { c.mode = modeOf(mode); c.ws = newWS(mode); renderAll(); scheduleSave(); return; }
   newChat(mode);
-  toast('Started a new ' + (mode === 'code' ? 'project in Code' : 'chat in Agent') + ' mode');
+  toast('Started a new ' + (mode === 'code' ? 'project in Code' : mode === 'paper' ? 'paper in Paper' : 'chat in Agent') + ' mode');
 }
 function applyTheme(t) {
   S.theme = t;
@@ -4179,6 +4759,8 @@ function onClick(e) {
     case 'save-local': saveLocalSettings(); toast('Saved'); break;
     case 'test-ollama': testOllama(); break;
     case 'resume': resume(t.dataset.id); break;
+    case 'paper-gate': paperGateChoice(t.dataset.id, t.dataset.choice); break;
+    case 'paper-overleaf': openInOverleaf(t.dataset.id); break;
     case 'switch-model': openModelMenu(true); break;
     case 'show-key': { const inp = $('#' + t.dataset.for); const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; t.textContent = show ? 'Hide' : 'Show'; break; }
     case 'toggle-steps': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) { m.collapsed = !m.collapsed; renderMsg(chat, m); scheduleSave(); } break; }
@@ -4343,6 +4925,10 @@ function loadState() {
         interruptedRuns.push(m.run);
       }
       (m.steps || []).forEach(s => { if (s.status === 'running') { s.status = 'stopped'; m.note = m.note || 'This run was interrupted when the page closed.'; } });
+      if (m.kind === 'paper' && m.paper && m.paper.stage !== 'done' && !m.error && !m.paused) {
+        m.note = null;
+        m.paused = { code: 'interrupted', message: 'The page was closed while the paper was being written. What was written is kept.' };
+      }
     });
     return c;
   });
@@ -4429,6 +5015,11 @@ async function init() {
   $('#wsBody').addEventListener('change', e => {
     const sel = e.target.closest('[data-change="file"]');
     if (sel) { cur().ws.active = sel.value; renderWorkspace(); }
+  });
+  $('#compHint').addEventListener('change', e => {
+    if (e.target.id !== 'paperVenue') return;
+    const chat = cur(); if (chat.readOnly) return;
+    chat.ws.paperVenue = e.target.value; scheduleSave();
   });
   $('#messages').addEventListener('change', e => {
     const sel = e.target.closest('[data-change="run-template"]'); if (!sel) return;

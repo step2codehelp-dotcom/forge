@@ -1,7 +1,9 @@
 // What the agents send to the model: the planner, the designer, the builder (step, edit and fix
 // prompts), the reviewer, and the handoff context used for every step and for resuming
 // (plan section 8.4).
-import { KIT_GUIDE, THEMES, THEME_IDS, FONTS } from './kit.js';
+import { KIT_GUIDE, THEMES, THEME_IDS, FONTS, ICON_NAMES } from './kit.js';
+
+const ICON_HINT = ICON_NAMES.slice(0, 24).join(', ') + '...';
 
 export const TEMPLATE_INFO = [
   ['static', 'Plain HTML, CSS and JavaScript in the browser, no backend. For small tools, games, landing pages and single screens.'],
@@ -38,6 +40,37 @@ export const FORMAT_RULES = [
   '- Do not write RUN blocks: commands cannot run in the browser.'
 ].join('\n');
 
+/**
+ * The build brief: what a finished app has. Forge adds it to every build behind the user's own words
+ * (the chat shows only what the user typed), so even a one-line request becomes a complete product
+ * instead of a demo. template is the starting template id, or null while planning.
+ */
+export function buildBrief(template) {
+  const backend = template && template !== 'static';
+  const lines = [
+    'Build a finished product for this goal, not a demo. Unless the goal says otherwise:',
+    '- Data: give the main record the 3 to 6 fields its subject really needs, not just a title (an expense has amount, category, date and note; a recipe has ingredients, steps, time and servings). Validate them in the form' + (backend ? ' and on the server' : '') + '.',
+    '- Main screen: a header with the app name, one line saying what it is for, and the main action. Then the main list, table, grid or board, with search and a filter or sort that fits the subject.',
+    '- When the subject has numbers, a summary worked out from the real data: a total, counts by status or category, this month against last.',
+    '- Create, edit and delete. Edit in place or in a modal; delete asks first or offers Undo.',
+    '- Every state: loading (.skeleton rows), empty (.empty with the next action), error (.alert.error with Try again), saving (the button disabled and saying "Saving").',
+    '- Formatting: money and numbers with Intl.NumberFormat, dates as "Today", "Yesterday" or a short date, plurals right ("1 item", "3 items").',
+    '- Keyboard and phone: Enter submits, Escape closes, a label on every input, aria-label on icon buttons, works at 360px wide.',
+    backend
+      ? '- Sample data: 6 to 10 realistic records in backend/sample-data.json, keyed by API path with the fields the API returns, and the seed script loading them (see FORGE.md). The preview starts with these records.'
+      : template === 'static'
+        ? '- Saved: keep the user\'s data in localStorage so a reload keeps it, and start with a few realistic examples the first time.'
+        : '- Sample data: realistic records, so the app never opens empty.',
+    '- Focused: one app that does its job well. No login, settings pages or extra screens unless the goal asks for them.'
+  ];
+  return lines.join('\n');
+}
+
+/** What the planner gets: the user's request, then the build brief it should plan for. */
+export function planPrompt(request) {
+  return String(request || '') + '\n\n# Build brief (Forge adds this to every request; plan steps that deliver it)\n' + buildBrief(null);
+}
+
 export function planSystem(o) {
   const small = o && o.tier === 'small';
   return [
@@ -55,11 +88,31 @@ export function planSystem(o) {
     '- [ ] 2. Short step title',
     '',
     'Templates already contain a working project: package files, server, database, README, .env.example and FORGE.md. Plan only the changes on top of the template.',
+    'Plan the product in the build brief: the real data model, the main screen with its search, filters and summary, and every state. Each step delivers a working part of it, not a placeholder.',
     'Every template keeps the user interface in frontend/ and any server code in backend/. The static template starts empty: its first step creates frontend/index.html, frontend/style.css and frontend/app.js.',
     'A designer on the team picks the look and Forge adds a finished design kit, so never plan a separate "styling" step. Each step that builds a screen writes its markup and its CSS together.',
     'The last step should update README.md and FORGE.md when the app changed how it is run.'
   ].join('\n');
 }
+
+/**
+ * Craft rules every build follows, whatever the model. Condensed from Impeccable's craft floor and
+ * its list of AI-template habits (github.com/pbakaus/impeccable, Apache-2.0), short enough for
+ * small models.
+ */
+export const CRAFT_RULES = [
+  'Craft rules (what separates a designed app from a generic AI template):',
+  '- One accent colour, spent on the main action, links and selection. No purple-to-blue gradients, no glowing shadows, no glass blur, no gradient text.',
+  '- Hierarchy from size, weight and space: one clear h1, then section headings, 16px body text, muted meta text. More space above a heading than below it.',
+  '- Icons: Forge UI icons (<i class="icon icon-plus" aria-hidden="true"></i>) or one consistent inline SVG set. Never emoji or symbols such as ✦ ★ ✓ → as icons.',
+  '- No eyebrow labels above headings, no 01 / 02 / 03 section numbers, no page made only of identical icon + title + text cards, no big-number stat rows unless the numbers are real data.',
+  '- Cards: a border or a shadow, not both. Never a card inside a card. Never a coloured bar down one side of a rounded box: use a full border, a tint or an icon.',
+  '- Design every state: hover, focus, disabled, loading (.spinner or .skeleton), empty (.empty with a helpful line and the next action) and error (.alert.error that says what went wrong and how to fix it).',
+  '- Buttons name their action ("Add expense", not "Submit"). Real, specific text for this app: no lorem ipsum, "Item 1", fake testimonials or made-up numbers shown as real.',
+  '- At most one deliberate motion (for example new items sliding in); no fade on every section.',
+  '- Readable: text contrast at least 4.5:1, lines under about 70 characters, nothing smaller than 13px.',
+  '- Works on a phone: nothing wider than the screen, tap targets at least 40px.'
+].join('\n');
 
 /** How the app should look: the builder's design rules, by model size (kit.js modelTier). */
 export function designRules(o) {
@@ -68,18 +121,18 @@ export function designRules(o) {
   return [
     'How the app looks matters as much as how it works: people judge it in the first second.',
     KIT_GUIDE,
-    'Rules:',
+    '',
+    CRAFT_RULES,
+    '',
+    'Rules for this project:',
     '- Follow DESIGN.md: its theme, layout and details. Build every screen from Forge UI.',
     '- Colours, fonts, corners and shadows only through the variables (var(--accent), var(--surface), var(--r)...). Never hard-code colours, and never style inputs or buttons back to plain browser looks.',
-    '- Every list has an .empty state with a friendly line, every load a .spinner or .skeleton, every error an .alert.error that says what to do next.',
-    '- Real, warm, specific text. No lorem ipsum, no "Item 1", no TODO.',
-    '- Use emoji or small inline SVG icons as visual cues. It must work on a phone: nothing wider than the screen.',
     '- Every class you use must exist in Forge UI or in your own CSS file. Before you finish, check that each className or class you wrote has a rule.',
     tier === 'small'
       ? '- Keep your own CSS (App.css or style.css) short: only layout that is specific to this app, under 80 lines. Prefer Forge UI classes over new ones.'
       : tier === 'large'
-        ? '- Go beyond Forge UI: give the app a distinctive, polished identity. Refined spacing and hierarchy, a striking header or hero, subtle motion and hover states, inline SVG illustrations or icons, and the signature touch in DESIGN.md. Keep it consistent with the theme variables.'
-        : '- Add CSS in App.css or style.css for this app\'s own layout and a few tasteful touches (hover states, a header treatment, icons). Keep it consistent with the theme variables.'
+        ? '- Go beyond Forge UI: give the app an identity that belongs to its subject. A distinctive layout for the main screen, a confident type scale, considered spacing, and the signature touch in DESIGN.md. Bold choices, but every craft rule still holds.'
+        : '- Add CSS in App.css or style.css for this app\'s own layout and a few considered touches (a header treatment, how the main list or cards are laid out). Keep it consistent with the theme variables.'
   ].join('\n');
 }
 
@@ -128,6 +181,7 @@ export function designSystem(o) {
   return [
     'You are the designer on a small team that builds apps with Forge. The builder follows your design exactly, so be specific.',
     'The project uses Forge UI, a finished design kit with themes. You pick the theme and plan how the main screen looks. Write no code.',
+    'Pick the theme from where and when people use the app (a kitchen in daylight: light; a music app at night: dark), not from its category. Design for this app\'s subject, not a generic template.',
     '',
     'Themes:',
     THEME_IDS.map(id => '- ' + id + ' (' + THEMES[id].scheme + '): ' + THEMES[id].desc).join('\n'),
@@ -143,10 +197,12 @@ export function designSystem(o) {
     'LAYOUT:',
     '- <each part of the main screen from top to bottom, naming the Forge UI classes to use: .header, .hero, .card, .grid, .list, .tabs, .empty, .badge...>',
     'DETAILS:',
-    '- <three to six specific touches: icons (emoji or inline SVG), hover effects, motion, the tone of the text, what the empty state says>',
-    tier === 'large' ? 'SIGNATURE: <one memorable visual idea the builder can make with CSS or inline SVG, for example a glowing gradient hero, floating shapes or an animated illustration>' : '',
+    '- <three to six specific touches: which Forge UI icons go where (' + ICON_HINT + '), the tone of the text, what the empty state says and offers, one moment of motion at most>',
+    tier === 'large' ? 'SIGNATURE: <one memorable idea that belongs to this app\'s subject and can be made with CSS or inline SVG: for example an editorial headline treatment, a progress visual drawn from the real data, a calendar or map-like layout, a tactile control. Never a gradient blob, a glow or floating shapes>' : '',
     '',
-    tier === 'small' ? 'Keep it simple: only Forge UI classes, at most five layout lines.' : 'Make it feel premium and made for this app, not generic.'
+    tier === 'small' ? 'Keep it simple: only Forge UI classes, at most five layout lines.' : 'Make it feel premium and made for this app, not generic.',
+    '',
+    CRAFT_RULES
   ].filter(x => x !== '').join('\n');
 }
 
@@ -160,7 +216,7 @@ export function designPrompt(goal, plan) {
 export function reviewSystem(o) {
   return [
     'You are the reviewer on a small team that builds apps with Forge. The app is built and works. Forge opened it in the browser and checked how it looks.',
-    'Fix every problem listed below so the app looks finished and premium, following DESIGN.md and Forge UI. Do not change what the app does and do not remove features.',
+    'Fix every problem listed below so the app looks finished and premium, following DESIGN.md, Forge UI and the craft rules. Do not change what the app does and do not remove features.',
     '',
     designRules(Object.assign({ kit: true }, o)),
     '',
@@ -170,12 +226,40 @@ export function reviewSystem(o) {
   ].join('\n');
 }
 
+/** The art director: a model that can see pictures looks at a screenshot of the preview. */
+export function lookSystem(o) {
+  const w = o && o.width ? Math.round(o.width) : 0;
+  return [
+    'You are the art director on a small team that builds apps with Forge. You see a screenshot of the app the team just built' + (w ? ', shown ' + w + 'px wide' : '') + '.',
+    'Find what keeps it from looking finished and premium, as a senior product designer would. Look at:',
+    '- layout: alignment, spacing rhythm, crowded or empty areas, anything overlapping, cut off or wider than the screen',
+    '- hierarchy: are the main content and the main action clear in one second?',
+    '- type: sizes or weights too close together, text too small, lines too long',
+    '- colour: low contrast, too many colours, and AI-template habits: purple-blue gradients, glows, glass blur, gradient text, emoji used as icons, eyebrow labels, rows of identical cards',
+    '- content: placeholder text, "undefined", "NaN", "[object Object]", raw error text, an empty screen with no guidance',
+    '- anything unstyled or broken: plain browser buttons, default fonts, missing images',
+    '',
+    'Reply with at most 8 lines, most important first. Each line starts with "- ", names the element by its visible text or place, and says exactly what to change.',
+    'If it already looks finished and polished, reply with exactly: LOOKS GOOD'
+  ].join('\n');
+}
+export function lookPrompt(goal) {
+  return '# What the user asked for\n' + String(goal || '').slice(0, 3000) + '\n\n# Your task now\nThe screenshot of the app is attached. Review it in the format above.';
+}
+/** The art director's answer as a list of problems ([] when it looks good). */
+export function parseLook(text) {
+  const t = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (/^\W*LOOKS GOOD\W*$/i.test(t)) return [];
+  return t.split('\n').map(l => l.trim()).filter(l => /^([-*•]|\d+[.)])\s+\S/.test(l))
+    .map(l => l.replace(/^([-*•]|\d+[.)])\s+/, '').replace(/\*\*/g, '').trim()).filter(l => l.length > 8).slice(0, 8).map(l => l.slice(0, 400));
+}
+
 export function reviewPrompt(findings, o) {
   const large = o && o.tier === 'large';
   return (findings.length
     ? 'Forge found these problems with how the app looks:\n' + findings.map(f => '- ' + f).join('\n') + '\n\nFix all of them with FILE or EDIT blocks.'
     : 'Forge found no problems with how the app looks.') +
-    (large ? '\n\nThen polish it so it feels premium: spacing rhythm, clear hierarchy, hover and focus states, smooth motion, icons, a delightful empty state, and the signature touch from DESIGN.md if it is missing. Keep every feature working.' : '');
+    (large ? '\n\nThen polish it so it feels premium: spacing rhythm, clear hierarchy, hover and focus states, icons, an empty state that helps, and the signature touch from DESIGN.md if it is missing. Check every craft rule. Keep every feature working.' : '');
 }
 
 const statusMark = s => (s === 'done' ? '[x]' : s === 'running' ? '[>]' : s === 'failed' ? '[!]' : '[ ]');
@@ -225,6 +309,7 @@ export function handoff(o) {
   const all = Object.keys(files).sort();
   const picked = pickFiles(files, { step: o.stepTitle, goal: o.goal, error: o.error, recent: o.recent });
   const lines = ['# Goal', o.goal || '(not given)', ''];
+  if (o.brief) lines.push('# Build brief (added by Forge to every build: the user wrote only the goal)', buildBrief(o.template || null), '');
   if (o.plan && o.plan.length) {
     lines.push('# Plan');
     o.plan.forEach((s, i) => lines.push('- ' + statusMark(s.status) + ' ' + (i + 1) + '. ' + s.title + (s.status === 'done' && s.summary ? ' (done: ' + s.summary + ')' : '')));

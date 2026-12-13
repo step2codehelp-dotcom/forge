@@ -199,6 +199,33 @@ def test_forge_cloud_falls_back_and_rests_busy_models(client, user, fake, cfg):
     assert [e["model"] for e in events if e["type"] == "start"] == ["hosted_vllm/good-model"]
 
 
+def test_art_director_sends_the_screenshot_only_to_models_that_can_see(client, user, fake, cfg):
+    shot = "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+    cfg(platform_models="hosted_vllm/text-coder,hosted_vllm/qwen2.5-vl-7b", vllm_base_url=fake + "/v1")
+    models = client.get("/api/ai/models", headers=user).json()["platform"]["models"]
+    assert [m["vision"] for m in models] == [False, True]
+    fake_provider.Handler.requests.clear()
+    events = stream(client, user, mode="platform", purpose="look",
+                    messages=[{"role": "user", "content": "Review the app", "images": [shot]}])
+    assert [e["model"] for e in events if e["type"] == "start"] == ["hosted_vllm/qwen2.5-vl-7b"]
+    assert events[-1]["type"] == "done"
+    content = fake_provider.Handler.requests[-1]["body"]["messages"][-1]["content"]
+    assert content[0] == {"type": "text", "text": "Review the app"} and content[1]["image_url"]["url"] == shot
+    # Other requests never carry pictures, even when a message has one.
+    stream(client, user, mode="platform", messages=[{"role": "user", "content": "hello", "images": [shot]}])
+    assert fake_provider.Handler.requests[-1]["body"]["messages"][-1]["content"] == "hello"
+    # With no model that can see, the look stops with a clear error before it counts as a prompt.
+    cfg(platform_models="hosted_vllm/text-coder", vllm_base_url=fake + "/v1")
+    used = client.get("/api/ai/quota", headers=user).json()["used"]
+    events = stream(client, user, mode="platform", purpose="look", messages=[{"role": "user", "content": "x", "images": [shot]}])
+    assert events[-1]["type"] == "error" and "look at pictures" in events[-1]["message"]
+    assert client.get("/api/ai/quota", headers=user).json()["used"] == used
+    # Only picture data URLs are accepted: never a link the server would fetch.
+    r = client.post("/api/ai/stream", headers=user, json={"purpose": "look", "messages": [
+        {"role": "user", "content": "x", "images": ["https://example.com/a.png"]}]})
+    assert r.status_code == 422
+
+
 def test_forge_cloud_forced_429_pauses_without_using_quota(client, user, fake, cfg):
     cfg(platform_models="hosted_vllm/busy-a,hosted_vllm/spent-b", vllm_base_url=fake + "/v1")
     events = stream(client, user, mode="platform")

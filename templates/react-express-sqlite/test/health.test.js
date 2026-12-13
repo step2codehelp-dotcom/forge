@@ -16,6 +16,13 @@ test('health check and items API', async () => {
     assert.equal(created.status, 201);
     const list = await (await fetch(base + '/items')).json();
     assert.equal(list[0].title, 'Test');
+    // Bad input, broken JSON and unknown routes get a JSON error that says what is wrong.
+    const empty = await fetch(base + '/items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"title":"  "}' });
+    assert.equal(empty.status, 400);
+    assert.match((await empty.json()).error, /required/);
+    const broken = await fetch(base + '/items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{oops' });
+    assert.equal(broken.status, 400);
+    assert.equal((await fetch(base + '/nothing-here')).status, 404);
   } finally {
     server.close();
   }

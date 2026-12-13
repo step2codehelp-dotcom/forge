@@ -1,9 +1,12 @@
 """The API under /api, and the web page from frontend/."""
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .db import connect
 
@@ -12,12 +15,25 @@ db = connect()
 STATIC = Path(__file__).resolve().parent.parent / "frontend"
 
 
+# Every error is JSON shaped {"error": "message"}: the page shows that message to the person.
+@app.exception_handler(StarletteHTTPException)
+async def http_error(request: Request, exc: StarletteHTTPException):
+    return JSONResponse({"error": str(exc.detail)}, status_code=exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def bad_input(request: Request, exc: RequestValidationError):
+    first = (exc.errors() or [{}])[0]
+    field = ".".join(str(p) for p in first.get("loc", ())[1:]) or "The request"
+    return JSONResponse({"error": f"{field}: {first.get('msg', 'is not valid')}."}, status_code=400)
+
+
 class ItemIn(BaseModel):
-    title: str = Field(min_length=1, max_length=500)
+    title: str = Field(min_length=1, max_length=200)
 
 
 class ItemPatch(BaseModel):
-    title: str | None = Field(default=None, min_length=1, max_length=500)
+    title: str | None = Field(default=None, min_length=1, max_length=200)
     done: bool | None = None
 
 

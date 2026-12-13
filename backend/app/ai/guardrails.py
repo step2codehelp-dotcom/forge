@@ -179,7 +179,8 @@ def active(is_admin: bool) -> dict | None:
 def action_of(cfg: dict, rule: str, purpose: str | None) -> str | None:
     """What this rule does for this kind of request ("block", "hide", "warn"), or None when it doesn't apply."""
     r = cfg["rules"][rule]
-    if not r["on"] or r["scope"] not in ("both", purpose or "agent"):
+    scope = "code" if purpose == "code" else "agent"   # Paper mode and the art director follow Agent's rules
+    if not r["on"] or r["scope"] not in ("both", scope):
         return None
     if rule in ("words_in", "words_out") and not cfg["words"]:
         return None
@@ -572,7 +573,8 @@ async def check_input(cfg: dict, messages: list[dict], request: str | None, purp
         return res
     # Code's messages carry the project's files, so there the app says which words are the person's own.
     # Agent's last message is always the person's own (or Forge's "continue" / "next part"), so no hint is used.
-    text = (request if purpose == "code" and request and len(request.strip()) > 2 and any(request in m["content"] for m in users)
+    # Paper mode's messages carry the outline, the references and the draft, so the same holds there.
+    text = (request if purpose in ("code", "paper") and request and len(request.strip()) > 2 and any(request in m["content"] for m in users)
             else None)
     if text is None:
         if doc_id is not None and _was_passed(user_id, doc_id):

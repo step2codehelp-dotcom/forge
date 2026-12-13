@@ -11,18 +11,21 @@
       <header class="header">
         <div>
           <h1>My list</h1>
-          <p>Saved in your database</p>
+          <p id="summary">Loading your items</p>
         </div>
       </header>
-      <div class="alert error" id="error" role="alert" hidden></div>
+      <div class="alert error" id="error" role="alert" hidden>
+        <span class="grow" id="errorText"></span>
+        <button class="btn-ghost btn-sm" id="retry" type="button">Try again</button>
+      </div>
       <form class="card add" id="addForm">
-        <input id="title" placeholder="Add an item" aria-label="New item" />
-        <button type="submit">Add</button>
+        <input id="title" placeholder="What needs doing?" aria-label="New item" maxlength="200" />
+        <button type="submit"><i class="icon icon-plus" aria-hidden="true"></i> Add item</button>
       </form>
       <ul class="list" id="items"></ul>
       <div class="empty" id="empty" hidden>
         <h3>Nothing here yet</h3>
-        <p>Add your first item above.</p>
+        <p>Add your first item above. It is saved in your database.</p>
       </div>
     </main>
     <script src="app.js"></script>

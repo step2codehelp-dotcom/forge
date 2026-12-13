@@ -35,6 +35,16 @@ Project rules for Forge. Forge sends this file with every request, so the style 
 
 - The design comes from Forge UI (`frontend/src/forge-ui.css`) and its theme (`frontend/src/theme.css`), described in `DESIGN.md`. Plain elements already look finished; build screens from its classes (`.header`, `.card`, `.grid`, `.list`, `.empty`, `.badge`, `.alert`...).
 - Do not edit `forge-ui.css`. Change colours, fonts and corners in `theme.css`. This app's own styles go in `frontend/src/App.css`, using the theme variables (`var(--accent)`, `var(--surface)`...), never hard-coded colours.
+- Icons come from Forge UI: `<i class="icon icon-plus" aria-hidden="true"></i>` (the names are listed in `forge-ui.css`). Never emoji or symbols as icons. One accent colour; no glows, glass blur, gradient text or eyebrow labels.
+
+## Backend
+
+- Validate every input on the server: required fields, types and lengths. Answer `400` with `{ "error": "..." }` that says what to fix.
+- Status codes: `201` created, `204` deleted, `404` when a record is missing, `409` for duplicates, `500` only for real crashes. Never send stack traces to the browser.
+- Every error is JSON shaped `{ "error": "message" }`; `frontend/src/api.js` shows that message to the person.
+- Keep the routes of one resource together. When the app has more than one resource, put each in `backend/routes/<name>.js` and mount it in `backend/app.js`.
+- Store `created_at` (and `updated_at` when records change) and return them as `createdAt` / `updatedAt`. Lists come newest first.
+- Sample data lives in `backend/sample-data.json`, keyed by API path (`{ "expenses": [...] }` for `/api/expenses`) with the field names the API returns. `npm run seed` loads it into the database and the browser preview starts with it, so the app never opens empty. Write 6 to 10 realistic records, and update this file and `backend/seed.js` whenever the data model changes.
 
 ## Environment variables
 

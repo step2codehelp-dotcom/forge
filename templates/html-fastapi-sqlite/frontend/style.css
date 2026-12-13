@@ -1,5 +1,7 @@
 /* This app's own styles. The look comes from Forge UI (forge-ui.css) and theme.css: see DESIGN.md. */
-.app { max-width: 680px; }
-.add { display: flex; gap: 10px; margin-bottom: 20px; padding: 14px; }
-.add input { flex: 1; }
+.app { max-width: 720px; }
+.add { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 24px; padding: 12px; }
+.add input { flex: 1 1 220px; min-width: 0; }
+.list .meta { white-space: nowrap; }
 [hidden] { display: none !important; }
+@media (max-width: 640px) { .list .meta { display: none; } }

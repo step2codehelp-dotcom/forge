@@ -9,3 +9,8 @@ export function modelTier(model, label) {
   if (/\b(pro|opus|sonnet|ultra|max|large|reasoner)\b|gpt-5|gpt-4\.1(?!-(mini|nano))|gpt-4o(?!-mini)|\bo3\b|\bo4\b|deepseek|qwen3-coder|qwen3-235b|qwen-?max|gpt-oss-120b|kimi|glm-4\.[5-9]|glm-5|grok|(70|72|90|120|235|405|480)b\b|mistral-large|claude/.test(s)) return 'large';
   return 'standard';
 }
+
+/** Can this model read pictures? Known by name, like the server's registry.can_see. The art director needs one. */
+export function canSee(name) {
+  return /vision|(^|[-_/.:])vl([-_/.:]|$)|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|gemma-?[34]|llama-?4|pixtral|mistral-(small|medium)-3|qwen[\d.]*-?vl|qwen3\.5|llava|minicpm-v|internvl|kimi-k2\.[5-9]|kimi-vl|glm-4(\.\d+)?v|phi-4-multimodal|grok-4|omni|^mock$/i.test(String(name || ''));
+}

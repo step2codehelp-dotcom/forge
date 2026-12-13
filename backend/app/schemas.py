@@ -1,9 +1,9 @@
 """Request and response shapes."""
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
 
 
 # ---------------------------------------------------------------- auth
@@ -151,9 +151,14 @@ class FilesOut(BaseModel):
 
 
 # ---------------------------------------------------------------- AI
+# A screenshot of the app preview for the art director: a JPEG, PNG or WebP data URL (about 2 MB at most).
+Picture = Annotated[str, StringConstraints(max_length=2_800_000, pattern=r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$")]
+
+
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant", "system"]
     content: str
+    images: list[Picture] = Field(default_factory=list, max_length=2)   # only read with purpose "look"
 
 
 class StreamIn(BaseModel):
@@ -161,7 +166,7 @@ class StreamIn(BaseModel):
     provider: str | None = Field(default=None, max_length=64)   # "My key": which saved key to use
     model: str = Field(default="auto", max_length=128)
     messages: list[ChatMessage] = Field(min_length=1, max_length=200)
-    purpose: Literal["agent", "code"] | None = None
+    purpose: Literal["agent", "code", "look", "paper"] | None = None   # look: the art director; paper: Paper mode
     run_id: uuid.UUID | None = None
     step: int | None = None
     doc_id: uuid.UUID | None = None   # the long document or the build this answer belongs to (one prompt for all of it)

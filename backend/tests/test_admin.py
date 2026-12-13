@@ -254,7 +254,7 @@ def test_forge_cloud_keys_and_models_from_the_console(client, admin, user, fake)
     # Users now see the console's models (with the provider's name), and no longer the server's env list.
     menu = client.get("/api/ai/models", headers=user).json()["platform"]
     assert menu["available"] and menu["models"] == [{"id": "openai_compatible:fake-coder", "name": "fake-coder",
-                                                     "provider": "Self-hosted"}]
+                                                     "provider": "Self-hosted", "vision": False}]
     pm = registry.platform_models()[0]
     assert pm.litellm_model == "openai/fake-coder" and pm.extra["api_base"] == fake + "/v1"
 

@@ -66,7 +66,7 @@ def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)
     return {
         "platform": {
             "available": bool(platform),
-            "models": [{"id": m.key, "name": m.label, "provider": m.provider_name} for m in platform],
+            "models": [{"id": m.key, "name": m.label, "provider": m.provider_name, "vision": m.vision} for m in platform],
             "code_model": _code_model(platform),
             "notice": registry.platform_notice(platform),
             "quota": limits.quota_status(user.id),
@@ -82,6 +82,7 @@ def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         # Chats and projects nobody changes for this many days are deleted (the app shows a note and a countdown).
         "auto_delete": {"on": True, "days": a["auto_delete_days"]} if a["auto_delete"] else {"on": False},
         "search": search.provider_name() is not None,
+        "papers": get_settings().papers_enabled,   # Paper mode's reference search
         "providers": [provider_json(p) for p in registry.ALL] if a["allow_byok"] else [],
     }
 
@@ -104,6 +105,10 @@ def _platform_targets(preferred: str, purpose: str | None = None) -> list[gatewa
         raise GatewayError("provider_down", "Forge Cloud isn't set up on this server yet. Use My key or Local.")
     if preferred == "auto" and purpose == "code":
         preferred = _code_model(entries) or preferred   # Code mode starts with the admin's code model
+    if purpose == "look":   # the art director needs a model that can see the screenshot
+        entries = [m for m in entries if m.vision]
+        if not entries:
+            raise GatewayError("model_not_found", "None of the Forge Cloud models can look at pictures.")
     entries.sort(key=lambda m: m.key != preferred)      # stable: the chosen model first, then the list order
     cap = settings.max_output_tokens
     return [gateway.Target(model=m.litellm_model, provider=m.provider, label=m.label, kwargs=dict(m.extra),
@@ -149,10 +154,20 @@ async def _byok_target(user_id: uuid.UUID, provider_id: str | None, model: str) 
                           kwargs=kwargs, max_tokens=min(cap, (known.max_output if known else None) or cap))
 
 
-def _run(target: gateway.Target, messages: list[dict], purpose: str | None):
+def _run(target: gateway.Target, messages: list[dict], purpose: str | None, images: list[str] | None = None):
     if target.model == "mock":
         return gateway.mock_stream(messages, purpose)
-    return gateway.stream_target(target, messages)
+    return gateway.stream_target(target, _with_images(messages, images) if images else messages)
+
+
+def _with_images(messages: list[dict], images: list[str]) -> list[dict]:
+    """The last user message as text plus pictures, in the OpenAI format LiteLLM passes to every provider."""
+    out = [dict(m) for m in messages]
+    for m in reversed(out):
+        if m["role"] == "user":
+            m["content"] = [{"type": "text", "text": m["content"]}] + [{"type": "image_url", "image_url": {"url": u}} for u in images]
+            break
+    return out
 
 
 def _estimate(messages: list[dict], out_chars: int) -> dict:
@@ -188,6 +203,8 @@ def _record(row_id, user_id, mode, target, usage, team_id=None) -> None:
 async def stream(body: StreamIn, user: User = Depends(get_current_user)):
     user_id, mode = user.id, body.mode
     messages = [{"role": m.role, "content": m.content} for m in body.messages]
+    # Pictures go only with the art director's request, on the last message (a screenshot of the preview).
+    images = body.messages[-1].images if body.purpose == "look" and body.messages[-1].role == "user" else []
     admin_settings = appsettings.get_all()
     stream_limit = appsettings.effective_limits(user)["limit_streams"] or 1000   # None or 0 = no limit
     is_admin = user.is_admin
@@ -227,6 +244,8 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                     if not admin_settings["allow_byok"]:
                         raise GatewayError("not_allowed", "Your admin turned off personal keys here. Use Forge Cloud instead.")
                     targets = [await _byok_target(user_id, body.provider, body.model)]
+                    if body.purpose == "look" and not registry.can_see(body.model):
+                        raise GatewayError("model_not_found", f"{body.model[:80]} can't look at pictures.")
                 else:
                     targets = _platform_targets(body.model, body.purpose)
                     row_id = await asyncio.to_thread(limits.reserve_prompt, user_id, body.doc_id, body.purpose, team_id)
@@ -248,7 +267,7 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                     target = t
                     yield sse({"type": "start", "mode": mode, "provider": t.provider, "model": t.model, "label": t.label})
                     try:
-                        async with aclosing(_run(t, messages, body.purpose)) as answer:
+                        async with aclosing(_run(t, messages, body.purpose, images)) as answer:
                             async for kind, data in answer:
                                 if kind == "delta":
                                     out_chars += len(data)

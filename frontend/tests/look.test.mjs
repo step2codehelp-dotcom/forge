@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ensureKit, kitFiles, hasKit, parseDesign, defaultDesign, pickTheme, themeCss, designMd, modelTier, fontsHref, THEMES, KIT_CSS } from '../src/engine/kit.js';
-import { styleFindings, usedClasses } from '../src/engine/look.js';
+import { ensureKit, kitFiles, hasKit, parseDesign, defaultDesign, pickTheme, themeCss, designMd, modelTier, fontsHref, THEMES, KIT_CSS, ICONS, ICON_NAMES, KIT_GUIDE } from '../src/engine/kit.js';
+import { canSee } from '../src/engine/tier.js';
+import { styleFindings, usedClasses, templateFindings, sameTopic } from '../src/engine/look.js';
 import { forgeMock, buildPreview } from '../src/engine/preview.js';
 import { runChecks } from '../src/engine/checks.js';
-import { stepSystem, designSystem, reviewPrompt, handoff, planSystem } from '../src/engine/prompts.js';
+import { stepSystem, designSystem, reviewPrompt, handoff, planSystem, lookSystem, parseLook, CRAFT_RULES } from '../src/engine/prompts.js';
 import templates from '../src/engine/templates.gen.js';
 
 const withKit = (id, design) => {
@@ -61,7 +62,10 @@ test("the designer's answer is read, and bad answers fall back", () => {
   const bad = parseDesign('I think a nice purple would be good.', 'a love letter for my girlfriend');
   assert.equal(bad.fromModel, false); assert.equal(bad.theme, 'rose');
   assert.equal(pickTheme('College attendance system with a light theme'), 'sky');
-  assert.equal(pickTheme('A notes app'), 'midnight');
+  assert.equal(pickTheme('A notes app'), 'paper', 'reading and writing in daylight: light');
+  assert.equal(pickTheme('A notes app with a dark theme'), 'midnight');
+  assert.equal(pickTheme('a music playlist app'), 'midnight');
+  assert.equal(pickTheme('kids quiz'), 'candy');
   for (const id of Object.keys(THEMES)) assert.match(themeCss(Object.assign(defaultDesign(''), { theme: id })), /--bg: #/);
 });
 
@@ -77,7 +81,9 @@ test('model size decides how much design freedom a model gets', () => {
   assert.equal(t('openai/gpt-oss-120b'), 'large');
   assert.equal(modelTier({ mode: 'mock' }), 'small');
   assert.match(stepSystem({ kit: true, tier: 'small' }), /under 80 lines/);
-  assert.match(stepSystem({ kit: true, tier: 'large' }), /distinctive, polished identity/);
+  assert.match(stepSystem({ kit: true, tier: 'large' }), /identity that belongs to its subject/);
+  assert.match(stepSystem({ kit: true, tier: 'small' }), /Craft rules/, 'every model gets the craft rules');
+  assert.doesNotMatch(designSystem({ tier: 'large' }), /glowing gradient hero|floating shapes or/);
   assert.doesNotMatch(stepSystem({}), /Forge UI/, 'projects without the kit get no kit rules');
   assert.match(designSystem({ tier: 'large' }), /SIGNATURE:/);
   assert.doesNotMatch(designSystem({ tier: 'small' }), /SIGNATURE:/);
@@ -166,4 +172,61 @@ test("today's free OpenRouter models get the right size", () => {
   assert.equal(t('nvidia/nemotron-3.5-super-vl:free'), 'standard');
   for (const m of ['google/gemma-4-26b-a4b-it:free', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', 'nvidia/nemotron-3.5-lightning:free',
     'recursive/flint-v1.1:free', 'meta/muse-ember-1.1:free', 'liquid/lfm-3-1.7b:free', 'qwen2.5-coder:7b', 'llama-3.1-8b-instant']) assert.equal(t(m), 'small', m);
+});
+
+// ------------------------------------------------------------------ design rules from Impeccable
+const lum = h => { const v = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+const hue = h => { const [r, g, b] = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255), mx = Math.max(r, g, b), d = mx - Math.min(r, g, b); if (d < 0.1) return null; let x = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; x *= 60; return x < 0 ? x + 360 : x; };
+
+test('every theme is readable and has one accent that is not purple', () => {
+  for (const [id, t] of Object.entries(THEMES)) {
+    assert.ok(ratio(t.text, t.bg) >= 7, id + ' text');
+    for (const k of ['text2', 'text3']) for (const bg of ['bg', 'surface', 'surface2']) assert.ok(ratio(t[k], t[bg]) >= 4.5, id + ' ' + k + ' on ' + bg);
+    assert.ok(ratio(t.accentText, t.accent) >= 4.5 && ratio(t.accentText, t.accent2) >= 4.5, id + ' button text');
+    assert.ok(ratio(t.accentInk, t.bg) >= 4.5 && ratio(t.accentInk, t.surface) >= 4.5, id + ' links');
+    const h = hue(t.accent);
+    assert.ok(h == null || h < 250 || h > 320, id + ' accent is purple');
+    assert.ok(hue(t.accent2) == null || Math.abs(hue(t.accent2) - h) < 15, id + ' accent2 is a shade of the accent, not a second colour');
+  }
+});
+
+test('the kit has no glows, glass or gradient text, and has real icons', () => {
+  assert.doesNotMatch(KIT_CSS, /backdrop-filter/, 'no glass blur');
+  assert.doesNotMatch(KIT_CSS, /background-clip:\s*text/, 'no gradient text');
+  assert.doesNotMatch(KIT_CSS, /--glow|radial-gradient/, 'no glow backgrounds');
+  assert.doesNotMatch(KIT_CSS, /content:\s*"[^"]+"/, 'no symbols standing in for icons');
+  assert.doesNotMatch(KIT_CSS, /text-transform:\s*uppercase/, 'no spaced-out capitals');
+  assert.ok(ICON_NAMES.length >= 50);
+  for (const n of ICON_NAMES) {
+    assert.match(KIT_CSS, new RegExp(':where\\(\\.icon-' + n + '\\)\\{--i:url\\("data:image/svg\\+xml,%3Csvg'), n);
+    assert.match(ICONS[n], /^<(path|circle|rect)/, n);
+  }
+  assert.match(KIT_GUIDE, /icon icon-NAME/);
+  assert.equal(templateFindings({ 'frontend/src/kit-copy.css': KIT_CSS }, {}).length, 0, 'the kit passes its own checks');
+});
+
+test('the reviewer finds AI-template habits in the code', () => {
+  const files = {
+    'frontend/src/App.css': '.hero{background:linear-gradient(135deg,#8b5cf6,#6366f1)} .title{-webkit-background-clip:text;background-clip:text;color:transparent} .card{border-radius:16px;border-left:4px solid var(--accent);box-shadow:0 0 40px rgba(139,92,246,.4)} .nav{backdrop-filter:blur(12px)} .blob{background:radial-gradient(circle,#ff7a00,#00b4ff)} .pop{box-shadow:4px 4px 0 #000}',
+    'frontend/src/App.jsx': '<div><span className="eyebrow">New</span><h1>Hi</h1><button>🗑️ Delete</button><button>{\'➕\'} Add</button><p>Lorem ipsum dolor</p></div>'
+  };
+  const f = templateFindings(files, { goal: 'a todo app' }).join('\n');
+  for (const re of [/Gradient text/, /Purple or violet/, /glow effect/, /Glass blur/, /down one side/, /Hard offset/, /Eyebrow/, /emoji used as icons/, /Placeholder text/, /decorative gradients/]) assert.match(f, re);
+  assert.deepEqual(templateFindings({ 'frontend/src/App.css': '.a:focus{box-shadow:0 0 0 1px var(--accent)} .modal-backdrop{backdrop-filter:blur(4px)} .s{box-shadow:0 8px 24px -8px var(--shadow-color)} .pink{color:#e8388f}',
+    'frontend/src/App.jsx': '<h1>Expenses</h1><button><i className="icon icon-plus" aria-hidden="true" />Add expense</button>' }, {}), []);
+  assert.deepEqual(templateFindings({ 'a.css': '.x{color:#8b5cf6}' }, { goal: 'a purple theme please' }), [], 'the brief wins');
+  assert.ok(styleFindings(files, { goal: 'a todo app' }).some(x => /Gradient text/.test(x)), 'styleFindings includes them');
+  assert.ok(sameTopic('Gradient text (.title in App.css) is...', 'Gradient text on the page (h1)'));
+  assert.ok(!sameTopic('Gradient text', 'A coloured glow'));
+});
+
+test('the art director reviews a screenshot with a model that can see', () => {
+  assert.match(lookSystem({ width: 1024 }), /1024px wide/);
+  assert.match(lookSystem({}), /LOOKS GOOD/);
+  assert.deepEqual(parseLook('LOOKS GOOD'), []);
+  assert.deepEqual(parseLook('<think>hmm</think>\nHere:\n- The **Add** button is grey: make it the accent.\n2. The header title is too small\nok'), ['The Add button is grey: make it the accent.', 'The header title is too small']);
+  for (const m of ['google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free', 'gemini-3-pro', 'gpt-4o-mini', 'claude-sonnet-5', 'qwen2.5-vl-72b-instruct', 'mock']) assert.ok(canSee(m), m);
+  for (const m of ['nvidia/nemotron-3-ultra-550b-a55b:free', 'deepseek-v4-pro', 'qwen2.5-coder:7b', 'gpt-oss-120b', '']) assert.ok(!canSee(m), m);
+  assert.match(CRAFT_RULES, /Never emoji/);
 });

@@ -98,6 +98,13 @@ class Settings(BaseSettings):
     serper_api_key: str = ""
     search_timeout_s: float = 12.0
 
+    # ---------------------------------------------------------------- Paper mode references
+    # References come from Semantic Scholar (free; a key raises its rate limit) with OpenAlex as the fallback.
+    papers_enabled: bool = True
+    semantic_scholar_api_key: str = ""
+    # OpenAlex asks API users for a contact address (its "polite pool"); optional, the admin's choice.
+    openalex_mailto: str = ""
+
     # Password hashing: kept small so 512 MB servers survive many logins at once.
     argon2_memory_kib: int = 19_456  # 19 MiB (OWASP minimum recommendation)
     argon2_time_cost: int = 2

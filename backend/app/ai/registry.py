@@ -4,6 +4,7 @@ Model lists are suggestions shown in the menu; users can type any model id their
 Providers are listed only if they are chat APIs we recognise (section 7.4: no subscription logins,
 no uncensored models, nothing unknown).
 """
+import re
 from dataclasses import dataclass, field
 
 from ..config import get_settings
@@ -148,6 +149,17 @@ def find_model(provider: Provider, model_id: str) -> Model | None:
 
 
 # ---------------------------------------------------------------- Forge Cloud (platform)
+# Models that can read pictures, known by name. The art director sends them a screenshot of the preview.
+_VISION = re.compile(
+    r"vision|(^|[-_/.:])vl([-_/.:]|$)|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|gemma-?[34]|llama-?4|pixtral|"
+    r"mistral-(small|medium)-3|qwen[\d.]*-?vl|qwen3\.5|llava|minicpm-v|internvl|kimi-k2\.[5-9]|kimi-vl|"
+    r"glm-4(\.\d+)?v|phi-4-multimodal|grok-4|omni|^mock$", re.I)
+
+
+def can_see(model: str | None) -> bool:
+    return bool(model) and bool(_VISION.search(model))
+
+
 @dataclass(frozen=True)
 class PlatformModel:
     litellm_model: str        # e.g. "openrouter/qwen/qwen3-coder:free"
@@ -165,6 +177,10 @@ class PlatformModel:
     @property
     def key(self) -> str:
         return self.id or self.litellm_model
+
+    @property
+    def vision(self) -> bool:
+        return can_see(self.litellm_model) or can_see(self.name)
 
     @property
     def label(self) -> str:

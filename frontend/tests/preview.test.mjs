@@ -59,3 +59,9 @@ test('every preview looks for blank pages and errors shown on the page', async (
   assert.match(s.html, /The page shows this error/);
   assert.doesNotMatch(s.html, /data-forge-loading/, 'a static page needs no loading note');
 });
+
+test('the preview can take a screenshot for the art director', async () => {
+  const r = await buildPreview({ 'index.html': '<!doctype html><html><head><title>x</title></head><body><h1>Hi</h1></body></html>' });
+  assert.match(r.html, /forgeShot/);
+  assert.match(r.html, /esm\.sh\/modern-screenshot@4\.7\.0/);
+});

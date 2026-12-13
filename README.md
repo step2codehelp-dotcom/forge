@@ -30,6 +30,8 @@
 
 Forge is an AI workspace and coding agent. Describe an app, a pitch deck or a budget sheet in plain words: Forge plans it, writes **real files**, runs them in a sandbox and shows you the result while it works. Then you edit the code, ask for changes, download it, or go back to any saved version.
 
+**Paper mode** writes a research paper from your idea and notes, in the format and author guidelines of the venue you pick: IEEE, Springer (LNCS or journal), ACM, Elsevier, NeurIPS, ICML, ICLR, ACL or arXiv. It cites only real papers it finds on Semantic Scholar or OpenAlex, draws figures from the numbers in your notes, checks every claim against your notes and the cited abstracts (and stops if one isn't supported), and has a simulated peer reviewer score the draft and improve it. Download it as Word, PDF or LaTeX in the venue's official template, or open it straight in Overleaf.
+
 It runs in the browser and as a **Windows app**, with free cloud models, your own API key from 40+ providers, or a model on your own PC.
 
 <img src="docs/readme/stats.svg" width="100%" alt="40+ model providers. 20 free Forge Cloud prompts a day. 3 places to run the AI. 10 saved versions of every project.">
@@ -315,6 +317,8 @@ The full, interactive list is at `/api/docs` on a running server. The main route
 ## How it was built
 
 Forge was built in phases: accounts and sync, the AI gateway, the coding agent, the Windows app, hardening for real users, and the admin console. What each phase added, with its test and load-test results, is in **[docs/HISTORY.md](docs/HISTORY.md)**.
+
+Paper mode follows the pipeline of [PaperOrchestra](https://github.com/Ar9av/PaperOrchestra) (MIT; Song et al., 2026, arXiv:2604.05018): outline, plotting and verified literature search side by side, section writing, its AI failure-mode gate and claim checks, and a review loop with a devil's-advocate reviewer that keeps a revision only when the score doesn't drop. The LaTeX uses each venue's official class or style file; the NeurIPS, ICML, ICLR, ACL and Springer Nature files aren't included (they aren't in TeX Live and state no licence that allows it), so the README in each download says where to get them. The design rules and template checks for the apps Forge builds are adapted from [Impeccable](https://github.com/pbakaus/impeccable) (Apache-2.0).
 
 <img src="docs/readme/divider.svg" width="100%" alt="">
 

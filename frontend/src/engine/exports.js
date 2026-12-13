@@ -15,7 +15,7 @@ function save(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 export function safeName(s, fallback) {
-  const n = String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
+  const n = String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48).replace(/-+$/, '');
   return n || fallback || 'forge-project';
 }
 
@@ -200,6 +200,21 @@ function inlineRuns(d, text, base) {
 // Today's date for the line above a document's title, e.g. "11 December 2026".
 export const longDate = () => new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 
+// A picture data URL as PNG bytes and its size, for Word (SVG is drawn on a canvas first).
+async function pictureBytes(src, width) {
+  const img = new Image();
+  await new Promise((ok, fail) => { img.onload = ok; img.onerror = () => fail(new Error('A figure could not be drawn')); img.src = src; });
+  const w = width || img.naturalWidth || 640, h = Math.round(w * (img.naturalHeight || 360) / (img.naturalWidth || 640));
+  const c = document.createElement('canvas');
+  c.width = w * 2; c.height = h * 2;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(img, 0, 0, c.width, c.height);
+  const blob = await new Promise(ok => c.toBlob(ok, 'image/png'));
+  return { data: new Uint8Array(await blob.arrayBuffer()), width: w, height: h };
+}
+const FIG_LINE = /^\s*!\[([^\]]*)\]\((data:image\/(?:svg\+xml|png|jpeg|webp);base64,[A-Za-z0-9+/=]+)\)\s*$/;
+
 export async function exportDocx(markdown, title) {
   const d = await import('docx');
   const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
@@ -210,6 +225,14 @@ export async function exportDocx(markdown, title) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i], t = line.trim();
     if (!t) continue;
+    const fig = FIG_LINE.exec(t);
+    if (fig) {
+      const pic = await pictureBytes(fig[2], 600);
+      out.push(new d.Paragraph({ alignment: d.AlignmentType.CENTER, keepNext: true, spacing: { before: 200, after: 80 },
+        children: [new d.ImageRun({ type: 'png', data: pic.data, transformation: { width: pic.width, height: pic.height } })] }));
+      out.push(new d.Paragraph({ spacing: { after: 240 }, children: inlineRuns(d, fig[1], { size: 19, color: T.muted }) }));
+      continue;
+    }
     if (/^```/.test(t)) {
       const code = [];
       for (i++; i < lines.length && !/^```/.test(lines[i].trim()); i++) code.push(lines[i]);

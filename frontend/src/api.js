@@ -207,6 +207,9 @@ export const api = {
   patchRun: (id, body) => request('/api/runs/' + id, { method: 'PATCH', body: body }),
   patchStep: (id, idx, body) => request('/api/runs/' + id + '/steps/' + idx, { method: 'PATCH', body: body }),
   search: (query, maxResults) => request('/api/search', { method: 'POST', body: { query: query, max_results: maxResults || 6 }, timeout: 30000 }),
+  // Paper mode's references (Semantic Scholar, then OpenAlex); test: made-up papers for the Forge test model.
+  paperSearch: (query, limit, test, yearMax) => request('/api/papers/search', { method: 'POST', body: { query: query, limit: limit || 8, test: !!test, year_max: yearMax || null }, timeout: 30000 }),
+  paperVerify: (items, test, yearMax) => request('/api/papers/verify', { method: 'POST', body: { items: items, test: !!test, year_max: yearMax || null }, timeout: 60000 }),
 
   aiModels: () => request('/api/ai/models'),
   aiQuota: () => request('/api/ai/quota'),
