@@ -1,7 +1,10 @@
 /* This app's own styles. The look comes from Forge UI (forge-ui.css) and theme.css: see DESIGN.md. */
-.app { max-width: 720px; }
-.add { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 24px; padding: 12px; }
+.page-head .search { flex: 0 1 280px; }
+.add { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
 .add input { flex: 1 1 220px; min-width: 0; }
 .list .meta { white-space: nowrap; }
 [hidden] { display: none !important; }
-@media (max-width: 640px) { .list .meta { display: none; } }
+@media (max-width: 640px) {
+  .list .meta { display: none; }
+  .page-head .search { flex-basis: 100%; }
+}

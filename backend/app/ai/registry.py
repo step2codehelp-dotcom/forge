@@ -160,6 +160,28 @@ def can_see(model: str | None) -> bool:
     return bool(model) and bool(_VISION.search(model))
 
 
+# How big a model is, judged from its name: the same rules as the app's engine/tier.js. Code mode falls back
+# to the biggest models first, because a small model builds a basic-looking app.
+_SMALL = re.compile(
+    r"\b(nano|mini|lite|tiny|small|haiku|phi|tinyllama|smollm|lightning|flint|ember)\b|[-:/_ ](?:0|[1-9]|1[0-4])(?:\.\d+)?b\b|"
+    r"\ba\d(?:\.\d)?b\b|flash-lite|:free\b.*\b(7|8|9|12|14)b\b")
+_LARGE = re.compile(
+    r"\b(pro|opus|sonnet|ultra|max|large|reasoner)\b|gpt-5|gpt-4\.1(?!-(mini|nano))|gpt-4o(?!-mini)|\bo3\b|\bo4\b|deepseek|"
+    r"qwen3-coder|qwen3-235b|qwen-?max|gpt-oss-120b|kimi|glm-4\.[5-9]|glm-5|grok|(70|72|90|120|235|405|480)b\b|mistral-large|claude")
+
+
+def model_tier(*names: str | None) -> str:
+    """small | standard | large."""
+    s = " ".join(n for n in names if n).lower()
+    if s.strip() == "mock":
+        return "small"
+    if _SMALL.search(s):
+        return "small"
+    if _LARGE.search(s):
+        return "large"
+    return "standard"
+
+
 @dataclass(frozen=True)
 class PlatformModel:
     litellm_model: str        # e.g. "openrouter/qwen/qwen3-coder:free"

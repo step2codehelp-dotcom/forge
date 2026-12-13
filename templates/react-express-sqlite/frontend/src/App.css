@@ -1,14 +1,12 @@
 /* This app's own styles. The look comes from Forge UI (forge-ui.css) and theme.css: see DESIGN.md. */
-.app { max-width: 720px; }
-.add { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 24px; padding: 12px; }
+.page-head .search { flex: 0 1 280px; }
+.add { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
 .add input { flex: 1 1 220px; min-width: 0; }
-.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px; }
-.toolbar .search { flex: 1 1 180px; max-width: 260px; margin-left: auto; }
-.row-skeleton { height: 56px; border-radius: var(--r); }
+.row-skeleton { height: 48px; border-radius: var(--r-sm); }
 .list .meta { white-space: nowrap; }
 .toast { display: flex; align-items: center; gap: 12px; }
 .toast button { color: inherit; }
 @media (max-width: 640px) {
   .list .meta { display: none; }
-  .toolbar .search { max-width: none; margin-left: 0; }
+  .page-head .search { flex-basis: 100%; }
 }

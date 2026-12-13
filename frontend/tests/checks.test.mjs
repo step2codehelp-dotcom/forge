@@ -61,3 +61,18 @@ test('named imports that the other file does not export', () => {
   assert.match(p[0].message, /^imports "api" from "\.\/api\.js", but frontend\/src\/api\.js does not export it \(it exports notesApi and a default\)/);
   assert.match(p[1].message, /^imports a default export \(Card\) from "\.\/Card\.jsx"/);
 });
+
+test('a component nothing imports is sent back to be wired in', () => {
+  const files = {
+    'frontend/index.html': '<div id="root"></div><script type="module" src="/src/main.jsx"></script>',
+    'frontend/src/main.jsx': "import App from './App';\n",
+    'frontend/src/App.jsx': "import BookList from './components/BookList';\nexport default function App() { return <BookList />; }\n",
+    'frontend/src/components/BookList.jsx': "import Row from './list/Row.jsx';\nexport default function BookList() { return <Row />; }\n",
+    'frontend/src/components/list/Row.jsx': 'export default function Row() { return null; }\n',
+    'frontend/src/components/ConfirmDelete.jsx': 'export default function ConfirmDelete() { return null; }\n',
+    'frontend/src/components/Book.test.jsx': '',
+    'frontend/src/components/helpers.js': 'export const x = 1;\n'
+  };
+  const p = runChecks(files).filter(x => /no file imports/.test(x.message));
+  assert.deepEqual(p.map(x => x.file), ['frontend/src/components/ConfirmDelete.jsx']);
+});

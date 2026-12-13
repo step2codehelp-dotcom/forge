@@ -111,7 +111,11 @@ export const CAPTURE = '(function(){var P=function(d){try{d.forgePreview=1;paren
   'addEventListener("load",function(){P({type:"ready"})})})();';
 
 /** Shown in the preview frame while Forge builds the page, instead of a white frame. */
-export const LOADING_PAGE = '<!doctype html><html><body style="margin:0;height:100vh;display:grid;place-items:center;background:#14110f;color:#8f8578;font:13px/1.4 system-ui,sans-serif">Building the preview…</body></html>';
+export function loadingPage(text) {
+  return '<!doctype html><html><body style="margin:0;height:100vh;display:grid;place-items:center;background:#14110f;color:#8f8578;font:13px/1.4 system-ui,sans-serif;text-align:center;padding:0 24px">' +
+    String(text || 'Building the preview…').replace(/[<&]/g, c => (c === '<' ? '&lt;' : '&amp;')) + '</body></html>';
+}
+export const LOADING_PAGE = loadingPage();
 // A compiled app shows nothing until its packages load and it starts: say so instead of a white page.
 const LOADING_STYLE = '<style data-forge-loading>html:not([data-forge-started]) body::before{content:"Loading the preview…";position:fixed;inset:0;display:grid;place-items:center;' +
   'background:#14110f;color:#8f8578;font:13px/1.4 system-ui,sans-serif;z-index:2147483646}</style>';
@@ -127,18 +131,27 @@ export function forgeWatch(win) {
   w.addEventListener('unhandledrejection', function (e) { var r = e && e.reason; keep(r && (r.message || r)); });
   var JS_ERR = /(Cannot (?:read|set) propert(?:y|ies) of (?:undefined|null)|is not a function|is not defined|is not iterable|is not a constructor|Cannot destructure|Unexpected token|Unexpected end of JSON|is not valid JSON|Maximum update depth|Objects are not valid as a React child|Minified React error|Invalid hook call)/;
   var shown = function (el) { return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length); };
-  var isBlank = function (b) {
-    if ((b.innerText || '').trim()) return false;
-    var els = b.querySelectorAll('img,svg,canvas,video,iframe,input,button,textarea,select');
-    for (var i = 0; i < els.length; i++) if (shown(els[i])) return false;
+  var MEDIA = 'img,svg,canvas,video,iframe,input,button,textarea,select';
+  // Nothing on the page but scripts, styles and Forge's own cover (skip).
+  var isBlank = function (b, skip) {
+    for (var k = 0; k < b.childNodes.length; k++) if (b.childNodes[k].nodeType === 3 && b.childNodes[k].textContent.trim()) return false;
+    for (var i = 0; i < b.children.length; i++) {
+      var c = b.children[i];
+      if (c === skip || /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|LINK|META)$/.test(c.tagName)) continue;
+      if ((c.innerText || '').trim()) return false;
+      if (c.matches && c.matches(MEDIA) && shown(c)) return false;
+      var els = c.querySelectorAll(MEDIA);
+      for (var j = 0; j < els.length; j++) if (shown(els[j])) return false;
+    }
     return true;
   };
-  // Up to 10 s for a compiled app's packages to load, then up to 3 s for something to show.
+  // A compiled app's packages are usually inlined by Forge and start at once; loaded from esm.sh they can take
+  // a while, so wait up to 40 s for the app to start, then up to 3 s for something to show.
   function check(wait, again) {
     var b = d.body;
     if (!b) return;
     var waiting = !!d.querySelector('script[data-forge-bundle]') && !d.documentElement.hasAttribute('data-forge-started') && !first;
-    if (waiting && wait < 10) { setTimeout(function () { check(wait + 1, again); }, 1000); return; }
+    if (waiting && wait < 40) { setTimeout(function () { check(wait + 1, again); }, 1000); return; }
     var blank = isBlank(b);
     if (blank && again < 3) { setTimeout(function () { check(wait, again + 1); }, 1000); return; }
     var lines = (b.innerText || '').split('\n').filter(function (l) { return JS_ERR.test(l); });
@@ -153,20 +166,58 @@ export function forgeWatch(win) {
       t.style.cssText = 'margin:0;max-width:460px;color:#a89a88';
       t.textContent = first ? 'It stopped with an error: ' + first : 'It ran without errors but drew nothing on the page.';
       n.appendChild(h); n.appendChild(t); b.appendChild(n);
+      // An app that draws later after all (slow packages, a slow first request): take the cover away and say so.
+      var late = 0, iv = setInterval(function () {
+        if (++late > 90) { clearInterval(iv); return; }
+        if (!isBlank(b, n)) { clearInterval(iv); if (n.parentNode) n.parentNode.removeChild(n); P({ type: 'recovered' }); }
+      }, 1000);
     }
     P({ type: 'watched' });
   }
   w.addEventListener('load', function () { setTimeout(function () { check(0, 0); }, 800); });
 }
 
+// The preview's sandbox has no storage: reading localStorage there throws a SecurityError, so every app that
+// saves in the browser (Forge's own prompts ask for it) crashed on its first preview and lost its data on
+// every reload. Forge gives the page its own localStorage and sessionStorage instead: they work like the
+// real ones, and Forge keeps what the app saved for the project, so a reload keeps it.
+// Written as a real function (tested in tests/preview.test.mjs) and sent as text.
+export function forgeStorage(win, saved) {
+  var w = win || window, has = Object.prototype.hasOwnProperty;
+  var P = function (d) { try { d.forgePreview = 1; w.parent.postMessage(d, '*'); } catch (e) { /* not in a frame */ } };
+  ['localStorage', 'sessionStorage'].forEach(function (name) {
+    try { var real = w[name]; real.setItem('__forge__', '1'); real.removeItem('__forge__'); return; } catch (e) { /* blocked: use Forge's */ }
+    var area = name === 'localStorage' ? 'local' : 'session', data = {}, timer = null, src = saved && saved[area];
+    if (src && typeof src === 'object') Object.keys(src).forEach(function (k) { if (typeof src[k] === 'string') data[k] = src[k]; });
+    var keep = function () { clearTimeout(timer); timer = setTimeout(function () { P({ type: 'store', area: area, data: data }); }, 200); };
+    var api = {
+      getItem: function (k) { k = String(k); return has.call(data, k) ? data[k] : null; },
+      setItem: function (k, v) { data[String(k)] = String(v); keep(); },
+      removeItem: function (k) { if (has.call(data, String(k))) { delete data[String(k)]; keep(); } },
+      clear: function () { data = {}; keep(); },
+      key: function (i) { var ks = Object.keys(data); return i >= 0 && i < ks.length ? ks[i] : null; }
+    };
+    // localStorage.todos = '...', localStorage['todos'], Object.keys(localStorage) and JSON.stringify(localStorage) work too.
+    var store = typeof Proxy === 'function' ? new Proxy(api, {
+      get: function (t, p) { if (p === 'length') return Object.keys(data).length; if (typeof p === 'symbol' || p in t) return t[p]; return api.getItem(p); },
+      set: function (t, p, v) { if (!(p in t)) api.setItem(p, v); return true; },
+      deleteProperty: function (t, p) { api.removeItem(p); return true; },
+      has: function (t, p) { return p in t || has.call(data, p); },
+      ownKeys: function () { return Object.keys(data); },
+      getOwnPropertyDescriptor: function (t, p) { return has.call(data, p) ? { value: data[p], enumerable: true, configurable: true, writable: true } : undefined; }
+    }) : api;
+    try { Object.defineProperty(w, name, { value: store, configurable: true, writable: true }); } catch (e) { /* the browser does not allow it */ }
+  });
+}
+
 // The backend can't run in the browser, so for full-stack projects the preview answers /api calls
 // itself with sample data kept in the tab, following the API rules in every template's FORGE.md:
 // lists are JSON arrays, create and update return the saved object, delete returns 204.
 // Written as a real function (tested in tests/preview.test.mjs) and sent as text.
-export function forgeMock(win, seed) {
+export function forgeMock(win, seed, saved) {
   var w = win || window, f = w.fetch;
   if (!f || w.__forgeMock) return;
-  var db = {}, seq = 1, told = false;
+  var db = {}, seq = 1, told = false, seeded = [], used = {}, timer = null;
   // Start with the project's sample data (backend/sample-data.json, keyed by API path), so the first
   // screen shows realistic records instead of an empty list. The first record is the newest.
   if (seed && typeof seed === 'object' && !Array.isArray(seed)) Object.keys(seed).forEach(function (k) {
@@ -177,8 +228,16 @@ export function forgeMock(win, seed) {
       return Object.assign({ id: n - i, created_at: t, updated_at: t, createdAt: t, updatedAt: t }, it && typeof it === 'object' ? it : { value: it });
     });
     seq = Math.max(seq, n + 1);
+    seeded.push(col);
   });
+  // The data the app had at the last reload (Forge keeps it for the project), instead of the sample data.
+  if (saved && saved.db && typeof saved.db === 'object' && !Array.isArray(saved.db)) {
+    db = {}; seeded = [];
+    Object.keys(saved.db).forEach(function (k) { if (Array.isArray(saved.db[k])) db[k] = saved.db[k]; });
+    seq = Math.max(1, +saved.seq || 1);
+  }
   var P = function (d) { try { d.forgePreview = 1; w.parent.postMessage(d, '*'); } catch (e) { /* not in a frame */ } };
+  var keep = function () { clearTimeout(timer); timer = setTimeout(function () { P({ type: 'mockdb', db: db, seq: seq }); }, 200); };
   var USER = { id: 1, name: 'Preview user', email: 'you@example.com' };
   var ACTIONS = /^(toggle|complete|completed|done|undo|archive|unarchive|pin|unpin|like|star|restore|favorite|favourite)$/;
   var reply = function (status, data) {
@@ -203,6 +262,13 @@ export function forgeMock(win, seed) {
     if (parts.length >= 3 && ACTIONS.test(last)) { action = last; parts = parts.slice(0, -1); }
     var id = parts.length % 2 === 0 ? parts[parts.length - 1] : null;
     var col = (id == null ? parts : parts.slice(0, -1)).join('/');
+    // The sample data is keyed by API path (FORGE.md), but an app often renames its API (/api/items became
+    // /api/books) and keeps the old key. With one sample list nobody asked for yet, that list is this one.
+    if (!(col in db)) {
+      var spare = seeded.filter(function (k) { return !used[k] && k in db; });
+      if (spare.length === 1) { db[col] = db[spare[0]]; delete db[spare[0]]; seeded = seeded.map(function (k) { return k === spare[0] ? col : k; }); }
+    }
+    used[col] = true;
     var list = db[col] || (db[col] = []);
     var find = function () { for (var i = 0; i < list.length; i++) if (String(list[i].id) === String(id)) return i; return -1; };
     var now = new Date().toISOString();
@@ -221,20 +287,22 @@ export function forgeMock(win, seed) {
       if (method === 'POST') {
         var item = Object.assign({}, data && typeof data === 'object' && !Array.isArray(data) ? data : {}, { id: seq++, created_at: now, updated_at: now, createdAt: now, updatedAt: now });
         list.unshift(item);
+        keep();
         return reply(201, item);
       }
-      if (method === 'DELETE') { list.length = 0; return reply(204, null); }
+      if (method === 'DELETE') { list.length = 0; keep(); return reply(204, null); }
       return reply(405, { error: 'Not allowed' });
     }
     var i = find();
     if (i < 0) return reply(404, { error: 'Not found' });
-    if (action) { flip(list[i], action); list[i].updated_at = list[i].updatedAt = now; return reply(200, list[i]); }
+    if (action) { flip(list[i], action); list[i].updated_at = list[i].updatedAt = now; keep(); return reply(200, list[i]); }
     if (method === 'GET') return reply(200, list[i]);
     if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
       Object.assign(list[i], data && typeof data === 'object' ? data : {}, { id: list[i].id, updated_at: now, updatedAt: now });
+      keep();
       return reply(200, list[i]);
     }
-    if (method === 'DELETE') { list.splice(i, 1); return reply(204, null); }
+    if (method === 'DELETE') { list.splice(i, 1); keep(); return reply(204, null); }
     return reply(405, { error: 'Not allowed' });
   }
   w.__forgeMock = true;
@@ -364,10 +432,23 @@ export function forgeAudit(win) {
     // AI-template habits that hide behind classes (Impeccable's detector, rewritten for the page)
     var PIC = /\p{Extended_Pictographic}/u, act = d.activeElement, all = d.querySelectorAll('body *');
     var gt = 0, gex = '', side = 0, sex = '', glow = 0, glex = '', tiny = 0, tex = '', emo = 0, eex = '';
+    var flat = 0, fex = '', wrap = 0, wex = '', hollow = null;
     for (var q = 0; q < all.length && q < 4000; q++) {
       var e = all[q];
       if (!e.offsetParent || e.closest('svg')) continue;
-      var cs = w.getComputedStyle(e), txt0 = (e.textContent || '').trim();
+      var cs = w.getComputedStyle(e), txt0 = (e.textContent || '').trim(), r0 = e.getBoundingClientRect();
+      // A coloured shape with a width but no height never shows: a chart bar whose height never applied.
+      var fill = rgb(cs.backgroundColor);
+      if (fill && fill[3] > 0.3 && !txt0 && !e.children.length && e.tagName !== 'HR' && r0.height < 1 && r0.width >= 4) { flat++; if (!fex) fex = name(e); }
+      // A short label or date that breaks onto two lines ("Oct 12," then "2026"): squeezed by its row.
+      if (txt0.length >= 5 && txt0.length <= 18 && /\s/.test(txt0) && txt0.split(/\s+/).length <= 3 && !e.children.length && cs.whiteSpace === 'normal' &&
+        parseFloat(cs.fontSize) < 22 && !/^(P|LI|TD|TH|H1|H2|OPTION)$/.test(e.tagName) && r0.height > (parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.5) * 1.7) { wrap++; if (!wex) wex = name(e) + ' "' + txt0 + '"'; }
+      // A big box that holds almost nothing (a tall hero with one button in it).
+      if (!hollow && r0.height >= 260 && r0.width >= 300 && e !== b && !/^(MAIN|FORM|UL|OL|TABLE)$/.test(e.tagName) && cs.backgroundImage === 'none') {
+        var leaves = e.querySelectorAll('h1,h2,h3,h4,p,li,img,svg,canvas,video,input,select,textarea,button,a,table,label'), area = 0, n0 = 0;
+        for (var z0 = 0; z0 < leaves.length && n0 < 6; z0++) { var lr = leaves[z0].getBoundingClientRect(); if (lr.width && lr.height) { n0++; area += lr.width * lr.height; } }
+        if (n0 >= 1 && n0 <= 3 && area < r0.width * r0.height * 0.06) hollow = e;
+      }
       if ((cs.webkitBackgroundClip === 'text' || cs.backgroundClip === 'text') && txt0) { gt++; if (!gex) gex = name(e); }
       if ((parseFloat(cs.borderLeftWidth) || 0) >= 2 && cs.borderLeftStyle !== 'none' && (parseFloat(cs.borderTopWidth) || 0) < 1 && (parseFloat(cs.borderRightWidth) || 0) < 1 && (parseFloat(cs.borderTopRightRadius) || 0) > 2) { side++; if (!sex) sex = name(e); }
       if (e !== act && cs.boxShadow && cs.boxShadow !== 'none') {
@@ -394,10 +475,18 @@ export function forgeAudit(win) {
     if (nest) out.push('A card sits inside another card (' + name(nest) + '). Keep one card and divide its inside with spacing or a divider.');
     if (emo >= 2) out.push(emo + ' buttons or links start with an emoji (' + eex + '). Use Forge UI icons: <i class="icon icon-plus" aria-hidden="true"></i>.');
     if (tiny >= 2) out.push(tiny + ' pieces of text are smaller than 12px (' + tex + '). Use at least 13px.');
+    if (flat) out.push(flat + ' coloured shape' + (flat > 1 ? 's have' : ' has') + ' no height, so ' + (flat > 1 ? 'they do' : 'it does') + ' not show (' + fex + '). If these are chart bars, give each bar a height in a box with a fixed height (for example the .bars chart in Forge UI).');
+    if (wrap >= 2) out.push(wrap + ' short labels break onto two lines (for example ' + wex + '). Give them room in their row, or white-space: nowrap.');
+    if (hollow) out.push('A large area (' + name(hollow) + ', ' + Math.round(hollow.getBoundingClientRect().height) + 'px tall) holds almost nothing. Fill it with the main content or make it much smaller.');
     P({ type: 'audit', issues: out.slice(0, 12) });
   }
   w.__forgeAudit = function () { run(3); };
-  w.addEventListener('load', function () { setTimeout(function () { run(0); }, 1200); });
+  // A compiled app starts after its packages load: look once it has started (or after 40 s).
+  var go = function (n) {
+    if (d.querySelector('script[data-forge-bundle]') && !d.documentElement.hasAttribute('data-forge-started') && n < 40) { setTimeout(function () { go(n + 1); }, 1000); return; }
+    setTimeout(function () { run(0); }, 1200);
+  };
+  w.addEventListener('load', function () { go(0); });
 }
 
 function errorPage(message) {
@@ -408,7 +497,7 @@ function errorPage(message) {
 }
 
 // Compile the module graph that starts at `entry` into one inline script.
-async function bundleModules(files, entry, rootDir) {
+async function bundleModules(files, entry, rootDir, opts) {
   const { transform } = await loadSucrase();
   const defs = {}, externals = {}, order = [entry], seen = new Set([entry]);
   const deps = depsFor(files, entry);
@@ -450,6 +539,14 @@ async function bundleModules(files, entry, rootDir) {
     .map(n => n + '@' + cleanVersion(deps[n])).filter(x => !/@$/.test(x));
   const ext = {};
   Object.keys(externals).forEach(s => { ext[s] = externalUrl(s, deps, pins); });
+  // Packages Forge has already downloaded go in as data: URLs (engine/vendor.js), so the page starts at once.
+  let inlined = 0;
+  if (opts && opts.packages && Object.keys(ext).length) {
+    try {
+      const got = await opts.packages(Object.keys(ext).map(s => ext[s]));
+      Object.keys(ext).forEach(s => { const d = got && got.get(ext[s]); if (d) { ext[s] = d; inlined++; } });
+    } catch (e) { /* the page loads them from esm.sh itself */ }
+  }
 
   let out = 'var process={env:{NODE_ENV:"development"}};var __forgeEnv=' + JSON.stringify(viteEnv(files, rootDir)) + ';\n';
   out += 'var EXT=' + JSON.stringify(ext) + ',ext={};\n';
@@ -470,7 +567,7 @@ async function bundleModules(files, entry, rootDir) {
     'd[0](function(spec){var t=d[1][spec];if(t==null)throw new Error("Cannot find module \\""+spec+"\\" from "+id);if(t.charAt(0)==="#")return ext[t.slice(1)];return load(t)},module,module.exports);return module.exports}\n';
   out += 'load(' + JSON.stringify(entry) + ');\n';
   out += 'try{document.documentElement.setAttribute("data-forge-started","");parent.postMessage({forgePreview:1,type:"started"},"*")}catch(e){}\n';
-  return { script: out, externals: Object.keys(ext), modules: order.length };
+  return { script: out, externals: Object.keys(ext), modules: order.length, inlined: inlined };
 }
 
 /** The project's sample data (backend/sample-data.json, see FORGE.md) for the preview's fake backend, or null. */
@@ -490,13 +587,27 @@ export function sampleData(files) {
  * Build the preview page. Returns {html, kind, entry, backend, note}.
  * kind: 'none' (nothing to show), 'static' or 'bundled'.
  */
-export async function buildPreview(files) {
+/** The esm.sh URLs of a React project's main packages, known before any code is compiled, to download early. */
+export function packageUrls(files) {
+  const entry = findEntry(files || {});
+  if (!entry) return [];
+  const deps = depsFor(files, entry);
+  if (!deps.react || !deps['react-dom']) return [];
+  const pins = ['react', 'react-dom'].map(n => n + '@' + cleanVersion(deps[n])).filter(x => !/@$/.test(x));
+  return ['react', 'react/jsx-runtime', 'react-dom/client'].map(s => externalUrl(s, deps, pins));
+}
+
+/**
+ * opts.packages: async (urls) => Map(url -> data: URL), the packages Forge has downloaded (engine/vendor.js).
+ * opts.saved: what the app saved at its last reload ({ local, session, mock }), kept by Forge for the project.
+ */
+export async function buildPreview(files, opts) {
   const entry = findEntry(files);
   const backend = hasBackend(files);
   if (!entry) return { html: '', kind: 'none', entry: null, backend: backend };
   const rootDir = dirname(entry);
   let html = files[entry];
-  let kind = 'static';
+  let kind = 'static', inlined = 0, packages = 0;
   try {
     // Stylesheets
     html = html.replace(/<link\b[^>]*>/gi, tag => {
@@ -522,21 +633,24 @@ export async function buildPreview(files) {
       return mark;
     });
     for (const job of jobs) {
-      const b = await bundleModules(files, job.entry, rootDir);
-      kind = 'bundled';
+      const b = await bundleModules(files, job.entry, rootDir, opts);
+      kind = 'bundled'; inlined += b.inlined; packages += b.externals.length;
       html = html.replace(job.mark, () => '<' + SCR + ' type="module" data-forge-bundle>\n' + escScript(b.script) + '</' + SCR + '>');
     }
   } catch (e) {
     return { html: errorPage(e && e.message ? e.message : String(e)), kind: 'error', entry: entry, backend: backend, error: e && e.message };
   }
-  const capture = (backend ? '<' + SCR + '>(' + forgeMock.toString() + ')(window,' + JSON.stringify(sampleData(files)).replace(/</g, '\\u003c') + ')</' + SCR + '>' : '') +
+  const saved = (opts && opts.saved) || {};
+  const J = v => JSON.stringify(v == null ? null : v).replace(/</g, '\\u003c');
+  const capture = '<' + SCR + '>(' + forgeStorage.toString() + ')(window,' + J({ local: saved.local || null, session: saved.session || null }) + ')</' + SCR + '>' +
+    (backend ? '<' + SCR + '>(' + forgeMock.toString() + ')(window,' + J(sampleData(files)) + ',' + J(saved.mock || null) + ')</' + SCR + '>' : '') +
     '<' + SCR + '>' + CAPTURE + '</' + SCR + '><' + SCR + '>(' + forgeWatch.toString() + ')()</' + SCR + '><' + SCR + '>(' + forgeAudit.toString() + ')()</' + SCR + '>' +
-    '<' + SCR + '>(' + forgeShot.toString() + ')(window,' + JSON.stringify(SHOT_LIB) + ')</' + SCR + '>' +
+    '<' + SCR + '>(' + forgeShot.toString() + ')(window,' + JSON.stringify((opts && opts.shotLib) || SHOT_LIB) + ')</' + SCR + '>' +
     (kind === 'bundled' ? LOADING_STYLE : '');
   if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + capture);
   else if (/<html[^>]*>/i.test(html)) html = html.replace(/<html[^>]*>/i, m => m + '<head>' + capture + '</head>');
   else html = capture + html;
-  return { html: html, kind: kind, entry: entry, backend: backend };
+  return { html: html, kind: kind, entry: entry, backend: backend, inlined: inlined, packages: packages };
 }
 
 /**

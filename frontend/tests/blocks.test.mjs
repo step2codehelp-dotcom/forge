@@ -103,3 +103,14 @@ test('paths with stray quotes or brackets, and merge-conflict style edits', () =
   // An edit with nothing readable in it has no pairs: Forge asks again instead of reporting "0 changes".
   assert.deepEqual(parseBlocks('<<<EDIT path="a.js">>>\nchange the title to Notes\n<<<END EDIT>>>').edits[0].pairs, []);
 });
+
+test("a model's slips never become files or prose", () => {
+  // Seen in a live build: a FILE block with the path "..." made a junk file named "...".
+  for (const p of ['...', 'src/.../x.js', '-', 'a/__/b']) assert.equal(cleanPath(p), null, p);
+  assert.equal(cleanPath('.env.example'), '.env.example');
+  assert.equal(cleanPath('src/_app.jsx'), 'src/_app.jsx');
+  assert.equal(cleanPath('données/é.txt'), 'données/é.txt');
+  // An extra end marker after the block stayed in the step's summary.
+  const r = parseBlocks('<<<FILE path="a.js">>>\nlet a = 1;\n<<<END FILE>>>\n<<<END FILE>>>\nAdded the **list** view.');
+  assert.equal(r.prose, 'Added the **list** view.');
+});

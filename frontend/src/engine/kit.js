@@ -47,7 +47,19 @@ export const THEMES = {
     accent: '#c81e6a', accent2: '#a8185a', accentText: '#ffffff', accentInk: '#b01a5d' },
   mono: { name: 'Mono', desc: 'light, black and white, lots of space. Portfolios, studios, minimal landing pages', scheme: 'light', heading: 'Space Grotesk', body: 'Inter',
     bg: '#fafafa', surface: '#ffffff', surface2: '#f2f2f3', border: 'rgba(0,0,0,.1)', text: '#0a0a0b', text2: '#4b4b53', text3: '#64646d',
-    accent: '#111113', accent2: '#2c2c31', accentText: '#ffffff', accentInk: '#111113' }
+    accent: '#111113', accent2: '#2c2c31', accentText: '#ffffff', accentInk: '#111113' },
+  slate: { name: 'Slate', desc: 'crisp neutral white, indigo accent. Focused daytime work: tasks, projects, planners, team tools, AI tools', scheme: 'light', heading: 'Geist', body: 'Inter',
+    bg: '#f7f7f9', surface: '#ffffff', surface2: '#f0f1f4', border: 'rgba(20,24,40,.1)', text: '#121420', text2: '#4a4f63', text3: '#62677b',
+    accent: '#5b5bd6', accent2: '#4a4ac4', accentText: '#ffffff', accentInk: '#4f4fc7' },
+  ocean: { name: 'Ocean', desc: 'deep blue-green night, teal accent. Calm evening apps: weather, travel plans, wellness, money at a glance', scheme: 'dark', heading: 'Outfit', body: 'Figtree',
+    bg: '#0a1416', surface: '#101d20', surface2: '#16262a', border: 'rgba(180,235,240,.1)', text: '#e6f2f3', text2: '#a9c2c5', text3: '#82a0a4',
+    accent: '#2dd4bf', accent2: '#5eead4', accentText: '#032320', accentInk: '#5eead4' },
+  volt: { name: 'Volt', desc: 'charcoal with a hint of olive, electric lime accent, characterful headings. Creative and social apps at night: AI tools, chat, communities, launches', scheme: 'dark', heading: 'Bricolage Grotesque', body: 'Inter',
+    bg: '#0f100d', surface: '#171913', surface2: '#1f221a', border: 'rgba(230,245,200,.1)', text: '#f1f4ea', text2: '#c0c6b3', text3: '#959c88',
+    accent: '#c5f04a', accent2: '#d4f56f', accentText: '#1a2104', accentInk: '#d0f26a' },
+  sand: { name: 'Sand', desc: 'warm stone white, deep teal accent, refined serif headings. Lifestyle in daylight: travel, hotels, homes, events, wellness', scheme: 'light', heading: 'Newsreader', body: 'Figtree',
+    bg: '#f7f4ee', surface: '#fffdf9', surface2: '#efeae1', border: 'rgba(60,45,25,.12)', text: '#1f1b16', text2: '#544b40', text3: '#6b6152',
+    accent: '#0f766e', accent2: '#0b5f58', accentText: '#ffffff', accentInk: '#0d6b63' }
 };
 export const THEME_IDS = Object.keys(THEMES);
 // Google Fonts the designer may pick, with the weights the kit uses.
@@ -56,9 +68,11 @@ export const FONTS = {
   'Plus Jakarta Sans': 'Plus+Jakarta+Sans:wght@400;500;600;700;800', 'Outfit': 'Outfit:wght@400;500;600;700', 'Sora': 'Sora:wght@400;500;600;700',
   'Space Grotesk': 'Space+Grotesk:wght@400;500;600;700', 'Poppins': 'Poppins:wght@400;500;600;700', 'Nunito': 'Nunito:wght@400;500;600;700;800',
   'Playfair Display': 'Playfair+Display:wght@500;600;700', 'Fraunces': 'Fraunces:wght@400;500;600;700', 'Cormorant Garamond': 'Cormorant+Garamond:wght@500;600;700',
-  'Lora': 'Lora:wght@400;500;600;700'
+  'Lora': 'Lora:wght@400;500;600;700', 'Geist': 'Geist:wght@400;500;600;700', 'Figtree': 'Figtree:wght@400;500;600;700;800',
+  'Bricolage Grotesque': 'Bricolage+Grotesque:wght@400;500;600;700;800', 'Onest': 'Onest:wght@400;500;600;700', 'IBM Plex Sans': 'IBM+Plex+Sans:wght@400;500;600;700',
+  'Newsreader': 'Newsreader:wght@400;500;600;700'
 };
-const SERIF = new Set(['Playfair Display', 'Fraunces', 'Cormorant Garamond', 'Lora']);
+const SERIF = new Set(['Playfair Display', 'Fraunces', 'Cormorant Garamond', 'Lora', 'Newsreader']);
 const stack = f => '"' + f + '", ' + (SERIF.has(f) ? 'Georgia, "Times New Roman", serif' : 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif');
 const CORNERS = { soft: [8, 12, 16], round: [12, 16, 22], sharp: [4, 6, 8] };   // card radius 12-16px
 
@@ -77,7 +91,10 @@ export function pickTheme(goal) {
     [/\b(health|fitness|workout|gym|habit|habits|garden|plant|plants|eco|meditation|yoga|nutrition|water|sleep)\b/, 'sage', 'forest'],
     [/\b(food|restaurant|cafe|coffee|bakery|menu|pizza|shop|store|grocery)\b/, 'citrus', 'ember'],
     [/\b(music|playlist|podcast|space|planet|star|stars|movie|movies|cinema)\b/, 'midnight', 'sky'],
-    [/\b(travel|trip|weather|ocean|beach)\b/, 'sky', 'midnight'],
+    [/\b(travel|trip|trips|hotel|hotels|vacation|holiday|itinerary|real estate|property|interior)\b/, 'sand', 'ocean'],
+    [/\b(weather|ocean|beach|surf|sailing|aquarium)\b/, 'ocean', 'sky'],
+    [/\b(ai|chatbot|assistant|prompt|prompts|creative|community|social)\b/, 'volt', 'slate'],
+    [/\b(task|tasks|todo|to-do|kanban|project|projects|planner|team|teams|productivity|okr|okrs|roadmap)\b/, 'slate', 'midnight'],
     [/\b(portfolio|agency|studio|resume|cv|minimal|photographer|architecture)\b/, 'mono', 'graphite'],
     [/\b(developer|api|terminal|code|devtool|log|logs)\b/, 'graphite', 'mono'],
     [/\b(dashboard|admin|analytics|crm|attendance|school|college|student|inventory|invoice|hr|employee|booking|clinic|hospital|report)\b/, 'sky', 'midnight'],
@@ -93,10 +110,28 @@ export function pickTheme(goal) {
   return wantsLight ? 'sky' : 'midnight';
 }
 
+/**
+ * The frame a page starts from, by what it is: an app people use every day gets the sidebar shell,
+ * a page people read gets a site nav and a hero, and a one-job tool gets one centred card.
+ */
+export function frameFor(goal) {
+  const g = String(goal || '').toLowerCase();
+  if (/\b(letter|wedding|invitation|invite|birthday|anniversary|proposal|valentine|tribute|memorial|thank you)\b/.test(g)) return 'page';
+  if (/\b(landing|portfolio|website|homepage|home page|resume|cv|personal page|agency|product page|launch|coming soon)\b/.test(g)) return 'site';
+  if (/\b(calculator|converter|generator|timer|stopwatch|countdown|counter|quiz|game|clock|picker|randomi[sz]er|bmi|tip|password|dice|flashcard|typing test)\b/.test(g)) return 'tool';
+  return 'app';
+}
+const FRAME_LAYOUT = {
+  app: ['An `.app-shell`: a `.sidebar` with the `.brand` (a `.brand-mark` holding one Forge UI icon, then the app name) and a nav of this app\'s real sections, each switching what the page shows', 'The page in `main.main`: a `.page-head` (h1, a `.subtitle`, the main action or a search), a `.stats` row of 2 to 4 real totals with an `.icon-chip` each', 'The main content in a `.card`: rows in a `ul.list` (divided by lines inside the card) or cards in a `.grid`, and a chart in a `.split` side card when the data has numbers', 'An `.empty` state that says what to do first when there is nothing to show yet'],
+  site: ['A `header.site-nav` with the `.brand`, a few links and one `.btn-primary`', 'A `.hero` with one clear promise in the h1, a `.subtitle` and the main button', 'Sections in the order a reader needs them: `.features` > `.feature` (an `.icon-chip`, h3, p) with real points, a `.band` for the strongest message, `.prices` > `.price` only if there is something to buy', 'A footer with the name and the few links people look for'],
+  page: ['A `.hero` with the name or title and one warm line, no navigation bar', 'The message in one `.card` at most 680px wide, centred, with generous space and the heading font for its first line', 'Moments or photos in a `.grid` of cards, or a short timeline, only if the request has them', 'A quiet footer line'],
+  tool: ['A `.container` at most 640px wide, centred: the h1 and a one-line `.subtitle`', 'One `.card` holding the controls, with the main button the only accent', 'The result in a second `.card` below it, large and clear, with a copy or reset button', 'A short `.meta` line saying how it works, if that helps']
+};
+
 /** The design a build uses: { theme, heading, body, corners, accent, mood, layout[], details[], signature }. */
 export function defaultDesign(goal) {
   const id = pickTheme(goal), t = THEMES[id];
-  return { theme: id, heading: t.heading, body: t.body, corners: 'soft', accent: null, mood: '', layout: [], details: [], signature: '', fromModel: false };
+  return { theme: id, heading: t.heading, body: t.body, corners: 'soft', accent: null, mood: '', layout: [], details: [], signature: '', fromModel: false, frame: frameFor(goal) };
 }
 
 /** Read the designer's answer. Anything missing or invalid falls back to defaultDesign(goal). */
@@ -115,6 +150,7 @@ export function parseDesign(text, goal) {
   if (accent) d.accent = accent.toLowerCase();
   d.mood = line(/^[\s*-]*MOOD\s*:\s*(.+)$/im).slice(0, 120);
   d.signature = line(/^[\s*-]*SIGNATURE\s*:\s*(.+)$/im).slice(0, 400);
+  d.brand = line(/^[\s*-]*BRAND\s*:\s*(.+)$/im).slice(0, 80);
   const list = name => {
     const m = new RegExp('^[\\s*#-]*' + name + '\\s*:?\\s*$([\\s\\S]*?)(?=^[\\s*#-]*[A-Z][A-Z ]{2,}\\s*:|$(?![\\s\\S]))', 'im').exec(s);
     return m ? m[1].split('\n').map(x => x.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim()).filter(x => x && x.length > 2).slice(0, 10).map(x => x.slice(0, 300)) : [];
@@ -169,8 +205,9 @@ export function designMd(design, goal) {
     '- Fonts: ' + d.heading + ' for headings, ' + d.body + ' for text.',
     '- Corners: ' + d.corners + '.' + (d.accent ? ' Accent colour: ' + d.accent + '.' : '')];
   if (d.mood) out.push('- Mood: ' + d.mood + '.');
+  if (d.brand) out.push('- Brand: ' + d.brand + ' (the `.brand` and its `.brand-mark`).');
   out.push('', '## Layout', '');
-  (d.layout.length ? d.layout : ['A sticky `.header` with the app name and the main action', 'The main content in a `.container`: rows in a `.list` or cards in a `.grid`', 'An `.empty` state that says what to do first when there is nothing to show yet'])
+  (d.layout.length ? d.layout : FRAME_LAYOUT[d.frame || frameFor(goal)] || FRAME_LAYOUT.app)
     .forEach(x => out.push('- ' + x));
   if (d.details.length) { out.push('', '## Details', ''); d.details.forEach(x => out.push('- ' + x)); }
   if (d.signature) out.push('', '## Signature touch', '', d.signature);
@@ -355,13 +392,20 @@ export const KIT_GUIDE = [
   'Forge UI (forge-ui.css) and theme.css are already linked. Do not edit, copy or re-link them.',
   'Plain elements already look finished: headings, text, links, forms (stacked, with focus rings), inputs, textareas, selects, checkboxes, buttons, tables and code.',
   'Classes to build with:',
+  '- App shell, for apps people use (lists, trackers, dashboards, tools): <div class="app-shell"><aside class="sidebar"><a class="brand" href="#"><span class="brand-mark"><i class="icon icon-NAME"></i></span>App name</a><nav class="nav"><span class="nav-label">Section</span><button class="active"><i class="icon icon-NAME"></i>Page<span class="nav-count">12</span></button>…</nav><div class="sidebar-foot">…</div></aside><main class="main">the page</main></div>. Every nav entry really switches what the page shows; on phones the sidebar becomes a top bar by itself.',
+  '- Sites people read (landing, portfolio, event, personal page): <header class="site-nav"> with the .brand, links and one .btn-primary · .hero · .features > .feature (an .icon-chip, h3, p) · .band (a full-width tinted section) · .prices > .price (.price-amount, ul of what is included, a button; .featured for the one to pick) · footer',
+  '- Details: .icon-chip (a tinted square holding one icon; + .ok .warn .err .neutral .sm; put one in a .stat or a .feature) · .dot (a status dot) · .avatar · a ul.list inside a .card shows rows divided by lines',
   '- Layout: .container (centred page) · .header (sticky top bar) · .hero (big intro) · .section · .grid (responsive cards) · .row (side by side) · .stack (column) · .toolbar (row, space between) · .spacer · .center · footer',
   '- Surfaces: .card (+ .card-header, .card-actions) · .panel',
   '- Buttons: button (quiet) · button[type=submit] or .btn-primary (the accent) · .btn-ghost · .btn-danger · .btn-sm · .btn-lg · .btn-block · .icon-btn',
   '- Lists: ul.list > li (rows) · li.done (struck through)',
   '- Feedback: .alert · .alert.error · .alert-success · .alert-warning · .badge / .tag / .chip (+ .success .warning .danger .neutral) · .empty (empty state) · .spinner · .skeleton · .toast',
   '- Overlays and tabs: .modal-backdrop > .modal · .tabs > button (+ .active)',
-  '- Text: .subtitle · .muted · .meta · .avatar · .stat-value + .stat-label',
+  '- Text: .subtitle · .muted · .meta · .avatar · time / .date (never wraps)',
+  '- Page: .page-head (the h1 and its .subtitle on the left, the main action on the right) · .split (main column and a narrower side column; one column on phones)',
+  '- Rows: ul.list > li holding .list-main (the title, then a .meta line) and .list-end (amount, badges, buttons)',
+  '- Numbers: .stats > .stat (a tile with .stat-label, .stat-value, .stat-delta.up or .down). Only real numbers from the app\'s data.',
+  '- Charts, no library needed: .bars > .bar style="--v:0.62" for a bar chart (--v is the bar\'s share of the tallest, 0 to 1; put .bar-value and .bar-label spans inside) · .hbars > .hbar style="--v:0.4" with .hbar-label, .hbar-track > .hbar-fill, .hbar-value for a breakdown by category · .meter style="--v:0.7" for progress. Never draw bars with your own CSS.',
   '- Icons: <i class="icon icon-NAME" aria-hidden="true"></i>, NAME one of: ' + ICON_NAMES.join(' ') + '. In a button, put the icon before the text; an .icon-btn with only an icon needs an aria-label.',
   '- Variables: --bg --surface --surface-2 --border --text --text-2 --text-3 --accent --accent-2 --accent-soft --accent-ink --ok --warn --err --r-sm --r --r-lg --shadow-sm --shadow --shadow-lg --font --font-heading'
 ].join('\n');
@@ -486,7 +530,7 @@ ${ICON_NAMES.map(n => ':where(.icon-' + n + '){--i:' + iconUrl(ICONS[n]) + '}').
 :where(${ROOTS}){width:100%;max-width:var(--maxw);margin-inline:auto;padding:24px 24px 72px}
 :where(.container,.wrapper,.app,.App,.page) :where(.container,.wrapper,.page){padding-inline:0;padding-top:0}
 /* a page with no wrapper at all: centre its content */
-:where(body:not(:has(>:is(#root,#app,.container,.wrapper,.app,.App,.page,main,header,section,.hero,nav,canvas)))){padding:28px max(24px,calc((100% - var(--maxw))/2)) 72px}
+:where(body:not(:has(>:is(#root,#app,.container,.wrapper,.app,.App,.page,.app-shell,.site-nav,main,header,section,.hero,nav,canvas)))){padding:28px max(24px,calc((100% - var(--maxw))/2)) 72px}
 :where(${HEADERS}){position:sticky;top:0;z-index:40;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;
   margin:0 0 32px;padding:16px 0;background:var(--bg);border-bottom:1px solid var(--border)}
 :where(body>header,#root>header){padding-inline:max(24px,calc((100% - var(--maxw))/2 + 24px))}
@@ -526,7 +570,7 @@ ${ICON_NAMES.map(n => ':where(.icon-' + n + '){--i:' + iconUrl(ICONS[n]) + '}').
 :where(.list>li,.items>li,.list-item,.list-group-item){display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;padding:14px 16px;
   background:var(--surface);border:1px solid var(--border);border-radius:var(--r);transition:border-color var(--t)}
 :where(.list>li,.items>li,.list-item,.list-group-item):hover{border-color:var(--border-2)}
-:where(.done,.completed) :where(span,.title,p,label){text-decoration:line-through;color:var(--text-3)}
+:where(.done,.completed) :where(span:not(.meta,.date,.badge,.tag,.chip,.pill,.nav-count),.title,p,label){text-decoration:line-through;color:var(--text-3)}
 /* plain lists whose items hold a heading or buttons are lists of rows */
 :where(ul:has(>li>:is(h2,h3,h4,button,input[type=checkbox])),ol:has(>li>:is(h2,h3,h4,button,input[type=checkbox]))){list-style:none;padding:0;display:grid;gap:8px}
 :where(ul>li:has(>:is(h2,h3,h4,button,input[type=checkbox])),ol>li:has(>:is(h2,h3,h4,button,input[type=checkbox]))){margin:0;padding:16px 18px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r);transition:border-color var(--t)}
@@ -576,6 +620,111 @@ ${ICON_NAMES.map(n => ':where(.icon-' + n + '){--i:' + iconUrl(ICONS[n]) + '}').
 :where(.stat-value){font-family:var(--font-heading);font-size:2rem;font-weight:700;letter-spacing:-.02em;color:var(--text);line-height:1.1}
 :where(.stat-label){font-size:.88rem;font-weight:500;color:var(--text-3)}
 
+/* pages, rows and numbers */
+:where(.page-head){display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px;margin:8px 0 24px}
+:where(.page-head) :where(h1,h2){margin:0}
+:where(.page-head) :where(h1){font-size:clamp(1.7rem,1.35rem + 1.2vw,2.3rem)}
+:where(.page-head) :where(p,.subtitle){margin:4px 0 0}
+:where(.split){display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:20px;align-items:start}
+:where(.list-main){display:grid;gap:2px;flex:1;min-width:0}
+:where(.list-main)>:where(:first-child){font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:where(.list-end){display:flex;align-items:center;gap:8px;flex:none;white-space:nowrap}
+:where(time,.date){white-space:nowrap;font-variant-numeric:tabular-nums}
+:where(.stats){display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:16px;margin:0 0 24px}
+:where(.stat){display:grid;gap:4px;align-content:start;padding:18px 20px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg)}
+:where(.stat-delta){font-size:.84rem;font-weight:600;color:var(--text-3);font-variant-numeric:tabular-nums}
+:where(.stat-delta.up){color:var(--ok)}
+:where(.stat-delta.down){color:var(--err)}
+/* charts: thin bars from the baseline, values and labels in text colours (the bar is the fill) */
+:where(.bars){display:flex;align-items:flex-end;gap:8px;height:var(--chart-h,180px);margin:28px 0 40px;padding:0 4px;border-bottom:1px solid var(--border-2)}
+:where(.bar){position:relative;flex:1 1 0;max-width:48px;min-width:6px;height:calc(var(--v,0) * 100%);min-height:2px;margin:0 auto;
+  background:var(--accent);border-radius:4px 4px 0 0;transition:height .5s var(--ease),background-color var(--t)}
+:where(.bar):hover{background:var(--accent-2)}
+:where(.bar-value,.bar-label){position:absolute;left:50%;transform:translateX(-50%);font-size:.78rem;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;pointer-events:none}
+:where(.bar-value){bottom:calc(100% + 6px);font-weight:600;color:var(--text-2)}
+:where(.bar-label){top:calc(100% + 8px);color:var(--text-3)}
+/* the rows share one grid, so every track starts at the same place */
+:where(.hbars){display:grid;grid-template-columns:fit-content(45%) minmax(60px,1fr) auto;align-items:center;gap:12px 14px;font-size:.92rem}
+:where(.hbar){display:contents}
+:where(.hbar-label){color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:where(.hbar-track){height:8px;overflow:hidden;background:var(--surface-2);border-radius:999px}
+:where(.hbar-fill){display:block;height:100%;width:calc(var(--v,0) * 100%);min-width:2px;background:var(--accent);border-radius:999px;transition:width .5s var(--ease)}
+:where(.hbar-value){font-weight:600;color:var(--text);white-space:nowrap;font-variant-numeric:tabular-nums}
+:where(.meter){height:8px;overflow:hidden;background:var(--surface-2);border-radius:999px}
+:where(.meter)::after{content:"";display:block;height:100%;width:calc(var(--v,0) * 100%);background:var(--accent);border-radius:inherit;transition:width .5s var(--ease)}
+
+/* app shell: the brand and the app's sections in a sidebar, the page beside it (a top bar on phones) */
+:where(.app-shell){display:grid;grid-template-columns:var(--side-w,248px) minmax(0,1fr);min-height:100vh}
+:where(.sidebar){position:sticky;top:0;display:flex;flex-direction:column;gap:22px;height:100vh;overflow-y:auto;padding:20px 14px;
+  background:var(--surface);border-right:1px solid var(--border)}
+:where(.app-shell)>:where(main,.main){min-width:0;width:100%;max-width:var(--maxw);margin-inline:auto;padding:36px 40px 72px;animation:fu-in .4s var(--ease)}
+:where(.brand){display:flex;align-items:center;gap:10px;min-width:0;padding:2px 8px;font-family:var(--font-heading);font-size:1.06rem;font-weight:700;
+  letter-spacing:-.015em;line-height:1.2;color:var(--text);text-decoration:none;white-space:nowrap}
+:where(a.brand):hover{text-decoration:none}
+:where(.brand-mark){display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:calc(var(--r-sm) + 2px);font-size:.95rem;font-weight:800;
+  color:var(--accent-text);background:var(--accent)}
+:where(.brand-mark)>:where(.icon){width:19px;height:19px}
+:where(.sidebar) :where(nav,.nav){display:grid;gap:2px}
+:where(.nav-label){display:block;margin:10px 0 4px;padding:0 10px;font-size:.8rem;font-weight:600;color:var(--text-3)}
+:where(.sidebar) :where(nav,.nav)>:where(a,button){display:flex;align-items:center;justify-content:flex-start;gap:11px;width:100%;min-height:38px;padding:0 10px;
+  font-size:.93rem;font-weight:550;color:var(--text-2);text-align:left;text-decoration:none;background:transparent;border:0;border-radius:var(--r-sm);transform:none}
+:where(.sidebar) :where(nav,.nav)>:where(a,button):hover{color:var(--text);background:var(--hover);text-decoration:none}
+:where(.sidebar) :where(nav,.nav)>:where(.active,[aria-current],[aria-selected=true],[aria-pressed=true]){color:var(--text);background:var(--accent-soft)}
+:where(.sidebar) :where(nav,.nav)>:where(.active,[aria-current],[aria-selected=true],[aria-pressed=true]) :where(.icon){color:var(--accent-ink)}
+:where(.sidebar) :where(nav,.nav) :where(.icon){width:18px;height:18px;color:var(--text-3)}
+:where(.nav-count){margin-left:auto;font-size:.8rem;font-weight:600;color:var(--text-3);font-variant-numeric:tabular-nums}
+:where(.sidebar-foot){display:flex;align-items:center;gap:10px;margin-top:auto;padding:14px 8px 0;border-top:1px solid var(--border);font-size:.88rem;color:var(--text-2)}
+:where(.sidebar-foot) :where(.avatar){width:34px;height:34px;font-size:.85rem}
+
+/* small pieces that make a screen look designed */
+:where(.icon-chip){display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:var(--r);color:var(--accent-ink);background:var(--accent-soft)}
+:where(.icon-chip)>:where(.icon){width:20px;height:20px}
+:where(.icon-chip):where(.ok,.success){color:var(--ok);background:var(--ok-soft)}
+:where(.icon-chip):where(.warn,.warning){color:var(--warn);background:var(--warn-soft)}
+:where(.icon-chip):where(.err,.danger){color:var(--err);background:var(--err-soft)}
+:where(.icon-chip):where(.neutral){color:var(--text-2);background:var(--hover)}
+:where(.icon-chip):where(.sm){width:32px;height:32px;border-radius:var(--r-sm)}
+:where(.stat){position:relative}
+:where(.stat)>:where(.icon-chip){position:absolute;top:16px;right:16px;width:36px;height:36px}
+:where(.stat)>:where(.meter){margin-top:10px}
+:where(.dot){display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+:where(.dot):where(.ok,.success){background:var(--ok)}
+:where(.dot):where(.warn,.warning){background:var(--warn)}
+:where(.dot):where(.err,.danger){background:var(--err)}
+:where(.dot):where(.neutral){background:var(--text-3)}
+:where(.card-header) :where(h2,h3,h4){margin:0;font-size:1.02rem}
+:where(.card-header) :where(p,.meta){margin:0}
+/* rows inside a card are divided by lines, not boxed one by one */
+:where(.card,.panel) :where(.list,.items){gap:0}
+:where(.card,.panel) :where(.list>li,.items>li){padding:13px 2px;background:transparent;border:0;border-top:1px solid var(--border);border-radius:0}
+:where(.card,.panel) :where(.list>li,.items>li):hover{border-color:var(--border)}
+:where(.card,.panel) :where(.list>li:first-child,.items>li:first-child){border-top:0}
+:where(.card,.panel)>:where(.toolbar)+:where(.list,.items){margin-top:-6px}
+:where(.card,.panel) :where(.empty,.empty-state,.no-results,.no-data){border:0;padding:36px 16px 28px}
+
+/* sites: a top bar, a hero, features, bands and prices */
+:where(.site-nav){display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;max-width:var(--maxw);margin:0 auto;padding:18px 24px}
+:where(.site-nav) :where(nav,.nav){display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+:where(.site-nav) :where(nav,.nav)>:where(a){padding:8px 12px;border-radius:var(--r-sm);font-weight:550;color:var(--text-2)}
+:where(.site-nav) :where(nav,.nav)>:where(a):hover{color:var(--text);background:var(--hover);text-decoration:none}
+:where(.features){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:20px;margin:0 0 24px}
+:where(.feature){display:grid;gap:8px;align-content:start;padding:24px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg)}
+:where(.feature)>:where(.icon-chip){margin-bottom:6px}
+:where(.feature) :where(h3,h4){margin:0;font-size:1.08rem}
+:where(.feature) :where(p){margin:0;font-size:.95rem}
+:where(.band){padding:72px max(24px,calc((100% - var(--maxw))/2 + 24px));background:var(--surface);border-block:1px solid var(--border)}
+:where(.band)>:where(h2){text-align:center;margin-bottom:.4em}
+:where(.band)>:where(p){text-align:center;margin-inline:auto}
+:where(.prices){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:20px;align-items:stretch}
+:where(.price){display:flex;flex-direction:column;gap:14px;padding:28px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg)}
+:where(.price.featured){border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+:where(.price-amount){font-family:var(--font-heading);font-size:2.4rem;font-weight:700;letter-spacing:-.03em;line-height:1.1;color:var(--text);font-variant-numeric:tabular-nums}
+:where(.price-amount) :where(small){font-size:.95rem;font-weight:500;letter-spacing:0;color:var(--text-3)}
+:where(.price) :where(ul){list-style:none;display:grid;gap:8px;margin:0;padding:0;font-size:.95rem}
+:where(.price) :where(li){display:flex;gap:10px;margin:0}
+:where(.price) :where(li)::before{content:"";flex:none;width:18px;height:18px;margin-top:3px;background:var(--accent-ink);${mask('check')}}
+:where(.price)>:where(button,.btn,a.btn):last-child{margin-top:auto}
+
 /* overlays and tabs */
 :where(.modal-backdrop,.modal-overlay,.overlay,.backdrop){position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:20px;
   background:rgba(0,0,0,.55);animation:fu-fade .2s ease both}
@@ -608,6 +757,24 @@ ${ICON_NAMES.map(n => ':where(.icon-' + n + '){--i:' + iconUrl(ICONS[n]) + '}').
   :where(.card,.panel,.box,.tile,.note,.note-card,.modal,.dialog,dialog){padding:18px}
   :where(.toolbar){align-items:stretch}
   :where(th,td){padding:10px 12px}
+  :where(.split){grid-template-columns:1fr}
+  :where(.bars){gap:4px}
+  :where(.app-shell)>:where(main,.main){padding:18px 16px 56px}
+  :where(.stats){grid-template-columns:repeat(auto-fit,minmax(min(100%,96px),1fr));gap:10px}
+  :where(.stat){padding:14px 16px}
+  :where(.stat)>:where(.icon-chip){display:none}
+  :where(.stat-value){font-size:1.6rem}
+  :where(.band){padding-block:48px}
+}
+@media (max-width:860px){
+  :where(.split){grid-template-columns:1fr}
+  :where(.app-shell){grid-template-columns:minmax(0,1fr)}
+  :where(.sidebar){z-index:40;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px 12px;height:auto;padding:12px 14px 8px;overflow:visible;border-right:0;border-bottom:1px solid var(--border)}
+  :where(.sidebar)>:where(.brand){flex:none}
+  :where(.sidebar) :where(nav,.nav){display:flex;flex:1 1 100%;gap:4px;min-width:0;overflow-x:auto;scrollbar-width:none}
+  :where(.sidebar) :where(nav,.nav)>:where(a,button){flex:none;width:auto;min-height:36px;white-space:nowrap}
+  :where(.nav-label,.sidebar-foot){display:none}
+  :where(.app-shell)>:where(main,.main){padding:24px 20px 56px}
 }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}

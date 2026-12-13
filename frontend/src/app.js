@@ -4,7 +4,9 @@ import { markSVG } from './brand.js';
 import { keyHelpHTML, startsFree, keyHelp, hostOf } from './keyhelp.js';
 import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK } from './engine/blocks.js';
 import { runChecks } from './engine/checks.js';
-import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest, LOADING_PAGE } from './engine/preview.js';
+import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest, LOADING_PAGE, loadingPage, packageUrls, SHOT_LIB } from './engine/preview.js';
+import { inlinePackages, inlinedPackage, prefetchPackages } from './engine/vendor.js';
+import { getPdf, putPdf } from './engine/pdfstore.js';
 import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, planPrompt, stepSystem, editSystem, fixSystem, designSystem, designPrompt, reviewSystem, reviewPrompt, lookSystem, lookPrompt, parseLook, handoff, editRetryPrompt, checksPrompt, previewPrompt, pastedErrorPrompt, staticForgeMd, staticReadme } from './engine/prompts.js';
 import { THEMES, kitFiles, kitPaths, hasKit, ensureKit, defaultDesign, parseDesign, designMd, themeCss } from './engine/kit.js';
 import { modelTier, canSee } from './engine/tier.js';
@@ -164,17 +166,18 @@ function modelList() {
   const pm = catalog.platform.available ? (catalog.platform.models || []) : [], primary = pm[0];
   // Code mode starts with the admin's model for Code when there is one (the server picks it for "auto").
   const chat = S.cur ? cur() : null, codeM = chat && chat.mode === 'code' && catalog.platform.code_model ? pm.find(x => x.id === catalog.platform.code_model) : null;
-  const fb = codeM ? pm.filter(x => x !== codeM) : pm.slice(1);   // with a Code model, the primary becomes its first fallback
+  let fb = codeM ? pm.filter(x => x !== codeM) : pm.slice(1);   // with a Code model, the primary becomes its first fallback
+  if (chat && chat.mode === 'code') fb = bySize(fb);              // the server falls back to the biggest models first for Code
   const out = [codeM
     ? { id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: codeM.name, primary: true, tag: 'Code', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
-      desc: 'Forge Cloud\'s model for Code · then ' + plural(pm.length - 1, 'fallback') + ' if busy · ' + quotaText() }
+      desc: restingText(codeM) || 'Forge Cloud\'s model for Code · then ' + plural(pm.length - 1, 'fallback') + ' if busy · ' + quotaText() }
     : primary
     ? { id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: primary.name, primary: true, tag: 'Primary', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
-      desc: (fb.length === 1 ? 'Then ' + fb[0].name + ' if busy' : fb.length ? 'Then ' + fb.length + ' fallbacks if busy' : 'Forge Cloud') + ' · ' + quotaText() }
+      desc: restingText(primary) || (fb.length === 1 ? 'Then ' + fb[0].name + ' if busy' : fb.length ? 'Then ' + fb.length + ' fallbacks if busy' : 'Forge Cloud') + ' · ' + quotaText() }
     : { id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: 'Forge Cloud', menuName: 'Auto', tag: 'Recommended', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
       desc: catalog.noAccount ? 'Needs a Forge account · sign in to use it' : catalog.loaded && !catalog.platform.available ? 'Not set up on this server yet' : 'Picks a Forge Cloud model · ' + quotaText() }];
   fb.forEach((x, i) => out.push({ id: 'forge:' + x.id, mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: x.name, model: x.id,
-    tag: 'Fallback', color: SOURCE_COLORS.forge, speed: 1.4, live: true, desc: 'Fallback ' + (i + 1) + (x.provider ? ' · ' + x.provider : '') }));
+    tag: x.resting ? 'Resting' : 'Fallback', color: SOURCE_COLORS.forge, speed: 1.4, live: true, desc: restingText(x) || 'Fallback ' + (i + 1) + (x.provider ? ' · ' + x.provider : '') }));
   if (catalog.mock) out.push({ id: 'forge:mock', mode: 'mock', provider: 'forge', group: 'Forge Cloud', name: 'Forge test model', tag: 'Test', color: SOURCE_COLORS.forge, speed: 1.6, live: true, desc: 'Instant test answers. Uses no quota.' });
   if (allowKeys()) catalog.providers.filter(p => p.saved).forEach(p => {
     const ids = [...new Set([byokModelFor(p)].concat(p.models.map(m => m.id)))].filter(Boolean).slice(0, 4);
@@ -196,6 +199,30 @@ function modelList() {
   return out;
 }
 const getModel = id => { const list = modelList(); return list.find(m => m.id === (id || S.modelId)) || list[0]; };
+// Forge Cloud models that failed lately rest for a while (the server says why and until when, in the model list).
+const SIZE_RANK = { large: 0, standard: 1, small: 2 };
+const sizeOf = x => x.size || modelTier({ model: x.id, name: x.name });
+const bySize = list => list.map((x, i) => [x, i]).sort((a, b) => (SIZE_RANK[sizeOf(a[0])] - SIZE_RANK[sizeOf(b[0])]) || a[1] - b[1]).map(p => p[0]);
+const clock = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+function restingText(x) {
+  const r = x && x.resting;
+  if (!r || (r.until && Date.parse(r.until) <= Date.now())) return '';
+  return 'Resting: ' + (r.reason || 'failed lately') + (r.until ? ' · back at ' + clock(r.until) : '');
+}
+/** The Forge Cloud model a menu entry stands for ("Auto" is the Code model or the primary). */
+function platformEntry(m) {
+  const pm = catalog.platform.models || [];
+  if (!m || m.mode !== 'platform') return null;
+  if (m.id === 'forge:auto') { const c = S.cur ? cur() : null; return (c && c.mode === 'code' && pm.find(x => x.id === catalog.platform.code_model)) || pm[0] || null; }
+  return pm.find(x => x.id === m.model) || null;
+}
+// A notice from the server ("X has used up its quota, so..."): mark X resting now, and ask for the real times soon.
+let restRefresh = 0;
+function noteResting(d) {
+  const x = d && d.model && d.code ? (catalog.platform.models || []).find(y => y.name === d.model) : null;
+  if (x && !restingText(x)) x.resting = { code: d.code, reason: '', until: null };
+  if (Date.now() - restRefresh > 30000) { restRefresh = Date.now(); setTimeout(loadCatalog, 1500); }
+}
 const isLive = m => !!m.live;
 function sourceName(m) {
   return m.mode === 'byok' ? m.providerName : m.mode === 'local' ? (m.provider === 'openai' ? 'Your server' : 'Ollama') : 'Forge Cloud';
@@ -224,6 +251,7 @@ async function loadCatalog() {
     catalog.loadedAt = Date.now();
     // A paper's card and the PDF tab depend on whether this server makes PDFs; they were drawn before the list came.
     if (!!catalog.tex !== texBefore && isPaper(cur())) { renderMessages(); renderWorkspace(); }
+    if (catalog.tex && isPaper(cur())) wakeTex();   // a paper chat opened before the list came
   } catch (e) { return false; }
   fixModelChoice();
   renderTop();
@@ -1021,7 +1049,7 @@ async function* gatewayStream(o) {
     else if (d.type === 'queue') o.onInfo('Waiting in line', 'Forge Cloud is busy · you are number ' + d.position + ' · about ' + Math.max(1, d.eta_s) + 's');
     else if (d.type === 'status') o.onInfo(d.text, '');
     else if (d.type === 'start') { if (!opened) { opened = true; o.onOpen(); } o.onModel(d.label); }
-    else if (d.type === 'notice') o.onNotice(d.text);
+    else if (d.type === 'notice') { noteResting(d); o.onNotice(d.text); }
     else if (d.type === 'done') {
       finished = true;
       if (d.quota) setQuota(d.quota);
@@ -1399,7 +1427,7 @@ function docDocument(doc) {
 // FILE drafts show live in the editor and are saved when their block closes.
 const TEMPLATE_NAMES = { static: 'HTML, CSS and JavaScript', 'react-express-sqlite': 'React + Express + SQLite', 'html-fastapi-sqlite': 'HTML + FastAPI + SQLite', 'react-express-postgres': 'React + Express + Postgres' };
 const MAX_FIX = 3;   // automatic fix rounds per step (section 8.3)
-const PV = { ready: false };
+const PV = { ready: false, building: false, bundled: false, started: false };
 let templatesP = null;
 let interruptedRuns = [];
 const loadTemplates = () => templatesP || (templatesP = import('./engine/templates.gen.js').then(m => m.default));
@@ -1441,7 +1469,7 @@ async function streamModel(ctx, o) {
     onUsage: u => { usage = u; },
     onOpen: () => { if (o.onOpen) o.onOpen(); },
     onInfo: (label, detail) => { if (o.onInfo) o.onInfo(label, detail); },
-    onModel: label => { msg.modelLabel = label; ctx.modelLabel = label; renderMsg(chat, msg); },
+    onModel: label => { msg.modelLabel = label; ctx.modelLabel = label; (ctx.usedModels || (ctx.usedModels = new Set())).add(label); renderMsg(chat, msg); },
     onNotice: t => endStep(ctx, addStep(ctx, { label: 'Switched model', detail: t }))
   });
   for await (const d of gen) { ctx.check(); text += d; if (o.onDelta) o.onDelta(text); }
@@ -1654,7 +1682,7 @@ async function runBuild(ctx) {
   if (fin.look && fin.look.note) fin.note = (fin.note ? fin.note + ' ' : '') + fin.look.note;
   r.status = 'done';
   serverRun(r, () => hooks.api.patchRun(r.id, { status: 'done', current_step: r.steps.length }));
-  m.summary = runSummary(r, fin, hasKit(ws.files));
+  m.summary = runSummary(r, fin, hasKit(ws.files), ctx);
   scheduleSave();
   checkpointLater(chat, r);
 }
@@ -1671,6 +1699,7 @@ async function applyTemplate(ctx, r) {
     const t = all[r.template] || all['react-express-sqlite'];
     Object.keys(t.files).forEach(p => add(p, t.files[p]));
     st.detail = plural(Object.keys(t.files).length, 'file') + ' · needs ' + t.needs;
+    prefetchPreview(ws);   // React for the first preview downloads while the steps are written
     ws.active = ['frontend/src/App.jsx', 'frontend/index.html', 'backend/main.py', 'backend/app.js'].find(p => ws.files[p] != null) || ws.active;
   }
   // Forge UI: the design kit and a first theme, so the app looks finished whatever the model writes.
@@ -1756,12 +1785,16 @@ async function collectAudit(ctx) {
   ws.previewKey++;
   setTab(chat, 'preview');
   const t0 = Date.now();
-  while (Date.now() - t0 < 12000) {
+  let readyAt = 0;
+  for (;;) {
     await ctx.wait(200);
     if (!isCur(chat) || ws.tab !== 'preview') return null;
     if (ws.pvAudit) return ws.pvAudit;
+    if (PV.building) { if (Date.now() - t0 > 60000) return null; continue; }
+    if (PV.ready && !readyAt) readyAt = Date.now();
+    if (readyAt && Date.now() - readyAt > (PV.bundled && !PV.started ? 48000 : 12000)) return null;
+    if (!readyAt && Date.now() - t0 > 30000) return null;
   }
-  return null;
 }
 // The art director: a screenshot of the preview, looked at by a model that can see pictures, the way
 // Antigravity checks its own work. Forge Cloud picks such a model itself; My key needs one by name.
@@ -1821,14 +1854,15 @@ async function lookAtPreview(ctx, o) {
 
 // Reviewer: looks at the finished app (the code, the live preview and, with a model that can see, a
 // screenshot) and polishes it. Small and standard models only fix what was found; large models always
-// get a polish pass. A polish that breaks the checks or the preview is undone.
+// get a polish pass after a build (after a change, only what was found). A polish that breaks the checks
+// or the preview is undone.
 async function reviewLook(ctx, o) {
   const chat = ctx.chat, ws = chat.ws, tier = tierOf(ctx);
   if (!hasKit(ws.files) || ctx.cancelled || !findEntry(ws.files)) return null;
   const st = addStep(ctx, { label: 'Reviewer · Checking the look', detail: 'Opening the preview' });
   try {
     const audit = await collectAudit(ctx);
-    const goal = (ctx.msg.run && ctx.msg.run.goal) || '';
+    const goal = (ctx.msg.run && ctx.msg.run.goal) || o.goal || '';
     const findings = styleFindings(ws.files, { goal: goal });
     (audit || []).forEach(x => {
       if (/no CSS uses them/.test(x) && findings.some(f => /no CSS defines them/.test(f))) return;
@@ -1838,7 +1872,7 @@ async function reviewLook(ctx, o) {
     endStep(ctx, st);
     const seen = audit && canLook(ctx) ? await lookAtPreview(ctx, { runId: o.runId, goal: goal }) : null;
     (seen || []).forEach(x => findings.push('Seen in a screenshot of the preview: ' + x));
-    if (!findings.length && tier !== 'large') return { findings: [], looked: !!seen };
+    if (!findings.length && (tier !== 'large' || o.change)) return { findings: [], looked: !!seen };
     const before = { files: Object.assign({}, ws.files), order: ws.order.slice() };
     const checksBefore = runChecks(ws.files).length, errsBefore = previewErrorTexts(ws).length;
     const res = await turnWithRetries(ctx, { system: reviewSystem({ tier: tier }), label: 'Reviewer · Polishing the look', runId: o.runId,
@@ -1918,6 +1952,7 @@ async function checkAndFix(ctx, o) {
   const ws = ctx.chat.ws;
   const st = addStep(ctx, { label: 'Checking the project', detail: 'imports, packages, ports, .env.example and README' });
   let problems = runChecks(ws.files);
+  const found = problems.length;
   for (let round = 1; problems.length && round <= MAX_FIX; round++) {
     st.detail = plural(problems.length, 'problem') + ' found · fix round ' + round + ' of ' + MAX_FIX;
     renderMsg(ctx.chat, ctx.msg);
@@ -1926,7 +1961,8 @@ async function checkAndFix(ctx, o) {
     problems = runChecks(ws.files);
   }
   ws.checks = { at: Date.now(), problems: problems };
-  st.detail = problems.length ? plural(problems.length, 'problem') + ' left · see the Run tab' : 'All checks passed';
+  // The fixes show as steps under this one, so say what happened, not just "passed".
+  st.detail = problems.length ? plural(problems.length, 'problem') + ' left · see the Run tab' : found ? plural(found, 'problem') + ' found and fixed · all checks pass now' : 'All checks passed';
   endStep(ctx, st, problems.length ? 'error' : 'done');
   return problems;
 }
@@ -1953,20 +1989,24 @@ async function collectPreviewErrors(ctx) {
   setTab(chat, 'preview');
   const t0 = Date.now();
   let readyAt = 0;
-  // The page reports "watched" once it has looked for blank pages and errors shown on it (forgeWatch).
-  while (Date.now() - t0 < 15000) {
+  // The page reports "watched" once it has looked for blank pages and errors shown on it (forgeWatch). The first
+  // React preview can take a while: Forge downloads React (up to 20 s), then the app starts (the watcher waits 40 s).
+  for (;;) {
     await ctx.wait(150);
     if (!isCur(chat) || ws.tab !== 'preview') return null;
     if (ws.pvWatched) { await ctx.wait(150); break; }
+    const el = Date.now() - t0;
+    if (PV.building) { if (el > 60000) break; continue; }
     if (PV.ready && !readyAt) readyAt = Date.now();
-    if (readyAt && Date.now() - readyAt > 9000) break;
+    if (readyAt && Date.now() - readyAt > (PV.bundled && !PV.started ? 46000 : 9000)) break;
+    if (!readyAt && el > 30000) break;
   }
   return previewErrorTexts(ws);
 }
 function previewErrorTexts(ws) {
   return Array.from(new Set((ws.pvErrors || []).filter(e => e.kind === 'error').map(e => e.text))).slice(0, 8);
 }
-function runSummary(r, fin, kit) {
+function runSummary(r, fin, kit, ctx) {
   const files = new Set();
   r.steps.forEach(x => (x.files || []).forEach(p => files.add(p)));
   const out = ['**Built** in ' + plural(r.steps.length, 'step') + ' · ' + plural(files.size, 'file') + ' changed · ' + TEMPLATE_NAMES[r.template] + '.'];
@@ -1983,6 +2023,10 @@ function runSummary(r, fin, kit) {
       'Change colours and fonts in `theme.css`, or ask for a different look.');
   }
   if (fin.note) out.push('', fin.note);
+  // Forge Cloud fell back to a small model for some of it: the app may look plainer than it should.
+  const small = ctx && ctx.model && ctx.model.mode === 'platform' ? [...(ctx.usedModels || [])].filter(l => modelTier({}, l) === 'small') : [];
+  if (small.length && !isSmallForCode(ctx.model)) out.push('', 'Some of it was written by ' + small.join(' and ') + ', a small model, because the bigger Forge Cloud models were busy. ' +
+    'If it looks plain, ask for a polish later, or pick a bigger model in the menu.');
   out.push('', r.template === 'static' ? 'Try it in the **Preview** tab. **Download ZIP** gives you the files.'
     : 'The **Preview** tab shows the frontend only. To run the whole app, open the **Run** tab: download the ZIP and run the commands shown there.');
   return out.join('\n');
@@ -2012,6 +2056,14 @@ async function runEdit(ctx) {
     const tests = await deskTests(ctx, { system: fixSystem(kitOpts(ctx)), make: make });
     if (tests && tests.ok) m.checked = tests.text;
     else if (tests) m.note = (m.note ? m.note + ' ' : '') + tests.text.replace(/`/g, '');
+    // A change to what the app shows gets the same look check as a build: the preview's audit, the code's
+    // style checks and, with a model that can see, the art director. Only what they find is fixed.
+    if (!m.fix && res.changed.some(p => !/^backend\//.test(p) && /\.(html|css|jsx?|tsx?|vue|svelte)$/.test(p))) {
+      const look = await reviewLook(ctx, { make: make, goal: goal + '\n\nThe latest change: ' + m.request, change: true });
+      if (look && look.polished) m.note = (m.note ? m.note + ' ' : '') + 'The reviewer fixed ' + plural(look.findings.length, 'thing') + ' it found in the look.';
+      else if (look && look.reverted) m.note = (m.note ? m.note + ' ' : '') + 'The reviewer\'s fix broke something, so it was undone.';
+      else if (look && look.note) m.note = (m.note ? m.note + ' ' : '') + look.note;
+    }
   } catch (e) {
     m.streaming = false;
     ws.files = snapshot.files; ws.order = snapshot.order; ws.drafts = {};
@@ -2072,6 +2124,7 @@ async function runPaper(ctx) {
     }
   }
   const P = msg.paper;
+  wakeTex();
   ctx.guardRequest = P.ask;   // the guardrails check the person's own words, not Forge's prompts
   chat.ws.docWriting = true;
   if (isCur(chat)) { setTab(chat, 'document'); if (window.innerWidth > 1000) $('#content').classList.remove('nows'); }
@@ -2097,7 +2150,7 @@ async function paperCall(ctx, system, prompt, o) {
     onStop: r => { ctx.stopReason = r; },
     onOpen: () => {},
     onInfo: (label, detail) => { if (st) { st.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, msg); } },
-    onModel: label => { msg.modelLabel = label; ctx.modelLabel = label; renderMsg(chat, msg); },
+    onModel: label => { msg.modelLabel = label; ctx.modelLabel = label; (ctx.usedModels || (ctx.usedModels = new Set())).add(label); renderMsg(chat, msg); },
     onNotice: t => endStep(ctx, addStep(ctx, { label: 'Switched model', detail: t }))
   });
   for await (const d of gen) {
@@ -2403,18 +2456,40 @@ async function paperEdit(ctx) {
   if (plan.abstract && !P.abstractDone) { P.abstract = ''; await paperAbstract(ctx); P.abstractDone = true; }
   P.venueChanged = false;
 }
+// What real PDFs taught about each venue's length (real pages / Forge's estimate, the last five), kept on this
+// device: the estimate shown before a PDF is made gets closer every time one is.
+const PAGE_CAL = 'forge.pageCal';
+function pageRatio(venueId) {
+  try { const l = (JSON.parse(localStorage.getItem(PAGE_CAL) || '{}') || {})[venueId] || []; return l.length ? l.reduce((a, b) => a + b, 0) / l.length : 1; } catch (e) { return 1; }
+}
+function learnPages(venueId, ratio) {
+  if (!(ratio > 0.5 && ratio < 2)) return;
+  try { const all = JSON.parse(localStorage.getItem(PAGE_CAL) || '{}') || {}; all[venueId] = (all[venueId] || []).concat(Math.round(ratio * 1000) / 1000).slice(-5); localStorage.setItem(PAGE_CAL, JSON.stringify(all)); } catch (e) { /* storage full or blocked */ }
+}
+// The length shown before the PDF exists: the whole paper, or the main text where the venue limits it.
+function pagesText(P, V) {
+  const n = V.pages ? P.pagesEst : (P.pagesTotal || P.pagesEst);
+  return n ? 'about ' + plural(Math.ceil(n), 'page') + (V.pages ? ' of ' + V.pages + ' before references' : '') : '';
+}
+// The PDF maker sleeps when nobody uses it: wake it when a paper starts, so its first PDF doesn't wait a minute.
+let texWoken = 0;
+function wakeTex() {
+  if (!catalog.tex || Date.now() - texWoken < 300000 || !hooks.api || !hooks.api.wakeTex) return;
+  texWoken = Date.now();
+  hooks.api.wakeTex().catch(() => {});
+}
 // The warnings a finished paper carries: what the gate suspects, the claims the author kept, and the length.
 function paperWarnings(P) {
   const V = VN.venueFor(P), found = IG.gateFindings(gateInput(P));
   const list = found.filter(f => f.level === 'suspected').concat(found.filter(f => f.level === 'confirmed'));
-  const pages = PA.pageEstimate(P, V);
-  return { findings: list, pages: pages, over: !!(V.pages && pages && pages > V.pages) };
+  const pages = PA.pageEstimate(P, V, { ratio: pageRatio(V.id) });
+  return { findings: list, pages: pages, total: PA.pageEstimate(P, V, { total: true, ratio: pageRatio(V.id) }), over: !!(V.pages && pages && pages > V.pages) };
 }
 function finishPaper(ctx) {
   const chat = ctx.chat, msg = ctx.msg, P = msg.paper, ws = chat.ws;
   P.stage = 'done';
   const w = paperWarnings(P);
-  P.findings = w.findings; P.pagesEst = w.pages;
+  P.findings = w.findings; P.pagesEst = w.pages; P.pagesTotal = w.total;
   msg.text = PA.assemblePaper(Object.assign({}, P, { venue: VN.venueFor(P) }));
   const order = PA.refsInOrder(P);
   ws.doc = msg.text; ws.docWriting = false; ws.outFrom = msg.id;
@@ -2430,9 +2505,8 @@ function paperInfoHTML(m) {
   if (!P || !P.outline) return '';
   const V = VN.venueFor(P), cited = PA.refsInOrder(P).cited.length, bits = [];
   const st = pdfOf(m), real = st && st.state === 'ready' && !st.stale && st.exact ? st.pages : 0;
-  const over = V.pages && (real || P.pagesEst) > V.pages;
-  bits.push(ic('doc') + '<span>' + esc(V.name) + (real ? ' · ' + plural(real, 'page') + (V.pages ? ' of ' + V.pages : '') + ' in the PDF'
-    : P.pagesEst ? ' · about ' + plural(Math.ceil(P.pagesEst), 'page') + (V.pages ? ' of ' + V.pages : '') : '') + '</span>');
+  const over = V.pages && P.pagesEst > V.pages;   // the limit counts the main text; the PDF's pages include the references
+  bits.push(ic('doc') + '<span>' + esc(V.name) + (real ? ' · ' + plural(real, 'page') + ' in the PDF, references included' : pagesText(P, V) ? ' · ' + pagesText(P, V) : '') + '</span>');
   if (P.review) {
     const kept = (P.rounds || []).filter((r, i) => i > 0 && r.kept).length;
     bits.push(ic('check') + '<span>Reviewer score <b>' + Math.round(P.review.score) + '</b> · ' + esc(PA.band(P.review.score)) + (kept ? ' · ' + plural(kept, 'revision') + ' kept' : '') + '</span>');
@@ -2459,7 +2533,7 @@ function paperInfoHTML(m) {
 function paperCardHTML(m) {
   const P = m.paper, o = m.output, V = VN.venueFor(P), st = pdfOf(m), id = m.id;
   const ready = st && st.state === 'ready' && !st.stale, making = st && st.state === 'making';
-  const pages = ready ? (st.exact ? '' : 'about ') + plural(st.pages, 'page') : P.pagesEst ? 'about ' + plural(Math.ceil(P.pagesEst), 'page') : '';
+  const pages = ready ? (st.exact ? '' : 'about ') + plural(st.pages, 'page') : pagesText(P, V);
   const meta = ['Paper', V.name, pages, o.words.toLocaleString() + ' words'].filter(Boolean).join(' · ');
   const btn = (cls, act, icon, label, extra) => '<button class="btn ' + cls + '" data-act="' + act + '" data-id="' + id + '"' + (extra || '') + '>' + icon + '<span>' + label + '</span></button>';
   const small = (act, fmt, label) => '<button class="mini ghost" data-act="' + act + '" data-id="' + id + '"' + (fmt ? ' data-fmt="' + fmt + '"' : '') + '>' + ic(act === 'out-open' ? 'panelR' : 'download') + ' ' + label + '</button>';
@@ -2535,8 +2609,22 @@ function pdfProject(P) {
   const files = Object.assign({ 'paper.tex': all['paper.tex'], 'refs.bib': all['refs.bib'] }, pre.files);
   return { files: files, exact: pre.exact, key: texKey(files) };
 }
+// A PDF kept in this browser from an earlier visit (engine/pdfstore.js) comes back without compiling again.
+const pdfLooked = new Set();
+function restorePdf(m) {
+  if (!m || !m.paper || !m.paper.outline || paperPdfs.has(m.id) || pdfLooked.has(m.id)) return;
+  pdfLooked.add(m.id);
+  const proj = pdfProject(m.paper);
+  getPdf(proj.key).then(row => {
+    if (!row || paperPdfs.has(m.id)) return;
+    paperPdfs.set(m.id, { state: 'ready', key: proj.key, exact: row.exact !== false, blob: row.blob, url: URL.createObjectURL(row.blob), pages: row.pages || 0, seconds: row.seconds || 0, problems: row.problems || [], kept: true });
+    const chat = S.chats.find(c => c.messages.includes(m));
+    if (chat && isCur(chat)) { renderMsg(chat, m); if (chat.ws.tab === 'pdf') renderWorkspace(); }
+  });
+}
 function pdfOf(m) {
   const st = m && paperPdfs.get(m.id);
+  if (!st) restorePdf(m);
   if (!st || !m.paper || !m.paper.outline) return null;
   if (st.state !== 'making') st.stale = st.key !== pdfProject(m.paper).key;
   return st;
@@ -2556,13 +2644,28 @@ function makePaperPdf(chat, m, again) {
   const redraw = () => { if (!isCur(chat)) return; renderMsg(chat, m); if (chat.ws.tab === 'pdf') renderWorkspace(); };
   const tick = setInterval(() => { const el = document.getElementById('pdfWait'); if (el) el.textContent = Math.round((Date.now() - st.started) / 1000) + 's'; }, 1000);
   redraw();
-  st.wait = (hooks.api && hooks.api.paperPdf ? hooks.api.paperPdf(proj.files) : Promise.reject(new Error('This app can\'t reach the PDF maker.'))).then(r => {
+  const compile = async () => {
+    // Made before, in this browser: no need to wait for the PDF maker ("Make again" always compiles).
+    const kept = again ? null : await getPdf(proj.key);
+    if (kept) return { ok: true, kept: kept };
+    if (!hooks.api || !hooks.api.paperPdf) throw new Error('This app can\'t reach the PDF maker.');
+    return hooks.api.paperPdf(proj.files);
+  };
+  st.wait = compile().then(r => {
+    if (r.kept) {
+      Object.assign(st, { blob: r.kept.blob, url: URL.createObjectURL(r.kept.blob), pages: r.kept.pages || 0, seconds: r.kept.seconds || 0, problems: r.kept.problems || [], state: 'ready', kept: true });
+      return;
+    }
     st.problems = r.problems || []; st.seconds = r.seconds;
     if (r.ok && r.pdf) {
       const bin = atob(r.pdf), bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       st.blob = new Blob([bytes], { type: 'application/pdf' }); st.url = URL.createObjectURL(st.blob);
       st.pages = r.pages || 0; st.state = 'ready';
+      putPdf({ key: proj.key, blob: st.blob, pages: st.pages, seconds: st.seconds || 0, exact: proj.exact, problems: st.problems });
+      // A real page count teaches the estimate for this venue (only from the venue's real layout).
+      const V = VN.venueFor(P), est = proj.exact && st.pages ? PA.pageEstimate(P, V, { total: true }) : 0;
+      if (est) learnPages(V.id, st.pages / est);
     } else { st.state = 'failed'; st.latex = true; st.message = r.message || 'LaTeX stopped with an error.'; }
   }, e => { st.state = 'failed'; st.latex = false; st.message = (e && e.message) || String(e); }).then(() => {
     clearInterval(tick);
@@ -2670,7 +2773,7 @@ function runCardHTML(chat, m) {
     const live = running && x.status === 'running';
     const icon = live ? '<span class="spin"></span>' : x.status === 'done' ? ic('check') : x.status === 'failed' ? ic('x') : '<span class="rc-num">' + (i + 1) + '</span>';
     return '<li class="rc-step ' + (live ? 'running' : x.status) + '"><span class="rc-ic">' + icon + '</span><div class="rc-body"><div class="rc-t">' + esc(x.title) + '</div>' +
-      (x.summary ? '<div class="rc-d">' + esc(x.summary) + '</div>' : '') +
+      (x.summary ? '<div class="rc-d">' + inlineMd(x.summary.replace(/<<<[^>\n]*>>>/g, '').trim()) + '</div>' : '') +
       (x.files && x.files.length ? '<div class="rc-files">' + x.files.slice(0, 6).map(p => '<button class="fchip sm" data-act="open-file" data-f="' + esc(p) + '" title="' + esc(p) + '">' + esc(p.split('/').pop()) + '</button>').join('') + (x.files.length > 6 ? '<span class="rc-more">+' + (x.files.length - 6) + '</span>' : '') + '</div>' : '') +
       (x.note ? '<div class="rc-d warn">' + esc(x.note) + '</div>' : '') + '</div></li>';
   }).join('') + '</ol>';
@@ -2834,13 +2937,20 @@ function resume(id) {
 function fmtDur(ms) { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's'; }
 
 // ---------------------------------------------------------------- rendering: chat
-function renderAll() { renderHistory(); renderTop(); renderMessages(); renderWorkspace(); }
-// The sidebar has two lists: Projects (Code chats: an app with its files and folders) and Chats (Agent
-// chats: research, slides, documents and spreadsheets). It shows only the list for the mode you are in,
-// newest first; the Agent / Code switch at the top changes which list you see.
+function renderAll() {
+  renderHistory(); renderTop(); renderMessages(); renderWorkspace();
+  const c = cur();
+  if (c && c.mode === 'code') prefetchPreview(c.ws);
+  if (c && isPaper(c)) wakeTex();
+}
+// The sidebar has three lists: Projects (Code chats: an app with its files and folders), Chats (Agent chats:
+// research, slides, documents and spreadsheets) and Papers (Paper mode). It shows only the list for the mode
+// you are in, newest first; the Agent / Paper / Code switch at the top changes which list you see. A paper is
+// saved as an Agent chat whose workspace says paper, so the lists go by chatKind, not by the saved mode.
 const HISTORY_GROUPS = [
-  { mode: 'code', label: 'Projects', add: 'New project', empty: 'Apps and sites you build in Code mode, with their files and folders.' },
-  { mode: 'agent', label: 'Chats', add: 'New chat', empty: 'Research, slides, documents and spreadsheets from Agent mode.' }
+  { mode: 'code', label: 'Projects', add: 'New project', one: 'project', empty: 'Apps and sites you build in Code mode, with their files and folders.' },
+  { mode: 'agent', label: 'Chats', add: 'New chat', one: 'chat', empty: 'Research, slides, documents and spreadsheets from Agent mode.' },
+  { mode: 'paper', label: 'Papers', add: 'New paper', one: 'paper', empty: 'Research papers you write in Paper mode, with their references and figures.' }
 ];
 // ---------------------------------------------------------------- share (view only, by email)
 // The owner gives people access by email and sends them the link themselves (Forge sends no email). The link
@@ -3360,31 +3470,31 @@ async function keepChat(id) {
 function renderHistory() {
   if (renaming && document.contains(renaming)) return;   // redrawn when the rename ends
   const item = c => {
-    const title = c.mode === 'code' && c.title === 'New chat' ? 'New project' : c.title, mine = mineChat(c);
+    const title = c.title === 'New chat' && c.mode === 'code' ? 'New project' : c.title === 'New chat' && isPaper(c) ? 'New paper' : c.title, mine = mineChat(c);
     return '<div class="hitem ' + (c.id === S.cur ? 'on' : '') + (mine ? '' : ' shared') + '" data-act="chat" data-id="' + c.id + '" title="' + esc(title + (mine ? '' : ' · ' + c.owner)) + '">' +
       (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : isPaper(c) ? 'book' : 'sparkles')) +
       '<span class="t">' + esc(title) + (mine ? '' : '<small>' + esc(c.owner || '') + (c.readOnly ? ' · view only' : '') + '</small>') + '</span>' + (mine ? soonHTML(c) +
       '<button class="hmore" data-act="row-menu" data-id="' + c.id + '" title="Rename, share or delete" aria-label="More for ' + esc(title) + '" aria-haspopup="menu" aria-expanded="false">' + ic('more') + '</button>' : '') + '</div>';
   };
-  const code = cur().mode === 'code', g = HISTORY_GROUPS[code ? 0 : 1];
+  const kind = chatKind(cur()), code = kind === 'code', g = HISTORY_GROUPS.find(x => x.mode === kind) || HISTORY_GROUPS[1];
   const known = new Set(S.teams.map(t => t.id));
   const inTeam = c => (c.teams || []).some(id => known.has(id));
-  const list = S.chats.filter(c => (c.mode === 'code') === code && !inTeam(c));
+  const list = S.chats.filter(c => chatKind(c) === kind && !inTeam(c));
   // Teams and "Shared with me" come first: your own list grows long, and these would drop out of sight below it.
   const teamsHTML = S.teams.map(t => {
-    const items = S.chats.filter(c => (c.mode === 'code') === code && (c.teams || []).includes(t.id));
+    const items = S.chats.filter(c => chatKind(c) === kind && (c.teams || []).includes(t.id));
     return '<section class="hgroup team" aria-label="Team ' + esc(t.name) + '"><div class="side-label hg-head"><span class="hg-team">' + ic('users') + esc(t.name) + '</span>' +
       (items.length ? '<span class="hg-n">' + items.length + '</span>' : '') +
       '<button class="hg-add" data-act="team-open" data-id="' + t.id + '" title="Team members and invite" aria-label="Open team ' + esc(t.name) + '">' + ic('chevR') + '</button></div>' +
-      (items.length ? items.map(item).join('') : '<p class="hg-empty" title="Open a ' + (code ? 'project' : 'chat') + ', press Share and pick this team.">Nothing shared yet. Use Share on a ' + (code ? 'project' : 'chat') + '.</p>') + '</section>';
+      (items.length ? items.map(item).join('') : '<p class="hg-empty" title="Open a ' + g.one + ', press Share and pick this team.">Nothing shared yet. Use Share on a ' + g.one + '.</p>') + '</section>';
   }).join('');
   $('#history').innerHTML = teamsHTML + sharedGroupHTML(code) +
     '<section class="hgroup" aria-label="' + g.label + '"><div class="side-label hg-head"><span>' + g.label + '</span>' +
     (list.length ? '<span class="hg-n">' + list.length + '</span>' : '') +
-    '<button class="hg-add" data-act="new-chat" data-mode="' + (code ? g.mode : chatKind(cur())) + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
+    '<button class="hg-add" data-act="new-chat" data-mode="' + g.mode + '" title="' + g.add + '" aria-label="' + g.add + '">' + ic('plus') + '</button></div>' +
     (list.length ? list.map(item).join('') : '<p class="hg-empty">' + g.empty + '</p>') +
-    (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + (code ? 'Projects' : 'Chats') + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>';
-  const nb = $('.newchat'); if (nb) nb.innerHTML = ic('plus') + (code ? 'New project' : 'New chat');
+    (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + g.label + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>';
+  const nb = $('.newchat'); if (nb) nb.innerHTML = ic('plus') + g.add;
   const of = $('.side-folder'); if (of) of.hidden = !code;   // Windows app: Open folder is for Code projects only
 }
 function renderTop() {
@@ -3657,13 +3767,13 @@ function renderPalette() {
   const q = $('#palQ').value, words = palWords(q);
   PAL.hits = palSearch(q);
   PAL.sel = Math.min(PAL.sel, Math.max(0, PAL.hits.length - 1));
-  const mode = h => h.kind === 'chat' ? h.c.mode : h.mode;
+  const mode = h => h.kind === 'chat' ? chatKind(h.c) : h.mode;   // a paper is its own kind (chatKind)
   $('#palList').innerHTML = (words.length ? '' : '<div class="pal-label">Recent</div>') + (PAL.hits.length ? PAL.hits.map((h, i) =>
     '<div class="pal-item' + (i === PAL.sel ? ' on' : '') + '" role="option" id="pal' + i + '" data-i="' + i + '" aria-selected="' + (i === PAL.sel) + '">' +
-      '<span class="pal-ic">' + ic(h.kind === 'shared' ? 'users' : mode(h) === 'code' ? 'code' : 'sparkles') + '</span>' +
+      '<span class="pal-ic">' + ic(h.kind === 'shared' ? 'users' : mode(h) === 'code' ? 'code' : mode(h) === 'paper' ? 'book' : 'sparkles') + '</span>' +
       '<span class="pal-t"><span class="pal-name">' + palMark(h.title, words) + '</span>' +
       (h.snippet ? '<span class="pal-snip">' + palMark(h.snippet, words) + '</span>' : '') + '</span>' +
-      '<span class="pal-meta">' + (h.sub ? '<span>' + esc(h.sub) + '</span>' : '') + '<em>' + (mode(h) === 'code' ? 'Project' : 'Chat') + '</em></span></div>').join('')
+      '<span class="pal-meta">' + (h.sub ? '<span>' + esc(h.sub) + '</span>' : '') + '<em>' + (mode(h) === 'code' ? 'Project' : mode(h) === 'paper' ? 'Paper' : 'Chat') + '</em></span></div>').join('')
     : '<div class="pal-empty">' + (words.length ? 'Nothing matches <b>' + esc(q) + '</b>. Try fewer words.' : 'No projects or chats yet.') + '</div>');
   $('#palCount').textContent = words.length ? (PAL.hits.length === 40 ? '40+' : PAL.hits.length) + (PAL.hits.length === 1 ? ' result' : ' results') : '';
   $('#palQ').setAttribute('aria-activedescendant', PAL.hits.length ? 'pal' + PAL.sel : '');
@@ -3796,9 +3906,17 @@ function updateComposer() {
   let hint;
   const cs = m.mode === 'platform' ? costState() : null;
   if (cs && cs.level) hint = ic('alert') + '<span class="hint-' + cs.level + '" title="' + esc(costText(cs)) + '">' + esc(costText(cs)) + '</span>';
+  else if (restingText(platformEntry(m))) {
+    // The chosen model failed lately: say why, and which model answers meanwhile.
+    const pe = platformEntry(m), pm = catalog.platform.models || [];
+    const rest = pm.filter(x => x !== pe && !restingText(x)), next = (chat.mode === 'code' ? bySize(rest) : rest)[0];
+    const text = pe.name + ' ' + (pe.resting.reason || 'failed lately') + (pe.resting.until ? ' (back at ' + clock(pe.resting.until) + ')' : '') + (next ? ', so Forge Cloud uses ' + next.name + ' meanwhile.' : '.');
+    hint = ic('alert') + '<span class="hint-warn" title="' + esc(text) + '">' + esc(text) + '</span>';
+  }
   else if (chat.mode === 'code' && isSmallForCode(m)) {
-    // A small model builds plain, fragile apps: say so, and offer a bigger one when there is one.
-    const better = modelList().find(x => x.live && x.mode !== 'mock' && modelTier(x) === 'large') || modelList().find(x => x.live && x.mode !== 'mock' && !isSmallForCode(x));
+    // A small model builds plain, fragile apps: say so, and offer a bigger one when there is one (not one that is resting).
+    const ok = x => x.live && x.mode !== 'mock' && !restingText(platformEntry(x));
+    const better = modelList().find(x => ok(x) && modelTier(x) === 'large') || modelList().find(x => ok(x) && !isSmallForCode(x));
     const text = (m.menuName || m.name) + ' is a small model, so apps it builds look basic.';
     hint = ic('alert') + '<span class="hint-warn" title="' + esc(text + ' A bigger model builds better apps.') + '">' + esc(text) + '</span>' +
       (better ? '<button class="hint-link" data-act="pick-model" data-id="' + esc(better.id) + '">Use ' + esc(better.menuName || better.name) + '</button>' : '');
@@ -4113,9 +4231,35 @@ function runPreview(chat) {
 
 // The browser preview (plan section 9.3): sandboxed, without allow-same-origin. Errors come back by postMessage.
 let pvSeq = 0;
+// What the app saved in the preview (its localStorage and the sample backend's data), kept on this device for
+// the project so a reload keeps it; the Clear button starts it fresh. Capped, so one app can't fill the browser's storage.
+const PV_STORE_MAX = 150000;
+const hasPvData = ws => !!(ws.pvStore && Object.keys(ws.pvStore).some(k => ws.pvStore[k] && Object.keys(ws.pvStore[k]).length));
+function keepPvData(chat, key, value) {
+  const ws = chat.ws, next = Object.assign({}, ws.pvStore || {}, { [key]: value });
+  let size = 0;
+  try { size = JSON.stringify(next).length; } catch (e) { return; }
+  if (size > PV_STORE_MAX) { if (!PV.toldBig) { PV.toldBig = true; toast('The app saved too much data to keep between reloads'); } return; }
+  ws.pvStore = next;
+  const b = $('#pvClear'); if (b) b.hidden = !hasPvData(ws);
+  scheduleSave();
+}
+// The preview's packages come inline from Forge's page (engine/vendor.js); one not ready in 20 seconds is
+// loaded by the page itself. The screenshot library goes in the same way when it is ready.
+function previewOpts(ws) {
+  return { packages: urls => inlinePackages(urls, 20000), saved: ws.pvStore || null, shotLib: inlinedPackage(SHOT_LIB) || SHOT_LIB };
+}
+/** Download what a project's preview needs before it is first shown (once per package in a visit). */
+const pvAsked = new Set();
+function prefetchPreview(ws) {
+  if (!ws || !ws.files) return;
+  const urls = packageUrls(ws.files).concat([SHOT_LIB]).filter(u => !pvAsked.has(u));
+  urls.forEach(u => pvAsked.add(u));
+  if (urls.length) prefetchPackages(urls);
+}
 function renderPreview(body, chat) {
   const ws = chat.ws, entry = findEntry(ws.files);
-  ws.pvErrors = []; ws.pvMock = false; ws.pvWatched = false; PV.ready = false;
+  ws.pvErrors = []; ws.pvMock = false; ws.pvWatched = false; PV.ready = false; PV.started = false; PV.building = false;
   if (!entry) {
     body.innerHTML = emptyPane('eye', 'Nothing to preview yet', ws.order.length ? 'This project has no index.html, so there is no page to show here.' + (chat.readOnly ? '' : ' The Run tab shows how to run it on your computer.') : 'Ask the agent to build an app and its frontend runs here.');
     return;
@@ -4126,14 +4270,20 @@ function renderPreview(body, chat) {
     '<button class="icon-btn sm ' + (ws.device !== 'mobile' ? 'on' : '') + '" data-act="pv-device" data-d="desktop" title="Desktop view" aria-label="Desktop view">' + ic('monitor') + '</button>' +
     '<button class="icon-btn sm ' + (ws.device === 'mobile' ? 'on' : '') + '" data-act="pv-device" data-d="mobile" title="Phone view" aria-label="Phone view">' + ic('phone') + '</button>' +
     '<button class="icon-btn sm" data-act="pv-open" title="Open in a new tab" aria-label="Open in a new tab">' + ic('external') + '</button>' +
+    '<button class="icon-btn sm" data-act="pv-clear" id="pvClear" title="Clear the data the app saved here, so it starts fresh" aria-label="Clear the app\'s saved data"' + (hasPvData(ws) ? '' : ' hidden') + '>' + ic('trash') + '</button>' +
     '<button class="icon-btn sm" data-act="dl-zip" title="Download the project as a ZIP" aria-label="Download ZIP">' + ic('download') + '</button></div>' +
     '<div class="frame-wrap ' + (ws.device === 'mobile' ? 'mobile' : '') + '" id="frameWrap"><iframe id="pv" title="App preview" sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe></div>' +
     '<div class="pv-bar" id="pvBar" hidden></div></div>';
-  $('#pv').srcdoc = LOADING_PAGE;   // not a white frame while the page is built
+  // Not a white frame while the page is built. The first React preview downloads React once (engine/vendor.js).
+  const pkgs = packageUrls(ws.files), fresh = pkgs.some(u => !inlinedPackage(u));
+  $('#pv').srcdoc = fresh ? loadingPage('Getting React ready for the preview. This happens once, then previews start at once.') : LOADING_PAGE;
   const seq = ++pvSeq;
-  bundlePreview(ws.files).then(r => {
+  PV.building = true;
+  bundlePreview(ws.files, previewOpts(ws)).catch(e => ({ kind: 'error', html: loadingPage('The preview could not be built: ' + ((e && e.message) || e)) })).then(r => {
     const old = $('#pv');
-    if (seq !== pvSeq || !old) return;
+    if (seq !== pvSeq) return;
+    PV.building = false; PV.bundled = r.kind === 'bundled';
+    if (!old) return;
     const k = $('#pvKind');
     if (k) k.textContent = r.kind === 'bundled' ? '· compiled in your browser' : r.backend ? '· frontend only' : '';
     // The page goes into a fresh frame, written once: a second srcdoc in the same frame can leave
@@ -4149,8 +4299,12 @@ function onPreviewMessage(e) {
   if (!d || d.forgePreview !== 1 || !f || e.source !== f.contentWindow) return;
   const chat = cur(), ws = chat.ws;
   if (d.type === 'ready') { PV.ready = true; return; }
-  if (d.type === 'started') return;
+  if (d.type === 'started') { PV.started = true; return; }
   if (d.type === 'watched') { ws.pvWatched = true; return; }
+  // The app drew after the watcher took it for blank (a slow start): that error was wrong.
+  if (d.type === 'recovered') { PV.started = true; ws.pvErrors = ws.pvErrors.filter(x => !/^The page is blank/.test(x.text)); updatePvBar(chat); return; }
+  if (d.type === 'store') { if (d.area === 'local' || d.area === 'session') keepPvData(chat, d.area, d.data && typeof d.data === 'object' ? d.data : {}); return; }
+  if (d.type === 'mockdb') { if (d.db && typeof d.db === 'object') keepPvData(chat, 'mock', { db: d.db, seq: +d.seq || 1 }); return; }
   if (d.type === 'shot') return;   // takeShot() listens for its own answer
   if (d.type === 'audit') { ws.pvAudit = Array.isArray(d.issues) ? d.issues.slice(0, 12).map(x => String(x).slice(0, 500)) : []; return; }
   if (d.type === 'mock') { ws.pvMock = true; updatePvBar(chat); return; }
@@ -4189,7 +4343,7 @@ function openPreviewTab(chat) {
   const onMsg = e => { if (e.source === w && e.origin === location.origin && e.data && e.data.forgeWrapperReady) { ready = true; deliver(); } };
   const timer = setTimeout(finish, 20000);
   window.addEventListener('message', onMsg);
-  bundlePreview(chat.ws.files).then(r => { html = r.html; deliver(); });
+  bundlePreview(chat.ws.files, previewOpts(chat.ws)).then(r => { html = r.html; deliver(); }, () => finish());
 }
 
 // The Run tab: how to run the project on a computer, the checks, and a box to paste an error.
@@ -4370,9 +4524,9 @@ function deleteChat(id) {
   const c = S.chats[i];
   if (c.running) c.running.cancel();
   S.chats.splice(i, 1);
-  // Deleting the one on screen opens the next one of the same kind (or a new one), so you stay in Agent or Code.
-  if (S.cur === id) { const next = S.chats.find(x => x.mode === c.mode && mineChat(x)) || createChat(c.mode); S.cur = next.id; }
-  renderAll(); scheduleSave(); toast(c.mode === 'code' ? 'Project deleted' : 'Chat deleted');
+  // Deleting the one on screen opens the next one of the same kind (or a new one), so you stay in Agent, Paper or Code.
+  if (S.cur === id) { const k = chatKind(c), next = S.chats.find(x => chatKind(x) === k && mineChat(x)) || createChat(k); S.cur = next.id; }
+  renderAll(); scheduleSave(); toast(chatKind(c) === 'code' ? 'Project deleted' : isPaper(c) ? 'Paper deleted' : 'Chat deleted');
 }
 // Switching mode goes to an empty chat of that mode if there is one (and drops the empty one you
 // leave), so going back and forth doesn't pile up empty chats.
@@ -4932,6 +5086,7 @@ function onClick(e) {
     case 'run': runPreview(chat); break;
     case 'copy-file': copyText(fileText(ws, ws.active)); break;
     case 'pv-refresh': ws.previewKey++; renderWorkspace(); break;
+    case 'pv-clear': ws.pvStore = null; ws.previewKey++; scheduleSave(); renderWorkspace(); toast('The app starts fresh, with no saved data'); break;
     case 'pv-device': ws.device = t.dataset.d; $('#frameWrap').classList.toggle('mobile', ws.device === 'mobile'); $$('[data-act="pv-device"]').forEach(b => b.classList.toggle('on', b.dataset.d === ws.device)); scheduleSave(); break;
     case 'pv-open': openPreviewTab(chat); break;
     case 'slide': ws.slideIdx = +t.dataset.i; renderWorkspace(); break;

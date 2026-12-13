@@ -198,10 +198,9 @@ def _mock_agent(system: str, prompt: str) -> str | None:
             return (f"<<<FILE path=\"README.md\">>>\n# {goal}\n\nMade with Forge.\n\n## Run it\n\n"
                     "Open `frontend/index.html` in your browser. Nothing to install.\n<<<END FILE>>>\n\nWrote the README.")
         if n == 1:
-            return ("<<<EDIT path=\"frontend/src/App.jsx\">>>\n<<<SEARCH>>>\n      <h1>My list</h1>\n<<<REPLACE>>>\n"
-                    f"      <h1>{_jsx_safe(goal)}</h1>\n"
-                    "      <p className=\"muted\">{items.filter(i => !i.done).length} left to do</p>\n<<<END EDIT>>>\n\n"
-                    "The heading now shows the app name and how many items are left.")
+            return ("<<<EDIT path=\"frontend/src/App.jsx\">>>\n<<<SEARCH>>>\n          My list\n        </a>\n<<<REPLACE>>>\n"
+                    f"          {_jsx_safe(goal[:40])}\n        </a>\n<<<END EDIT>>>\n\n"
+                    "The sidebar now shows the app name; the page already shows how many items are left.")
         if n == 2:
             return ("<<<EDIT path=\"backend/app.js\">>>\n<<<SEARCH>>>\n  app.get('/api/health', (req, res) => res.json({ status: 'ok' }));\n"
                     "<<<REPLACE>>>\n  app.get('/api/health', (req, res) => res.json({ status: 'ok' }));\n\n"

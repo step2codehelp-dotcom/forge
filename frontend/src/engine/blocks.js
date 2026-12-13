@@ -39,6 +39,8 @@ export function cleanPath(p) {
   s = s.replace(/\/{2,}/g, '/');
   if (!s || s.length > 300 || /^[a-zA-Z]:/.test(s)) return null;
   if (s.split('/').some(part => part === '..' || part === '.' || part === '')) return null;
+  // Every part needs a letter or digit: "..." or "-" is a model's slip, not a file.
+  if (s.split('/').some(part => !/[\p{L}\p{N}]/u.test(part))) return null;
   if (/[\u0000-\u001f<>|"*?]/.test(s)) return null;
   return s;
 }
@@ -82,7 +84,8 @@ function trimPartialMarker(s) {
 }
 // Drop ``` fence lines left around blocks in the prose.
 function tidyProse(s) {
-  return s.replace(/^[ \t]*```[\w.+-]*[ \t]*$/gm, '').replace(/\n{3,}/g, '\n\n');
+  // Fences and stray block markers (a model's extra <<<END FILE>>>) are not prose.
+  return s.replace(/^[ \t]*```[\w.+-]*[ \t]*$/gm, '').replace(/^[ \t]*<<<[ \t]*[A-Z][A-Z ]*[^\n>]*>>>[ \t]*$/gm, '').replace(/\n{3,}/g, '\n\n');
 }
 
 /**

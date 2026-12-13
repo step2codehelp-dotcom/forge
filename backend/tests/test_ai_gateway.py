@@ -194,9 +194,48 @@ def test_forge_cloud_falls_back_and_rests_busy_models(client, user, fake, cfg):
     assert starts == ["hosted_vllm/busy-model", "hosted_vllm/good-model"]
     assert any(e["type"] == "notice" for e in events)
     assert events[-1]["type"] == "done" and events[-1]["quota"]["used"] == 1
-    # The busy model is skipped until its Retry-After passes.
+    # The note says why and which model took over, not just "busy".
+    note = next(e for e in events if e["type"] == "notice")
+    assert note["code"] == "rate_limited" and note["next"] == "good-model"
+    assert note["text"] == "busy-model is getting too many requests, so Forge Cloud switched to good-model."
+    # The busy model is skipped until its Retry-After passes, and the model list shows it resting.
+    models = client.get("/api/ai/models", headers=user).json()["platform"]["models"]
+    assert models[0]["resting"]["code"] == "rate_limited" and models[0]["resting"]["until"]
+    assert "resting" not in models[1]
     events = stream(client, user, mode="platform", prompt="hello again")
     assert [e["model"] for e in events if e["type"] == "start"] == ["hosted_vllm/good-model"]
+    note = next(e for e in events if e["type"] == "notice")
+    assert note["text"].startswith("busy-model is getting too many requests (back in about ")
+    assert note["text"].endswith(", so Forge Cloud is using good-model.")
+
+
+def test_a_used_up_model_is_named_as_used_up(client, user, fake, cfg):
+    cfg(platform_models="hosted_vllm/spent-model,hosted_vllm/good-model", vllm_base_url=fake + "/v1")
+    events = stream(client, user, mode="platform", prompt="hello")
+    note = next(e for e in events if e["type"] == "notice")
+    assert note["code"] == "quota_exceeded" and "has used up its quota" in note["text"]
+
+
+def test_code_mode_falls_back_to_the_biggest_models_first(client, user, fake, cfg):
+    from app.ai import registry
+    assert registry.model_tier("openrouter/nvidia/nemotron-3-nano-30b-a3b:free") == "small"
+    assert registry.model_tier("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free") == "large"
+    assert registry.model_tier("openrouter/deepseek/deepseek-chat") == "large"
+    assert registry.model_tier("openrouter/google/gemma-4-31b-it:free") == "standard"
+    cfg(platform_models="hosted_vllm/busy-coder,hosted_vllm/tiny-nano,hosted_vllm/gemma-4-31b,hosted_vllm/qwen3-coder-480b",
+        vllm_base_url=fake + "/v1")
+    sizes = [m["size"] for m in client.get("/api/ai/models", headers=user).json()["platform"]["models"]]
+    assert sizes == ["standard", "small", "standard", "large"]
+    events = stream(client, user, mode="platform", model="hosted_vllm/busy-coder", purpose="code", prompt="build")
+    # The chosen model first; after it the large one, then standard, and the small one last.
+    assert [e["model"] for e in events if e["type"] == "start"] == ["hosted_vllm/busy-coder", "hosted_vllm/qwen3-coder-480b"]
+    from app.ai import limits
+    from app.routers.ai import _platform_targets
+    limits.cooldowns.clear()
+    # "Auto" in Code mode starts with the biggest model.
+    assert [t.model for t in _platform_targets("auto", "code")] == [
+        "hosted_vllm/qwen3-coder-480b", "hosted_vllm/busy-coder", "hosted_vllm/gemma-4-31b", "hosted_vllm/tiny-nano"]
+    assert [t.model for t in _platform_targets("auto", "chat")][0] == "hosted_vllm/busy-coder", "other purposes keep the admin's order"
 
 
 def test_art_director_sends_the_screenshot_only_to_models_that_can_see(client, user, fake, cfg):

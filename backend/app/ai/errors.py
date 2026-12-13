@@ -8,6 +8,16 @@ from email.utils import parsedate_to_datetime
 CODES = ("quota_exceeded", "rate_limited", "auth_failed", "model_not_found", "provider_down",
          "context_too_long", "content_refused", "network", "maintenance", "not_allowed")
 
+# Why a Forge Cloud model was passed over, for the note the app shows ("DeepSeek has used up its quota, so...").
+WHY_SKIPPED = {
+    "quota_exceeded": "has used up its quota",
+    "rate_limited": "is getting too many requests",
+    "auth_failed": "did not accept the server's API key",
+    "model_not_found": "is not available from its provider",
+    "provider_down": "is not answering",
+    "network": "could not be reached",
+}
+
 # Errors where trying the next Forge Cloud model can help.
 FALLBACK_CODES = {"quota_exceeded", "rate_limited", "provider_down", "network", "model_not_found", "auth_failed"}
 

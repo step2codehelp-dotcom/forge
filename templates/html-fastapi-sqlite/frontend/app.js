@@ -1,5 +1,8 @@
 // Talks to the FastAPI backend under /api.
 const $ = id => document.getElementById(id);
+const VIEW_TITLES = { all: 'All items', open: 'To do', done: 'Done' };
+let items = [];
+let view = 'all';
 
 async function request(path, options = {}) {
   const res = await fetch('/api' + path, {
@@ -15,6 +18,8 @@ async function request(path, options = {}) {
 function showError(message) {
   $('errorText').textContent = message;
   $('error').hidden = !message;
+  $('statusDot').className = message ? 'dot err' : 'dot ok';
+  $('statusText').textContent = message ? 'Server not reachable' : 'Saved in your database';
 }
 
 /** "Added 3 days ago" from SQLite's "YYYY-MM-DD HH:MM:SS" (UTC). */
@@ -34,13 +39,37 @@ async function act(work) {
   }
 }
 
-function render(items) {
+function render() {
+  const open = items.filter(i => !i.done).length, done = items.length - open;
+  const count = { all: items.length, open, done };
+  $('summary').textContent = items.length ? `${open} to do · ${done} done` : 'Start by adding something below';
+  $('statAll').textContent = items.length;
+  $('statOpen').textContent = open;
+  $('statDone').textContent = done;
+  const share = items.length ? done / items.length : 0;
+  $('meter').style.setProperty('--v', share);
+  $('meter').setAttribute('aria-label', Math.round(share * 100) + '% done');
+  $('viewTitle').textContent = VIEW_TITLES[view];
+  for (const b of document.querySelectorAll('#views [data-view]')) {
+    const on = b.dataset.view === view;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
+  for (const c of document.querySelectorAll('[data-count]')) c.textContent = count[c.dataset.count];
+
+  const q = $('search').value.trim().toLowerCase();
+  const shown = items.filter(i => (view === 'open' ? !i.done : view === 'done' ? i.done : true) && (!q || i.title.toLowerCase().includes(q)));
+  const [emptyTitle, emptyText] = !items.length ? ['Nothing here yet', 'Add your first item above. It is saved in your database.']
+    : q ? ['No matches', `Nothing matches “${$('search').value.trim()}”. Try another word.`]
+    : view === 'done' ? ['Nothing done yet', 'Tick an item when you finish it and it shows up here.']
+      : ['All done', 'Every item is ticked off.'];
+  $('emptyTitle').textContent = emptyTitle;
+  $('emptyText').textContent = emptyText;
+  $('empty').hidden = shown.length > 0;
+
   const list = $('items');
   list.replaceChildren();
-  $('empty').hidden = items.length > 0;
-  const open = items.filter(i => !i.done).length;
-  $('summary').textContent = items.length ? `${open} to do · ${items.length - open} done` : 'Start by adding something below';
-  for (const item of items) {
+  for (const item of shown) {
     const li = document.createElement('li');
     li.className = item.done ? 'done' : '';
     const label = document.createElement('label');
@@ -72,7 +101,8 @@ function render(items) {
 
 async function load() {
   try {
-    render(await request('/items'));
+    items = await request('/items');
+    render();
     showError('');
   } catch (e) {
     showError(e.message + ' Is the server running? Start it with python run.py.');
@@ -89,5 +119,12 @@ $('addForm').addEventListener('submit', e => {
   });
 });
 $('retry').addEventListener('click', load);
+$('search').addEventListener('input', render);
+$('views').addEventListener('click', e => {
+  const b = e.target.closest('[data-view]');
+  if (!b) return;
+  view = b.dataset.view;
+  render();
+});
 
 load();

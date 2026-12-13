@@ -7,27 +7,70 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <main class="app">
-      <header class="header">
-        <div>
-          <h1>My list</h1>
-          <p id="summary">Loading your items</p>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="/">
+          <span class="brand-mark"><i class="icon icon-check" aria-hidden="true"></i></span>
+          My list
+        </a>
+        <nav class="nav" id="views" aria-label="Lists">
+          <span class="nav-label">Lists</span>
+          <button type="button" data-view="all" class="active" aria-current="page"><i class="icon icon-list" aria-hidden="true"></i>All items<span class="nav-count" data-count="all">0</span></button>
+          <button type="button" data-view="open"><i class="icon icon-clock" aria-hidden="true"></i>To do<span class="nav-count" data-count="open">0</span></button>
+          <button type="button" data-view="done"><i class="icon icon-check-circle" aria-hidden="true"></i>Done<span class="nav-count" data-count="done">0</span></button>
+        </nav>
+        <div class="sidebar-foot">
+          <span class="dot ok" id="statusDot" aria-hidden="true"></span>
+          <span id="statusText">Saved in your database</span>
         </div>
-      </header>
-      <div class="alert error" id="error" role="alert" hidden>
-        <span class="grow" id="errorText"></span>
-        <button class="btn-ghost btn-sm" id="retry" type="button">Try again</button>
-      </div>
-      <form class="card add" id="addForm">
-        <input id="title" placeholder="What needs doing?" aria-label="New item" maxlength="200" />
-        <button type="submit"><i class="icon icon-plus" aria-hidden="true"></i> Add item</button>
-      </form>
-      <ul class="list" id="items"></ul>
-      <div class="empty" id="empty" hidden>
-        <h3>Nothing here yet</h3>
-        <p>Add your first item above. It is saved in your database.</p>
-      </div>
-    </main>
+      </aside>
+
+      <main class="main">
+        <div class="page-head">
+          <div>
+            <h1 id="viewTitle">All items</h1>
+            <p class="subtitle" id="summary">Loading your items</p>
+          </div>
+          <input class="search" id="search" type="search" placeholder="Search items" aria-label="Search items" />
+        </div>
+
+        <div class="alert error" id="error" role="alert" hidden>
+          <span class="grow" id="errorText"></span>
+          <button class="btn-ghost btn-sm" id="retry" type="button">Try again</button>
+        </div>
+
+        <div class="stats">
+          <div class="stat">
+            <span class="icon-chip"><i class="icon icon-list" aria-hidden="true"></i></span>
+            <span class="stat-label">All items</span>
+            <span class="stat-value" id="statAll">0</span>
+          </div>
+          <div class="stat">
+            <span class="icon-chip warn"><i class="icon icon-clock" aria-hidden="true"></i></span>
+            <span class="stat-label">To do</span>
+            <span class="stat-value" id="statOpen">0</span>
+          </div>
+          <div class="stat">
+            <span class="icon-chip ok"><i class="icon icon-check-circle" aria-hidden="true"></i></span>
+            <span class="stat-label">Done</span>
+            <span class="stat-value" id="statDone">0</span>
+            <div class="meter" id="meter" role="img" aria-label="0% done"></div>
+          </div>
+        </div>
+
+        <section class="card">
+          <form class="add" id="addForm">
+            <input id="title" placeholder="What needs doing?" aria-label="New item" maxlength="200" />
+            <button type="submit"><i class="icon icon-plus" aria-hidden="true"></i> Add item</button>
+          </form>
+          <ul class="list" id="items"></ul>
+          <div class="empty" id="empty" hidden>
+            <h3 id="emptyTitle">Nothing here yet</h3>
+            <p id="emptyText">Add your first item above. It is saved in your database.</p>
+          </div>
+        </section>
+      </main>
+    </div>
     <script src="app.js"></script>
   </body>
 </html>

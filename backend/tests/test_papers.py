@@ -1,5 +1,6 @@
 """Paper mode: reference search (Semantic Scholar, then OpenAlex), test papers and the paper purpose."""
 import json
+import time
 
 import httpx
 import pytest
@@ -323,3 +324,25 @@ def test_pdf_hourly_limit(client, user, monkeypatch):
     _tex(monkeypatch, lambda req: httpx.Response(200, json={"ok": True, "pdf": "JVBERi0=", "pages": 1}), tex_per_hour=2)
     codes = [client.post("/api/papers/pdf", headers=user, json=PROJECT).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
+
+
+def test_pdf_maker_is_woken_early_and_not_too_often(client, user, monkeypatch):
+    from app.routers import papers
+    calls = []
+
+    def handler(req):
+        calls.append(str(req.url))
+        return httpx.Response(200, json={"status": "ok"})
+    _tex(monkeypatch, handler)
+    monkeypatch.setattr(papers, "_woken", {"at": -1e9})
+    assert client.post("/api/papers/pdf/wake", headers=user).json() == {"tex": True, "woken": True}
+    assert client.post("/api/papers/pdf/wake", headers=user).json() == {"tex": True, "woken": False}
+    for _ in range(50):
+        if calls:
+            break
+        time.sleep(0.02)
+    assert calls == ["http://tex.test/health"]
+    assert client.post("/api/papers/pdf/wake").status_code == 401
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "tex_url", "")
+    assert client.post("/api/papers/pdf/wake", headers=user).json() == {"tex": False, "woken": False}

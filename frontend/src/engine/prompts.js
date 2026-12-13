@@ -111,7 +111,17 @@ export const CRAFT_RULES = [
   '- Buttons name their action ("Add expense", not "Submit"). Real, specific text for this app: no lorem ipsum, "Item 1", fake testimonials or made-up numbers shown as real.',
   '- At most one deliberate motion (for example new items sliding in); no fade on every section.',
   '- Readable: text contrast at least 4.5:1, lines under about 70 characters, nothing smaller than 13px.',
-  '- Works on a phone: nothing wider than the screen, tap targets at least 40px.'
+  '- Works on a phone: nothing wider than the screen, tap targets at least 40px.',
+  '- Short labels never break onto two lines: dates as "Oct 12" in a <time>, amounts and labels with room in their row.',
+  '- Charts: use Forge UI\'s .bars, .hbars and .meter (or inline SVG with a viewBox and real sizes). Each bar\'s --v is its value divided by the largest value. Never a hand-made bar with a width or height that may not apply.',
+  '',
+  'Layouts that look finished (pick what fits the app):',
+  '- An app people use often: an .app-shell. The .sidebar holds the .brand (a .brand-mark with one icon, then the name) and a nav of the app\'s real sections or filters with .nav-count numbers; main.main holds the page. Keep this frame when you change the app: rename the brand and the sections, do not drop the sidebar.',
+  '- A tracker or dashboard: a .page-head (h1, a .subtitle, the main action button) · a .stats row with 2 to 4 real totals, each .stat with an .icon-chip · a .split with the main list in a .card on the left and a chart (.bars or .hbars) in a .card on the right · the list as ul.list rows with .list-main and .list-end.',
+  '- A list or library: a .page-head with the search · the add form and ul.list rows inside one .card, or a .grid of cards · an .empty state with the button that adds the first item.',
+  '- A landing or personal page: header.site-nav (.brand, links, one .btn-primary) · a .hero with one clear promise · .features > .feature with an .icon-chip each · a .band · footer.',
+  '- A form-first tool: one .card at most 640px wide with the form, the result below it in a second .card.',
+  '- Every button that adds something opens a form or a .modal that really adds it; every item\'s edit and delete work; a delete asks first.'
 ].join('\n');
 
 /** How the app should look: the builder's design rules, by model size (kit.js modelTier). */
@@ -194,8 +204,10 @@ export function designSystem(o) {
     'CORNERS: soft | round | sharp',
     'ACCENT: <a #hex colour, only if the user asked for a colour; otherwise leave this line out>',
     'MOOD: <three to six words>',
+    'BRAND: <a short app name>, icon <one Forge UI icon name for its .brand-mark>',
     'LAYOUT:',
-    '- <each part of the main screen from top to bottom, naming the Forge UI classes to use: .header, .hero, .card, .grid, .list, .tabs, .empty, .badge...>',
+    '- <first the frame: an app people use often (lists, trackers, dashboards, planners, tools with saved data) is an .app-shell with a .sidebar (.brand, nav of the app\'s real sections) and main.main; a page people read (landing, portfolio, event) is header.site-nav, .hero, then sections such as .features, .band, .prices; a personal page (letter, invitation, birthday) is a .hero and the message in one centred .card, no nav bar; a one-job tool (calculator, converter, generator, game) is one centred .container with a .card>',
+    '- <then each part of the main screen from top to bottom, naming the Forge UI classes to use: .page-head, .stats > .stat with an .icon-chip, .card, .split, .list, .grid, .tabs, .bars, .empty, .badge...>',
     'DETAILS:',
     '- <three to six specific touches: which Forge UI icons go where (' + ICON_HINT + '), the tone of the text, what the empty state says and offers, one moment of motion at most>',
     tier === 'large' ? 'SIGNATURE: <one memorable idea that belongs to this app\'s subject and can be made with CSS or inline SVG: for example an editorial headline treatment, a progress visual drawn from the real data, a calendar or map-like layout, a tactile control. Never a gradient blob, a glow or floating shapes>' : '',

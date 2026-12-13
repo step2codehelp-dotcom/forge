@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ensureKit, kitFiles, hasKit, parseDesign, defaultDesign, pickTheme, themeCss, designMd, modelTier, fontsHref, THEMES, KIT_CSS, ICONS, ICON_NAMES, KIT_GUIDE } from '../src/engine/kit.js';
+import { ensureKit, kitFiles, hasKit, parseDesign, defaultDesign, pickTheme, themeCss, designMd, modelTier, fontsHref, frameFor, THEMES, KIT_CSS, ICONS, ICON_NAMES, KIT_GUIDE } from '../src/engine/kit.js';
 import { canSee } from '../src/engine/tier.js';
 import { styleFindings, usedClasses, templateFindings, sameTopic } from '../src/engine/look.js';
 import { forgeMock, buildPreview } from '../src/engine/preview.js';
@@ -154,7 +154,7 @@ test('full-stack previews get the stand-in, static ones do not', async () => {
 
 test('the checks send classes with no CSS back to be fixed, in projects with Forge UI only', () => {
   const files = withKit('html-fastapi-sqlite', defaultDesign(''));
-  files['frontend/index.html'] = files['frontend/index.html'].replace('<main class="app">', '<main class="app"><section class="hero-banner"><h2 class="hero-title">Hi</h2></section>');
+  files['frontend/index.html'] = files['frontend/index.html'].replace('<main class="main">', '<main class="main"><section class="hero-banner"><h2 class="hero-title">Hi</h2></section>');
   const p = runChecks(files).filter(x => x.check === 'styles');
   assert.equal(p.length, 1);
   assert.equal(p[0].file, 'frontend/index.html');
@@ -229,4 +229,35 @@ test('the art director reviews a screenshot with a model that can see', () => {
   for (const m of ['google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-super-vl:free', 'gemini-3-pro', 'gpt-4o-mini', 'claude-sonnet-5', 'qwen2.5-vl-72b-instruct', 'mock']) assert.ok(canSee(m), m);
   for (const m of ['nvidia/nemotron-3-ultra-550b-a55b:free', 'deepseek-v4-pro', 'qwen2.5-coder:7b', 'gpt-oss-120b', '']) assert.ok(!canSee(m), m);
   assert.match(CRAFT_RULES, /Never emoji/);
+});
+
+test('every project starts from a frame that fits it: an app shell, a site, a personal page or a tool', () => {
+  assert.equal(frameFor('an expense tracker'), 'app');
+  assert.equal(frameFor('kanban board for my team'), 'app');
+  assert.equal(frameFor('a landing page for my bakery'), 'site');
+  assert.equal(frameFor('a love letter for my wife'), 'page');
+  assert.equal(frameFor('a BMI calculator'), 'tool');
+  assert.match(designMd(defaultDesign('an expense tracker'), 'an expense tracker'), /`\.app-shell`/);
+  assert.match(designMd(defaultDesign('a landing page for my bakery'), 'x'), /header\.site-nav/);
+  assert.doesNotMatch(designMd(defaultDesign('a love letter for my wife'), 'x'), /site-nav|app-shell/, 'no nav bar on a letter');
+  const d = parseDesign('THEME: slate\nBRAND: Ledger, icon wallet\nLAYOUT:\n- An .app-shell', 'x');
+  assert.equal(d.brand, 'Ledger, icon wallet');
+  assert.match(designMd(d, 'x'), /Brand: Ledger, icon wallet/);
+  assert.match(designSystem({}), /BRAND:/);
+  for (const c of ['app-shell', 'sidebar', 'brand-mark', 'nav-count', 'icon-chip', 'site-nav', 'features', 'band', 'price-amount']) {
+    assert.match(KIT_CSS, new RegExp('\\.' + c + '\\b'), c + ' is styled');
+    assert.match(KIT_GUIDE, new RegExp('\\.' + c + '\\b|class="' + c + '"'), c + ' is in the guide');
+  }
+  for (const id of ['slate', 'ocean', 'volt', 'sand']) assert.ok(THEMES[id], id);
+  assert.equal(pickTheme('kanban board for my team'), 'slate');
+  assert.equal(pickTheme('a trip planner'), 'sand');
+});
+
+test('the starter apps open in the app shell, with real numbers and working sections', () => {
+  for (const t of ['react-express-sqlite', 'html-fastapi-sqlite']) {
+    const files = withKit(t, defaultDesign(''));
+    const page = files['frontend/src/App.jsx'] || files['frontend/index.html'];
+    for (const c of ['app-shell', 'sidebar', 'brand-mark', 'page-head', 'stats', 'icon-chip', 'meter']) assert.match(page, new RegExp(c), t + ' ' + c);
+    assert.deepEqual(styleFindings(files), [], t + ': every class has CSS');
+  }
 });

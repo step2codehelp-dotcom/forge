@@ -301,6 +301,36 @@ class PaperPdfOut(BaseModel):
     problems: list[PaperPdfProblem] = []
 
 
+# forge-tex on a free host sleeps when nobody uses it, and its first PDF then waits a minute while it starts.
+# The app calls this when a paper starts being written, so the PDF maker is awake by the time the paper is done.
+_woken = {"at": 0.0}
+_wake_tasks: set = set()
+
+
+async def _wake_tex(url: str) -> None:
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=60)) as client:
+            await client.get(url.rstrip("/") + "/health")
+    except httpx.HTTPError:
+        pass   # only a wake-up call: the PDF request reports real problems
+
+
+@router.post("/pdf/wake")
+async def paper_pdf_wake(user: User = Depends(get_current_user)):
+    """Wake the PDF maker. Answers at once; the call to forge-tex runs in the background, at most every 5 minutes."""
+    s = get_settings()
+    if not s.tex_url:
+        return {"tex": False, "woken": False}
+    now = time.monotonic()
+    if now - _woken["at"] < 300:
+        return {"tex": True, "woken": False}
+    _woken["at"] = now
+    task = asyncio.create_task(_wake_tex(s.tex_url))
+    _wake_tasks.add(task)
+    task.add_done_callback(_wake_tasks.discard)
+    return {"tex": True, "woken": True}
+
+
 @router.post("/pdf", response_model=PaperPdfOut)
 async def paper_pdf(body: PaperPdfIn, user: User = Depends(get_current_user)):
     s = get_settings()

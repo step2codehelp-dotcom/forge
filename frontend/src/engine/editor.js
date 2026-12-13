@@ -110,7 +110,9 @@ export function createEditor(parent, opts) {
       // Streaming appends: only insert the new tail, so the editor doesn't flicker.
       if (text.startsWith(cur)) tr.changes = { from: cur.length, insert: text.slice(cur.length) };
       else tr.changes = { from: 0, to: cur.length, insert: text };
-      if (follow) { tr.selection = { anchor: text.length }; tr.scrollIntoView = true; }
+      // Follow the end while it streams, but keep the start of the lines in view: scrolling to the very end
+      // of a long last line left the editor scrolled sideways, with the starts of all lines cut off.
+      if (follow) { const ls = text.lastIndexOf('\n') + 1; tr.selection = { anchor: ls }; tr.effects = EditorView.scrollIntoView(ls, { y: 'end', x: 'nearest' }); }
       view.dispatch(tr);
     },
     setReadOnly(flag) { view.dispatch({ effects: ro.reconfigure([EditorState.readOnly.of(!!flag), EditorView.editable.of(!flag)]) }); },

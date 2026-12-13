@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
 
-const FILTERS = [['all', 'All'], ['open', 'To do'], ['done', 'Done']];
+// The sidebar's sections. Each one really changes what the page shows.
+const VIEWS = [
+  { id: 'all', label: 'All items', icon: 'list' },
+  { id: 'open', label: 'To do', icon: 'clock' },
+  { id: 'done', label: 'Done', icon: 'check-circle' }
+];
 
 /** "Added 3 days ago" from a date the API sent (ISO, or SQLite's "YYYY-MM-DD HH:MM:SS" in UTC). */
 function added(value) {
@@ -15,7 +20,7 @@ function added(value) {
 export default function App() {
   const [items, setItems] = useState([]);
   const [title, setTitle] = useState('');
-  const [filter, setFilter] = useState('all');
+  const [view, setView] = useState('all');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -86,81 +91,117 @@ export default function App() {
     }
   }
 
-  const open = items.filter(i => !i.done).length;
-  const count = { all: items.length, open: open, done: items.length - open };
+  const open = items.filter(i => !i.done).length, done = items.length - open;
+  const count = { all: items.length, open: open, done: done };
+  const share = items.length ? done / items.length : 0;
+  const current = VIEWS.find(v => v.id === view);
   const q = query.trim().toLowerCase();
-  const shown = items.filter(i => (filter === 'open' ? !i.done : filter === 'done' ? i.done : true) && (!q || i.title.toLowerCase().includes(q)));
+  const shown = items.filter(i => (view === 'open' ? !i.done : view === 'done' ? i.done : true) && (!q || i.title.toLowerCase().includes(q)));
   const [emptyTitle, emptyText] = !items.length ? ['Nothing here yet', 'Add your first item above. It is saved on the server.']
     : q ? ['No matches', `Nothing matches “${query.trim()}”. Try another word.`]
-    : filter === 'done' ? ['Nothing done yet', 'Tick an item when you finish it and it shows up here.']
+    : view === 'done' ? ['Nothing done yet', 'Tick an item when you finish it and it shows up here.']
       : ['All done', 'Every item is ticked off.'];
 
   return (
-    <div className="app">
-      <header className="header">
-        <div>
-          <h1>My list</h1>
-          <p>{loading ? 'Loading your items' : items.length ? `${open} to do · ${items.length - open} done` : 'Start by adding something below'}</p>
-        </div>
-      </header>
-
-      {error && (
-        <div className="alert error" role="alert">
-          <span className="grow">{error}</span>
-          <button className="btn-ghost btn-sm" onClick={load}>Try again</button>
-        </div>
-      )}
-
-      <form className="card add" onSubmit={add}>
-        <input value={title} onChange={e => setTitle(e.target.value)} placeholder="What needs doing?" aria-label="New item" maxLength={200} />
-        <button type="submit" disabled={!title.trim() || saving}>
-          <i className="icon icon-plus" aria-hidden="true" /> {saving ? 'Adding' : 'Add item'}
-        </button>
-      </form>
-
-      <div className="toolbar">
-        <div className="tabs" role="tablist" aria-label="Show">
-          {FILTERS.map(([id, label]) => (
-            <button key={id} role="tab" aria-selected={filter === id} className={filter === id ? 'active' : ''} onClick={() => setFilter(id)}>
-              {label} <span className="meta">{count[id]}</span>
+    <div className="app-shell">
+      <aside className="sidebar">
+        <a className="brand" href="/">
+          <span className="brand-mark"><i className="icon icon-check" aria-hidden="true" /></span>
+          My list
+        </a>
+        <nav className="nav" aria-label="Lists">
+          <span className="nav-label">Lists</span>
+          {VIEWS.map(v => (
+            <button key={v.id} className={view === v.id ? 'active' : ''} aria-current={view === v.id ? 'page' : undefined} onClick={() => setView(v.id)}>
+              <i className={'icon icon-' + v.icon} aria-hidden="true" />
+              {v.label}
+              <span className="nav-count">{count[v.id]}</span>
             </button>
           ))}
+        </nav>
+        <div className="sidebar-foot">
+          <span className={error ? 'dot err' : 'dot ok'} aria-hidden="true" />
+          <span>{error ? 'Server not reachable' : 'Saved on the server'}</span>
         </div>
-        <input className="search" type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search" aria-label="Search items" />
-      </div>
+      </aside>
 
-      {loading ? (
-        <div className="stack" aria-label="Loading">
-          {[0, 1, 2].map(n => <div key={n} className="skeleton row-skeleton" />)}
+      <main className="main">
+        <div className="page-head">
+          <div>
+            <h1>{current.label}</h1>
+            <p className="subtitle">{loading ? 'Loading your items' : items.length ? `${open} to do · ${done} done` : 'Start by adding something below'}</p>
+          </div>
+          <input className="search" type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search items" aria-label="Search items" />
         </div>
-      ) : shown.length === 0 ? (
-        <div className="empty">
-          <h3>{emptyTitle}</h3>
-          <p>{emptyText}</p>
-        </div>
-      ) : (
-        <ul className="list">
-          {shown.map(item => (
-            <li key={item.id} className={item.done ? 'done' : ''}>
-              <label className="grow">
-                <input type="checkbox" checked={item.done} onChange={() => toggle(item)} />
-                <span>{item.title}</span>
-              </label>
-              <span className="meta">{added(item.createdAt)}</span>
-              <button className="icon-btn" onClick={() => remove(item)} aria-label={'Delete ' + item.title} title="Delete">
-                <i className="icon icon-trash" aria-hidden="true" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
 
-      {removed && (
-        <div className="toast" role="status">
-          <span>Deleted “{removed.title}”</span>
-          <button className="btn-ghost btn-sm" onClick={undoRemove}>Undo</button>
+        {error && (
+          <div className="alert error" role="alert">
+            <span className="grow">{error}</span>
+            <button className="btn-ghost btn-sm" onClick={load}>Try again</button>
+          </div>
+        )}
+
+        <div className="stats">
+          <div className="stat">
+            <span className="icon-chip"><i className="icon icon-list" aria-hidden="true" /></span>
+            <span className="stat-label">All items</span>
+            <span className="stat-value">{items.length}</span>
+          </div>
+          <div className="stat">
+            <span className="icon-chip warn"><i className="icon icon-clock" aria-hidden="true" /></span>
+            <span className="stat-label">To do</span>
+            <span className="stat-value">{open}</span>
+          </div>
+          <div className="stat">
+            <span className="icon-chip ok"><i className="icon icon-check-circle" aria-hidden="true" /></span>
+            <span className="stat-label">Done</span>
+            <span className="stat-value">{done}</span>
+            <div className="meter" style={{ '--v': share }} role="img" aria-label={`${Math.round(share * 100)}% done`} />
+          </div>
         </div>
-      )}
+
+        <section className="card" aria-label={current.label}>
+          <form className="add" onSubmit={add}>
+            <input value={title} onChange={e => setTitle(e.target.value)} placeholder="What needs doing?" aria-label="New item" maxLength={200} />
+            <button type="submit" disabled={!title.trim() || saving}>
+              <i className="icon icon-plus" aria-hidden="true" /> {saving ? 'Adding' : 'Add item'}
+            </button>
+          </form>
+
+          {loading ? (
+            <div className="stack" aria-label="Loading">
+              {[0, 1, 2].map(n => <div key={n} className="skeleton row-skeleton" />)}
+            </div>
+          ) : shown.length === 0 ? (
+            <div className="empty">
+              <h3>{emptyTitle}</h3>
+              <p>{emptyText}</p>
+            </div>
+          ) : (
+            <ul className="list">
+              {shown.map(item => (
+                <li key={item.id} className={item.done ? 'done' : ''}>
+                  <label className="grow">
+                    <input type="checkbox" checked={item.done} onChange={() => toggle(item)} />
+                    <span>{item.title}</span>
+                  </label>
+                  <span className="meta">{added(item.createdAt)}</span>
+                  <button className="icon-btn" onClick={() => remove(item)} aria-label={'Delete ' + item.title} title="Delete">
+                    <i className="icon icon-trash" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {removed && (
+          <div className="toast" role="status">
+            <span>Deleted “{removed.title}”</span>
+            <button className="btn-ghost btn-sm" onClick={undoRemove}>Undo</button>
+          </div>
+        )}
+      </main>
     </div>
   );
 }

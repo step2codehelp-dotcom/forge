@@ -109,3 +109,19 @@ test('edits: the sections the author asks about', () => {
   assert.deepEqual(PA.parseEditPlan('nope', names, 'make the related work longer').sections, ['Related Work']);
   assert.equal(PA.parseEditPlan('nope', names, 'rewrite the abstract').abstract, true);
 });
+
+test('the page estimate can count the whole PDF, and learns from real ones', () => {
+  const words = n => Array.from({ length: n }, (_, i) => 'word' + i).join(' ');
+  const p = {
+    outline: { sections: [{ name: 'Introduction' }, { name: 'Method' }, { name: 'Appendix', extra: true }] },
+    sections: { Introduction: words(600) + ' [@a] [@b]', Method: words(600) + ' [@c]', Appendix: words(600) },
+    abstract: words(150), figures: [], refs: ['a', 'b', 'c'].map(k => ({ key: k, title: 'T ' + k, authors: ['X'], year: 2024 }))
+  };
+  const venue = { wpp: 600, columns: 1 };
+  const main = PA.pageEstimate(p, venue);
+  assert.equal(main, Math.round((0.45 + 1350 / 600) * 10) / 10, 'the main text only, as page limits count it');
+  const total = PA.pageEstimate(p, venue, { total: true });
+  assert.ok(total > main + 1, 'the whole PDF adds the appendix and the references');
+  assert.equal(PA.pageEstimate(p, venue, { ratio: 1.2 }), Math.round(main * 1.2 * 10) / 10, 'real PDFs of this venue correct it');
+  assert.equal(PA.pageEstimate(p, venue, { ratio: 9 }), Math.round(main * 1.5 * 10) / 10, 'within reason');
+});

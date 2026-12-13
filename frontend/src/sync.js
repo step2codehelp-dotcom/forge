@@ -4,7 +4,7 @@
 
 const WS_FILE = '.forge/workspace.json';          // non-file workspace state, stored in the project
 const WS_KEEP = ['slides', 'slidesTitle', 'doc', 'sheet', 'sources', 'order', 'template', 'checks', 'outFrom', 'paper', 'paperVenue'];
-const WS_UI = ['tab', 'slideIdx', 'device'];       // per-device view state, kept locally only
+const WS_UI = ['tab', 'slideIdx', 'device', 'pvStore'];   // per-device state (the preview app's saved data too), kept locally only
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RETRY_MS = 15000;
 

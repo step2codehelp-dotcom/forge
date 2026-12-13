@@ -8,6 +8,7 @@ import logging
 import re
 import uuid
 from contextlib import aclosing
+from datetime import datetime, timezone
 from functools import partial
 
 from fastapi import APIRouter, Depends
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from .. import access, appsettings, budget, metrics
 from ..ai import gateway, guardrails, limits, registry
-from ..ai.errors import FALLBACK_CODES, GatewayError
+from ..ai.errors import FALLBACK_CODES, WHY_SKIPPED, GatewayError
 from ..ai.secrets import KeyStoreUnavailable, UnsafeUrl, check_base_url, decrypt
 from ..config import get_settings
 from ..db import SessionLocal, get_db
@@ -46,6 +47,32 @@ def _platform_entries() -> list[registry.PlatformModel]:
     return models
 
 
+def _rest_json(model: str) -> dict | None:
+    """Why a Forge Cloud model is resting and until when (it failed lately), or None."""
+    rest = limits.cooldowns.resting(model)
+    if rest is None:
+        return None
+    until, code = rest
+    return {"code": code, "reason": WHY_SKIPPED.get(code, "is resting"), "until": until.isoformat()}
+
+
+def _platform_json(m: registry.PlatformModel) -> dict:
+    out = {"id": m.key, "name": m.label, "provider": m.provider_name, "vision": m.vision,
+           "size": registry.model_tier(m.litellm_model, m.name)}
+    rest = _rest_json(m.litellm_model)
+    if rest:
+        out["resting"] = rest
+    return out
+
+
+def _back_in(model: str) -> str:
+    rest = limits.cooldowns.resting(model)
+    if rest is None:
+        return ""
+    mins = max(1, round((rest[0] - datetime.now(timezone.utc)).total_seconds() / 60))
+    return f" (back in about {mins} min)" if mins < 120 else f" (back in about {round(mins / 60)} hours)"
+
+
 @router.get("/models")
 def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     saved = {r.provider: r.last4 for r in db.scalars(select(ApiKey).where(ApiKey.user_id == user.id))}
@@ -66,7 +93,7 @@ def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)
     return {
         "platform": {
             "available": bool(platform),
-            "models": [{"id": m.key, "name": m.label, "provider": m.provider_name, "vision": m.vision} for m in platform],
+            "models": [_platform_json(m) for m in platform],
             "code_model": _code_model(platform),
             "notice": registry.platform_notice(platform),
             "quota": limits.quota_status(user.id),
@@ -110,6 +137,9 @@ def _platform_targets(preferred: str, purpose: str | None = None) -> list[gatewa
         entries = [m for m in entries if m.vision]
         if not entries:
             raise GatewayError("model_not_found", "None of the Forge Cloud models can look at pictures.")
+    if purpose == "code":   # a small model builds a basic-looking app: after the chosen one, the biggest first
+        rank = {"large": 0, "standard": 1, "small": 2}
+        entries.sort(key=lambda m: rank[registry.model_tier(m.litellm_model, m.name)])
     entries.sort(key=lambda m: m.key != preferred)      # stable: the chosen model first, then the list order
     cap = settings.max_output_tokens
     return [gateway.Target(model=m.litellm_model, provider=m.provider, label=m.label, kwargs=dict(m.extra),
@@ -260,6 +290,13 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                     raise GatewayError(code if code in ("quota_exceeded", "rate_limited") else "rate_limited",
                                        "All Forge Cloud models are busy or out of quota right now. "
                                        "Switch to My key or Local, or try again later.", resets)
+                if mode == "platform" and targets[0] not in usable:
+                    # The chosen (or first) model is resting after an error: say why, not just "busy".
+                    first = targets[0]
+                    _, code = limits.cooldowns.resting(first.model) or (None, "rate_limited")
+                    yield sse({"type": "notice", "code": code, "model": first.label, "next": usable[0].label,
+                               "text": f"{first.label} {WHY_SKIPPED.get(code, 'is resting')}{_back_in(first.model)}, "
+                                       f"so Forge Cloud is using {usable[0].label}."})
                 if not gateway.is_loaded() and any(t.model != "mock" for t in usable):
                     yield sse({"type": "status", "text": "Starting the AI gateway…"})
 
@@ -292,7 +329,9 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                             raise
                         log.info("forge cloud fallback from %s: %s", t.model, e.code)
                         metrics.observe_fallback()
-                        yield sse({"type": "notice", "text": f"{t.label} is busy, so Forge Cloud switched to the next model."})
+                        nxt = usable[i + 1].label
+                        yield sse({"type": "notice", "code": e.code, "model": t.label, "next": nxt,
+                                   "text": f"{t.label} {WHY_SKIPPED.get(e.code, 'failed')}, so Forge Cloud switched to {nxt}."})
                 if flt is not None:
                     if not flt.blocked:
                         if flt.strict:

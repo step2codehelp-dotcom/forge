@@ -82,6 +82,27 @@ function checkLocalImports(files, problems) {
   }
 }
 
+// A component file nothing imports is a feature that was never wired in (a ConfirmDelete.jsx while delete
+// never asks first). Only components: pages and utilities may be entry points or kept on purpose.
+function checkUnusedComponents(files, problems) {
+  const used = new Set();
+  for (const p of Object.keys(files)) {
+    if (!JS_FILE.test(p)) continue;
+    for (const spec of jsImports(files[p])) {
+      if (!(spec.startsWith('.') || spec.startsWith('/') || spec.startsWith('@/'))) continue;
+      const clean = spec.split(/[?#]/)[0];
+      const base = clean.startsWith('/') ? join(viteRoot(files, p), clean.slice(1)) : clean.startsWith('@/') ? join(viteRoot(files, p), 'src/' + clean.slice(2)) : join(dirname(p), clean);
+      if (base == null) continue;
+      const hit = RESOLVE_EXT.map(e => base + e).find(x => files[x] != null);
+      if (hit) used.add(hit);
+    }
+  }
+  for (const p of Object.keys(files)) {
+    if (!/(^|\/)components\/(?:[^/]+\/)*[A-Z][\w-]*\.(jsx|tsx)$/.test(p) || /\.(test|spec|stories)\./.test(p) || used.has(p)) continue;
+    problems.push({ check: 'imports', file: p, message: 'is a component that no file imports, so the app never shows it. Use it where it belongs (for example in App.jsx), or delete the file if it is not needed.' });
+  }
+}
+
 function checkPackages(files, problems) {
   const localPy = new Set(Object.keys(files).filter(p => /\.py$/.test(p)).map(p => p.split('/')[0].replace(/\.py$/, '')));
   for (const p of Object.keys(files)) {
@@ -241,7 +262,7 @@ function checkClasses(files, problems) {
 
 export function runChecks(files) {
   const problems = [];
-  const tasks = [checkLocalImports, checkNamedImports, checkPackages, checkPorts, checkEnv, checkReadme, checkClasses];
+  const tasks = [checkLocalImports, checkNamedImports, checkUnusedComponents, checkPackages, checkPorts, checkEnv, checkReadme, checkClasses];
   for (const t of tasks) {
     try { t(files, problems); } catch (e) { /* a check must never break the run */ }
   }

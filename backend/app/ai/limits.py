@@ -125,6 +125,13 @@ class Cooldowns:
             t = now + {"quota_exceeded": 3600, "auth_failed": 600, "model_not_found": 600}.get(code, 60)
         self.until[model] = (min(max(t, now + 5), now + 24 * 3600), code)
 
+    def resting(self, model: str) -> tuple[datetime, str] | None:
+        """Until when this model rests, and why (an error code), or None."""
+        if not self.skip(model):
+            return None
+        t, code = self.until[model]
+        return datetime.fromtimestamp(t, timezone.utc), code
+
     def soonest(self, models: list[str]) -> tuple[datetime | None, str]:
         """When the first of these models is usable again, and why they are resting."""
         entries = [self.until[m] for m in models if m in self.until]

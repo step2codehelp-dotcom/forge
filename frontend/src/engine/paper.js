@@ -201,13 +201,26 @@ export function venueWordsPerSection(venue, outline, figures) {
   return Math.max(150, pages * venue.wpp * 0.92 / weight);
 }
 /** A rough page count for the venue's format (text, figures and tables; references not counted). */
-export function pageEstimate(p, venue) {
+/**
+ * Printed pages, from the words, figures and tables. The main text only (what a venue's page limit counts);
+ * o.total adds the references and the extra sections (the whole PDF). o.ratio is what real PDFs of this venue
+ * taught (real pages / estimate), so the estimate gets closer each time a PDF is made.
+ */
+export function pageEstimate(p, venue, o) {
   if (!venue || !venue.wpp) return null;
+  const count = t => (String(t || '').replace(/\[\[fig\d+\]\]|\[\s*@[^\]]*\]/g, '').match(/\S+/g) || []).length;
   const main = p.outline.sections.filter(s => !s.extra).map(s => stripHeading(p.sections[s.name] || '')).join('\n');
-  const words = (main.replace(/\[\[fig\d+\]\]|\[\s*@[^\]]*\]/g, '').match(/\S+/g) || []).length + (String(p.abstract || '').match(/\S+/g) || []).length;
+  const words = count(main) + count(p.abstract);
   const tables = (main.match(/^\|?\s*:?-{3,}/gm) || []).length;
   const figs = (p.figures || []).filter(f => !/extra/.test(f.section)).length;
-  return Math.round((0.45 + words / venue.wpp + figs * (venue.columns === 2 ? 0.28 : 0.38) + tables * 0.22) * 10) / 10;
+  let pages = 0.45 + words / venue.wpp + figs * (venue.columns === 2 ? 0.28 : 0.38) + tables * 0.22;
+  if (o && o.total) {
+    const extra = p.outline.sections.filter(s => s.extra).map(s => stripHeading(p.sections[s.name] || '')).join('\n');
+    const cited = refsInOrder(p).cited.length;
+    pages += count(extra) / venue.wpp + (cited ? 0.15 + cited / (venue.columns === 2 ? 30 : 20) : 0);
+  }
+  const ratio = o && o.ratio ? Math.min(1.5, Math.max(0.7, o.ratio)) : 1;
+  return Math.round(pages * ratio * 10) / 10;
 }
 function paperHead(o) {
   const ol = o.outline;
