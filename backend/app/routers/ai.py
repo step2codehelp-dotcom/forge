@@ -67,6 +67,7 @@ def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         "platform": {
             "available": bool(platform),
             "models": [{"id": m.key, "name": m.label, "provider": m.provider_name} for m in platform],
+            "code_model": _code_model(platform),
             "notice": registry.platform_notice(platform),
             "quota": limits.quota_status(user.id),
         },
@@ -91,10 +92,18 @@ def quota(user: User = Depends(get_current_user)):
 
 
 # ---------------------------------------------------------------- choosing what to call
-def _platform_targets(preferred: str) -> list[gateway.Target]:
+def _code_model(entries: list[registry.PlatformModel]) -> str | None:
+    """The model the admin chose for Code mode, while it is still one of Forge Cloud's models."""
+    key = appsettings.get("code_model")
+    return key if key and any(m.key == key for m in entries) else None
+
+
+def _platform_targets(preferred: str, purpose: str | None = None) -> list[gateway.Target]:
     entries = _platform_entries()
     if not entries:
         raise GatewayError("provider_down", "Forge Cloud isn't set up on this server yet. Use My key or Local.")
+    if preferred == "auto" and purpose == "code":
+        preferred = _code_model(entries) or preferred   # Code mode starts with the admin's code model
     entries.sort(key=lambda m: m.key != preferred)      # stable: the chosen model first, then the list order
     cap = settings.max_output_tokens
     return [gateway.Target(model=m.litellm_model, provider=m.provider, label=m.label, kwargs=dict(m.extra),
@@ -219,7 +228,7 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                         raise GatewayError("not_allowed", "Your admin turned off personal keys here. Use Forge Cloud instead.")
                     targets = [await _byok_target(user_id, body.provider, body.model)]
                 else:
-                    targets = _platform_targets(body.model)
+                    targets = _platform_targets(body.model, body.purpose)
                     row_id = await asyncio.to_thread(limits.reserve_prompt, user_id, body.doc_id, body.purpose, team_id)
                     async with aclosing(limits.gate.wait(settings.queue_max_wait_s)) as waiting:
                         async for position, eta in waiting:

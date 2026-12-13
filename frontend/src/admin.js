@@ -5,6 +5,7 @@ import { initErrorLog } from './monitoring.js';
 import { markSVG } from './brand.js';
 import { keyHelpHTML } from './keyhelp.js';
 import { sparks } from './sparks.js';
+import { modelTier } from './engine/tier.js';
 
 initErrorLog(reportError);   // errors in the console go to its own error log
 
@@ -560,7 +561,16 @@ function renderCloud() {
 
   // The first model that is on (and has a key) is the primary; the rest that are on are fallbacks, in order.
   const live = models.filter(m => m.enabled && m.has_key);
-  const role = m => { const i = live.indexOf(m); return i < 0 ? '' : i === 0 ? '<span class="chip accent">Primary</span>' : '<span class="chip">Fallback ' + i + '</span>'; };
+  // Code mode can start with its own model; Agent mode keeps the primary.
+  const keyOf = m => m.provider + ':' + m.model, codeKey = (S.settings || {}).code_model;
+  const codeM = live.find(m => keyOf(m) === codeKey), forCode = codeM || live[0];
+  const role = m => { const i = live.indexOf(m); return (m === codeM ? '<span class="chip ok">Code</span>' : '') + (i < 0 ? '' : i === 0 ? '<span class="chip accent">Primary</span>' : '<span class="chip">Fallback ' + i + '</span>'); };
+  if (forCode && modelTier({ model: forCode.model, name: forCode.label }) === 'small') {
+    const strong = live.find(m => modelTier({ model: m.model, name: m.label }) === 'large');
+    banner += '<div class="banner warn">' + ic('alert') + '<span class="grow"><b>Code mode uses ' + esc(forCode.label || forCode.model) + ', a small model.</b> Apps it builds look basic and break more often. ' +
+      (strong ? 'Use ' + esc(strong.label || strong.model) + ' for Code: ⋯ → <b>Use for Code mode</b>.' : 'Add a strong coding model for Code, for example Qwen3 Coder, GPT-OSS 120B, DeepSeek or Gemini Pro, then choose ⋯ → <b>Use for Code mode</b>.') +
+      ' Agent mode can keep the cheaper model.</span></div>';
+  }
   const modelRows = models.map((m, i) => '<div class="row ' + (m.enabled && m.has_key ? '' : 'off') + '" data-id="' + m.id + '">' +
     '<div class="updown"><button class="btn" data-move="-1" ' + (i === 0 ? 'disabled' : '') + ' aria-label="Move up">' + ic('up') + '</button>' +
     '<button class="btn" data-move="1" ' + (i === models.length - 1 ? 'disabled' : '') + ' aria-label="Move down">' + ic('down') + '</button></div>' +
@@ -583,7 +593,8 @@ function renderCloud() {
 
   view(head('Forge Cloud', 'The provider keys and models everyone uses through Forge Cloud. Keys are encrypted on the server; only their last four characters are shown.',
     '<button class="btn primary" id="addKey">' + ic('plus') + 'Add a provider key</button>') + banner +
-    '<div class="card"><div class="card-head"><div><h2>Models in Forge Cloud</h2><p>The first model that is on is the <b>primary</b>: everyone starts with it, and the model menu shows it by name. If it is busy, Forge tries the <b>fallbacks</b> in order. Move a model to the top to make it the primary.</p></div></div>' +
+    '<div class="card"><div class="card-head"><div><h2>Models in Forge Cloud</h2><p>The first model that is on is the <b>primary</b>: everyone starts with it, and the model menu shows it by name. If it is busy, Forge tries the <b>fallbacks</b> in order. Move a model to the top to make it the primary. ' +
+    'Code mode can start with a stronger model of its own: ⋯ → <b>Use for Code mode</b>' + (codeM ? ' (now ' + esc(codeM.label || codeM.model) + ')' : '') + '.</p></div></div>' +
     (models.length ? '<div class="rows" id="models">' + modelRows + '</div>' : '<div class="empty"><b>No models yet</b>Add a provider key, then choose models from its list.</div>') + '</div>' +
     pricesCard() +
     '<div class="card"><div class="card-head"><div><h2>Provider keys</h2><p>Forge Cloud answers use these keys, so their cost is yours. Each person\'s limits are under Limits and access.</p></div></div>' +
@@ -601,7 +612,13 @@ function renderCloud() {
       [ids[i], ids[j]] = [ids[j], ids[i]];
       try { cloud.models = await api.admin('PUT', '/models/order', { ids: ids }); renderCloud(); } catch (err) { fail(err); }
     }));
+    const isCode = m === codeM;
     $('[data-model-menu]', row).addEventListener('click', e => openMenu(e.currentTarget, [
+      isCode ? { icon: 'zap', label: 'Stop using for Code mode', run: () => saveSettings({ code_model: null }, 'Code mode uses the primary again') }
+        : { icon: 'zap', label: 'Use for Code mode', run: () => {
+          if (!m.enabled || !m.has_key) { toast('Turn this model on first', true); return; }
+          return saveSettings({ code_model: keyOf(m) }, 'Code mode now starts with ' + (m.label || m.model));
+        } },
       { icon: 'edit', label: 'Rename or set output limit', run: () => editModel(m) },
       { icon: 'sliders', label: 'Set estimated price', run: () => editPrice(m) },
       '-',

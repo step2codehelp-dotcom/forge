@@ -6,7 +6,8 @@ import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK } from './engine/b
 import { runChecks } from './engine/checks.js';
 import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest } from './engine/preview.js';
 import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, stepSystem, editSystem, fixSystem, designSystem, designPrompt, reviewSystem, reviewPrompt, handoff, editRetryPrompt, checksPrompt, previewPrompt, pastedErrorPrompt, staticForgeMd, staticReadme } from './engine/prompts.js';
-import { THEMES, kitFiles, kitPaths, hasKit, ensureKit, defaultDesign, parseDesign, designMd, themeCss, modelTier } from './engine/kit.js';
+import { THEMES, kitFiles, kitPaths, hasKit, ensureKit, defaultDesign, parseDesign, designMd, themeCss } from './engine/kit.js';
+import { modelTier } from './engine/tier.js';
 import { styleFindings } from './engine/look.js';
 import { safeName, downloadZip, exportPptx, exportDocx, exportXlsx, longDate, XLSX_FIRST_ROW } from './engine/exports.js';
 import { layoutAt, isDark, kickerOf, figuresOf, labelOf, density, twoCols, cardBox, figBox, headBox, keyFigure, whenOf, closingLines, plain as plainText } from './engine/deck.js';
@@ -155,8 +156,14 @@ function modelList() {
   // The admin's first Forge Cloud model is the primary: everyone starts with it ("forge:auto", so a new
   // primary applies to everyone who didn't pick a model). The rest are fallbacks, tried in order when the
   // chosen one is busy. "Auto" shows only while no Forge Cloud model is set up.
-  const pm = catalog.platform.available ? (catalog.platform.models || []) : [], primary = pm[0], fb = pm.slice(1);
-  const out = [primary
+  const pm = catalog.platform.available ? (catalog.platform.models || []) : [], primary = pm[0];
+  // Code mode starts with the admin's model for Code when there is one (the server picks it for "auto").
+  const chat = S.cur ? cur() : null, codeM = chat && chat.mode === 'code' && catalog.platform.code_model ? pm.find(x => x.id === catalog.platform.code_model) : null;
+  const fb = codeM ? pm.filter(x => x !== codeM) : pm.slice(1);   // with a Code model, the primary becomes its first fallback
+  const out = [codeM
+    ? { id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: codeM.name, primary: true, tag: 'Code', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
+      desc: 'Forge Cloud\'s model for Code · then ' + plural(pm.length - 1, 'fallback') + ' if busy · ' + quotaText() }
+    : primary
     ? { id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: primary.name, primary: true, tag: 'Primary', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
       desc: (fb.length === 1 ? 'Then ' + fb[0].name + ' if busy' : fb.length ? 'Then ' + fb.length + ' fallbacks if busy' : 'Forge Cloud') + ' · ' + quotaText() }
     : { id: 'forge:auto', mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: 'Forge Cloud', menuName: 'Auto', tag: 'Recommended', color: SOURCE_COLORS.forge, speed: 1.4, live: true,
@@ -1555,10 +1562,21 @@ async function runPlan(ctx) {
   let steps = b.plan.slice(0, 12).map(p => ({ title: p.title.slice(0, 300), status: 'todo' }));
   if (!steps.length) steps = [{ title: m.request.replace(/\s+/g, ' ').slice(0, 200), status: 'todo' }];
   const template = TEMPLATE_IDS.includes(b.template) ? b.template : 'react-express-sqlite';
+  // A single-page site is written in one answer, so its HTML, CSS and JavaScript match each other.
+  if (template === 'static' && steps.length > 1 && onePage(m.request, steps)) {
+    const parts = steps.map(x => x.title), all = 'Build the whole page: ' + parts.join('; ');
+    steps = [{ title: all.length > 300 ? all.slice(0, 299) + '…' : all, status: 'todo', parts: parts }];
+  }
   s1.detail = plural(steps.length, 'step') + ' · ' + TEMPLATE_NAMES[template]; endStep(ctx, s1);
   const r = m.run = { id: runId, goal: m.request, template: template, status: 'planning', steps: steps, current: 0, server: false };
   renderMsg(chat, m); scheduleSave();
   createServerRun(chat, r);   // in the background, so Approve shows at once
+}
+/** True when the request and plan are about one page (one .html file, no "pages"). */
+function onePage(request, steps) {
+  const text = request + '\n' + steps.map(x => x.title).join('\n');
+  const html = new Set((text.match(/\b[\w-]+\.html?\b/gi) || []).map(x => x.toLowerCase()));
+  return html.size <= 1 && !/\b(pages|multi-?page|several screens)\b/i.test(text);
 }
 const runCreates = new Map();
 function createServerRun(chat, r) {
@@ -1607,7 +1625,7 @@ async function runBuild(ctx) {
   if (fin.look && fin.look.note) fin.note = (fin.note ? fin.note + ' ' : '') + fin.look.note;
   r.status = 'done';
   serverRun(r, () => hooks.api.patchRun(r.id, { status: 'done', current_step: r.steps.length }));
-  m.summary = runSummary(r, fin);
+  m.summary = runSummary(r, fin, hasKit(ws.files));
   scheduleSave();
   checkpointLater(chat, r);
 }
@@ -1644,7 +1662,8 @@ async function runStepAt(ctx, r, i, resumed) {
   r.current = i; st.status = 'running'; st.error = null; st.note = null; ws.drafts = {};
   renderMsg(chat, m); scheduleSave();
   serverRun(r, () => hooks.api.patchRun(r.id, { status: 'running', current_step: i }).then(() => hooks.api.patchStep(r.id, i, { status: 'running' })));
-  const extra = resumed ? 'Resumed after a pause. Unfinished work on this step was thrown away, so do the whole step.' : '';
+  const extra = [resumed ? 'Resumed after a pause. Unfinished work on this step was thrown away, so do the whole step.' : '',
+    st.parts ? 'This is the whole site in one answer: write every file complete (index.html, style.css and app.js), so every class, id and script matches. It covers:\n' + st.parts.map(x => '- ' + x).join('\n') : ''].filter(Boolean).join('\n');
   const res = await turnWithRetries(ctx, {
     system: stepSystem(Object.assign({ preview: r.template !== 'static' }, kitOpts(ctx))),
     label: 'Step ' + (i + 1) + ' of ' + n + ': ' + st.title,
@@ -1858,14 +1877,14 @@ async function collectPreviewErrors(ctx) {
 function previewErrorTexts(ws) {
   return Array.from(new Set((ws.pvErrors || []).filter(e => e.kind === 'error').map(e => e.text))).slice(0, 8);
 }
-function runSummary(r, fin) {
+function runSummary(r, fin, kit) {
   const files = new Set();
   r.steps.forEach(x => (x.files || []).forEach(p => files.add(p)));
   const out = ['**Built** in ' + plural(r.steps.length, 'step') + ' · ' + plural(files.size, 'file') + ' changed · ' + TEMPLATE_NAMES[r.template] + '.'];
   if (!files.size) return out.concat('', 'The model didn\'t write any project files that Forge could read, so there is nothing new to preview. ' +
     'Try again, or pick a stronger coding model in the model menu (for example a larger Qwen Coder, DeepSeek or Llama model).').join('\n');
   if (fin.problems && fin.problems.length) out.push('', plural(fin.problems.length, 'check') + ' still ' + (fin.problems.length === 1 ? 'fails' : 'fail') + ': ' + fin.problems.slice(0, 3).map(p => (p.file ? '`' + p.file + '` ' : '') + p.message).join(' · ') + ' See the **Run** tab.');
-  else out.push('', 'All checks passed: imports, packages, ports, `.env.example` and README commands.');
+  else out.push('', 'All checks passed: imports, packages, ports, `.env.example`, README commands' + (kit ? ' and CSS class names.' : '.'));
   if (fin.previewErrors && fin.previewErrors.length) out.push('', 'The preview still shows ' + plural(fin.previewErrors.length, 'error') + '. Open the **Preview** tab to see ' + (fin.previewErrors.length === 1 ? 'it' : 'them') + '.');
   if (r.design && THEMES[r.design.theme]) {
     const lk = fin.look || {};
@@ -3020,8 +3039,8 @@ function openModelMenu(open) {
 }
 function renderMenuList() {
   ensureMenu();
-  const m = getModel(), q = ($('#menuQ').value || '').trim().toLowerCase();
-  const list = modelList().filter(x => !q || [x.menuName, x.name, x.tag, x.desc, x.group].some(v => v && String(v).toLowerCase().includes(q)));
+  const m = getModel(), q = ($('#menuQ').value || '').trim().toLowerCase(), code = isSmallForCode.mode();
+  const list = modelList().map(x => code && isSmallForCode(x) ? Object.assign({}, x, { desc: 'Small model · basic builds' + (x.desc ? ' · ' + x.desc : '') }) : x).filter(x => !q || [x.menuName, x.name, x.tag, x.desc, x.group].some(v => v && String(v).toLowerCase().includes(q)));
   const groups = GROUPS.filter(g => (g !== 'My key' || allowKeys() || list.some(x => x.group === g)) && (g !== 'Local' || allowLocal()));
   const html = groups.map(g => {
     const items = list.filter(x => x.group === g);
@@ -3063,6 +3082,13 @@ function updateComposer() {
   let hint;
   const cs = m.mode === 'platform' ? costState() : null;
   if (cs && cs.level) hint = ic('alert') + '<span class="hint-' + cs.level + '" title="' + esc(costText(cs)) + '">' + esc(costText(cs)) + '</span>';
+  else if (chat.mode === 'code' && isSmallForCode(m)) {
+    // A small model builds plain, fragile apps: say so, and offer a bigger one when there is one.
+    const better = modelList().find(x => x.live && x.mode !== 'mock' && modelTier(x) === 'large') || modelList().find(x => x.live && x.mode !== 'mock' && !isSmallForCode(x));
+    const text = (m.menuName || m.name) + ' is a small model, so apps it builds look basic.';
+    hint = ic('alert') + '<span class="hint-warn" title="' + esc(text + ' A bigger model builds better apps.') + '">' + esc(text) + '</span>' +
+      (better ? '<button class="hint-link" data-act="pick-model" data-id="' + esc(better.id) + '">Use ' + esc(better.menuName || better.name) + '</button>' : '');
+  }
   else if (m.mode === 'platform') hint = ic('globe') + '<span>Forge Cloud · ' + esc(catalog.loaded && !catalog.platform.available ? 'not set up on this server' : quotaText()) + '</span>';
   else if (m.mode === 'mock') hint = ic('globe') + '<span>Forge test model · test answers, no quota</span>';
   else if (m.mode === 'byok') {
@@ -3072,6 +3098,9 @@ function updateComposer() {
   else hint = ic('monitor') + '<span>Local · ' + esc(sourceName(m)) + ' · ' + esc(m.model) + '</span>';
   $('#compHint').innerHTML = hint;
 }
+/** True for a small model in Code mode (the test model is exempt: it only plays back test answers). */
+function isSmallForCode(m) { return !!m && m.mode !== 'mock' && modelTier(m) === 'small'; }
+isSmallForCode.mode = () => { const c = S.cur ? cur() : null; return !!c && c.mode === 'code'; };
 function showCompErr(t) { $('#compErr').textContent = t; }
 
 function emptyHTML(mode) {
@@ -3458,7 +3487,7 @@ function renderRun(body, chat) {
     (!checks ? '<p class="rp-muted">Not checked yet.</p>'
       : checks.problems.length ? '<ul class="rp-problems">' + checks.problems.map(p => '<li>' + ic('alert') + '<span>' + (p.file ? '<code>' + esc(p.file) + '</code> ' : '') + esc(p.message) + '</span></li>').join('') + '</ul>' +
         (chat.running ? '' : '<div class="rp-actions"><button class="mini primary" data-act="fix-checks">' + ic('wrench') + ' Fix with AI</button></div>')
-      : '<p class="rp-ok">' + ic('check') + 'All checks passed: imports, packages, ports, .env.example and README commands.</p>') + '</section>';
+      : '<p class="rp-ok">' + ic('check') + 'All checks passed: imports, packages, ports, .env.example, README commands' + (hasKit(ws.files) ? ' and CSS class names' : '') + '.</p>') + '</section>';
   h += '<section class="rp-card"><div class="rp-h"><h4>Got an error?</h4></div><p>Paste the error from your terminal or browser console. Forge finds the cause and fixes the files.</p>' +
     '<textarea id="pasteErr" class="rp-paste" rows="5" spellcheck="false" placeholder="Paste the error here" aria-label="Error to fix"></textarea>' +
     '<div class="rp-actions"><button class="mini primary" data-act="fix-pasted"' + (chat.running ? ' disabled' : '') + '>' + ic('wrench') + ' Fix it</button></div></section></div>';

@@ -53,11 +53,16 @@ export function usedClasses(files) {
 }
 
 /** What the reviewer should fix, as sentences. */
+/** [className, file] for every class the markup uses that no CSS defines. */
+export function missingClasses(files) {
+  const defined = definedClasses(files), missing = [];
+  usedClasses(files).forEach((p, n) => { if (!defined.has(n) && !IGNORE.test(n)) missing.push([n, p]); });
+  return missing;
+}
+
 export function styleFindings(files) {
   const out = [];
-  const defined = definedClasses(files), used = usedClasses(files);
-  const missing = [];
-  used.forEach((p, n) => { if (!defined.has(n) && !IGNORE.test(n)) missing.push([n, p]); });
+  const missing = missingClasses(files);
   if (missing.length) {
     const byFile = {};
     missing.forEach(([n, p]) => { (byFile[p] = byFile[p] || []).push('.' + n); });

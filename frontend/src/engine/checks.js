@@ -1,5 +1,6 @@
 // Checks before handing a project over (plan section 9.2). They read the files only; nothing runs.
 // Each problem: {check, file, message}. Failed checks go back to the model as a fix round.
+import { missingClasses } from './look.js';
 
 const JS_FILE = /\.(jsx?|tsx?|mjs|cjs)$/i;
 const NODE_BUILTINS = new Set(['assert', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console', 'constants', 'crypto', 'dgram', 'diagnostics_channel', 'dns', 'domain', 'events', 'fs', 'http', 'http2', 'https', 'inspector', 'module', 'net', 'os', 'path', 'perf_hooks', 'process', 'punycode', 'querystring', 'readline', 'repl', 'stream', 'string_decoder', 'sqlite', 'sys', 'test', 'timers', 'tls', 'trace_events', 'tty', 'url', 'util', 'v8', 'vm', 'wasi', 'worker_threads', 'zlib']);
@@ -180,9 +181,22 @@ function checkReadme(files, problems) {
 }
 
 /** Run every check. Returns the problems (at most 20). */
+// Class names in the markup that no CSS defines: those parts show unstyled, the usual sign that HTML and CSS
+// were written apart. Only in projects with Forge UI (new ones), where every class is the kit's or the app's own.
+function checkClasses(files, problems) {
+  if (!Object.keys(files).some(p => /(^|\/)forge-ui\.css$/.test(p))) return;
+  const byFile = {};
+  missingClasses(files).forEach(([n, p]) => { (byFile[p] = byFile[p] || []).push('.' + n); });
+  for (const p of Object.keys(byFile)) {
+    const c = byFile[p], many = c.length > 1;
+    problems.push({ check: 'styles', file: p, message: 'uses the class' + (many ? 'es ' : ' ') + c.slice(0, 12).join(', ') + (c.length > 12 ? ' and ' + (c.length - 12) + ' more' : '') +
+      ', but no CSS defines ' + (many ? 'them, so those parts show' : 'it, so that part shows') + ' unstyled. Add rules to the app\'s CSS, or use the Forge UI class that fits.' });
+  }
+}
+
 export function runChecks(files) {
   const problems = [];
-  const tasks = [checkLocalImports, checkPackages, checkPorts, checkEnv, checkReadme];
+  const tasks = [checkLocalImports, checkPackages, checkPorts, checkEnv, checkReadme, checkClasses];
   for (const t of tasks) {
     try { t(files, problems); } catch (e) { /* a check must never break the run */ }
   }

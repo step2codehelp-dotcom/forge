@@ -15,7 +15,7 @@ from .db import SessionLocal
 from .models import AppSetting
 
 LIMIT_KEYS = ("limit_prompts_day", "limit_tokens_day", "limit_tokens_month", "limit_streams", "limit_cost_day")
-NULLABLE_KEYS = LIMIT_KEYS + ("budget_month", "alert_cost_day")   # null = no limit / no alert
+NULLABLE_KEYS = LIMIT_KEYS + ("budget_month", "alert_cost_day", "code_model")   # null = no limit / no alert / none
 CACHE_SECONDS = 10.0
 
 _lock = threading.Lock()
@@ -48,6 +48,9 @@ def defaults() -> dict:
         # Guardrails page (app/ai/guardrails.py reads it, with defaults for anything missing). None = never set: off.
         "guardrails": None,
         "allow_share": True,            # people may give others view-only access to a chat or project
+        # The Forge Cloud model Code mode tries first ("provider:model", as the model menu sends it). None = the primary.
+        # Agent mode keeps the primary; the other models stay fallbacks in their order.
+        "code_model": None,
         # Auto-delete (app/autodelete.py): chats and projects nobody changed for this many days, once a day.
         "auto_delete": False,
         "auto_delete_days": 90,

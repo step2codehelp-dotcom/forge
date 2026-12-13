@@ -145,3 +145,16 @@ test('full-stack previews get the stand-in, static ones do not', async () => {
   assert.doesNotMatch(s.html, /__forgeMock/);
   assert.match(s.html, /__forgeAudit/);
 });
+
+test('the checks send classes with no CSS back to be fixed, in projects with Forge UI only', () => {
+  const files = withKit('html-fastapi-sqlite', defaultDesign(''));
+  files['frontend/index.html'] = files['frontend/index.html'].replace('<main class="app">', '<main class="app"><section class="hero-banner"><h2 class="hero-title">Hi</h2></section>');
+  const p = runChecks(files).filter(x => x.check === 'styles');
+  assert.equal(p.length, 1);
+  assert.equal(p[0].file, 'frontend/index.html');
+  assert.match(p[0].message, /^uses the classes \.hero-banner, \.hero-title, but no CSS defines them/);
+  files['frontend/style.css'] += '.hero-banner{padding:2rem}.hero-title{font-size:2rem}';
+  assert.deepEqual(runChecks(files), []);
+  // Older projects without the kit are left alone.
+  assert.deepEqual(runChecks({ 'index.html': '<div class="whatever">x</div>' }).filter(x => x.check === 'styles'), []);
+});

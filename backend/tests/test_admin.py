@@ -265,6 +265,22 @@ def test_forge_cloud_keys_and_models_from_the_console(client, admin, user, fake)
     assert fake_provider.Handler.requests[-1]["auth"] == "Bearer sk-forge-shared-key-9876"
     assert events[-1]["quota"]["used"] == 1
 
+    # A model for Code mode: Code answers on "auto" go to it first, Agent answers keep the primary.
+    client.patch(f"/api/admin/models/{second['id']}", headers=admin, json={"enabled": True})
+    r = client.patch("/api/admin/settings", headers=admin, json={"code_model": "openai_compatible:second-model"})
+    assert r.json()["code_model"] == "openai_compatible:second-model"
+    assert client.get("/api/ai/models", headers=user).json()["platform"]["code_model"] == "openai_compatible:second-model"
+    stream(client, user, mode="platform", model="auto", purpose="code", prompt="build it")
+    assert fake_provider.Handler.requests[-1]["body"]["model"] == "second-model"
+    stream(client, user, mode="platform", model="auto", purpose="agent", prompt="hi")
+    assert fake_provider.Handler.requests[-1]["body"]["model"] == "fake-coder"
+    # A code model that is switched off is ignored.
+    client.patch(f"/api/admin/models/{second['id']}", headers=admin, json={"enabled": False})
+    assert client.get("/api/ai/models", headers=user).json()["platform"]["code_model"] is None
+    stream(client, user, mode="platform", model="auto", purpose="code", prompt="build it")
+    assert fake_provider.Handler.requests[-1]["body"]["model"] == "fake-coder"
+    assert client.patch("/api/admin/settings", headers=admin, json={"code_model": None}).json()["code_model"] is None
+
     # Removing the key removes its models; Forge Cloud falls back to the server's settings.
     assert client.delete("/api/admin/keys/openai_compatible", headers=admin).status_code == 204
     assert client.get("/api/admin/models", headers=admin).json() == []
