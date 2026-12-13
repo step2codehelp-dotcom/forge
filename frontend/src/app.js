@@ -4,7 +4,7 @@ import { markSVG } from './brand.js';
 import { keyHelpHTML, startsFree, keyHelp, hostOf } from './keyhelp.js';
 import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK } from './engine/blocks.js';
 import { runChecks } from './engine/checks.js';
-import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest } from './engine/preview.js';
+import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest, LOADING_PAGE } from './engine/preview.js';
 import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, stepSystem, editSystem, fixSystem, designSystem, designPrompt, reviewSystem, reviewPrompt, handoff, editRetryPrompt, checksPrompt, previewPrompt, pastedErrorPrompt, staticForgeMd, staticReadme } from './engine/prompts.js';
 import { THEMES, kitFiles, kitPaths, hasKit, ensureKit, defaultDesign, parseDesign, designMd, themeCss } from './engine/kit.js';
 import { modelTier } from './engine/tier.js';
@@ -1455,6 +1455,7 @@ async function agentTurn(ctx, o) {
       } else {
         if (!seg.closed) { fail('cut_off', 'The answer stopped in the middle of this edit. Not applied.'); return; }
         if (ws.files[seg.path] == null) { fail('missing', 'This file does not exist'); return; }
+        if (!seg.pairs.length) { fail('format', 'No changes in a form Forge can read. Asking again.'); return; }
         const r = applyEditBlock(ws.files[seg.path], seg.pairs);
         if (!r.ok) { fail(r.reason, r.reason === 'ambiguous' ? 'The text to replace matches more than one place' : 'The text to replace was not found'); return; }
         ws.files[seg.path] = r.content;
@@ -1866,11 +1867,13 @@ async function collectPreviewErrors(ctx) {
   setTab(chat, 'preview');
   const t0 = Date.now();
   let readyAt = 0;
-  while (Date.now() - t0 < 9000) {
+  // The page reports "watched" once it has looked for blank pages and errors shown on it (forgeWatch).
+  while (Date.now() - t0 < 15000) {
     await ctx.wait(150);
     if (!isCur(chat) || ws.tab !== 'preview') return null;
+    if (ws.pvWatched) { await ctx.wait(150); break; }
     if (PV.ready && !readyAt) readyAt = Date.now();
-    if (readyAt && Date.now() - readyAt > 1500) break;
+    if (readyAt && Date.now() - readyAt > 9000) break;
   }
   return previewErrorTexts(ws);
 }
@@ -3394,7 +3397,7 @@ function runPreview(chat) {
 let pvSeq = 0;
 function renderPreview(body, chat) {
   const ws = chat.ws, entry = findEntry(ws.files);
-  ws.pvErrors = []; ws.pvMock = false; PV.ready = false;
+  ws.pvErrors = []; ws.pvMock = false; ws.pvWatched = false; PV.ready = false;
   if (!entry) {
     body.innerHTML = emptyPane('eye', 'Nothing to preview yet', ws.order.length ? 'This project has no index.html, so there is no page to show here.' + (chat.readOnly ? '' : ' The Run tab shows how to run it on your computer.') : 'Ask the agent to build an app and its frontend runs here.');
     return;
@@ -3408,6 +3411,7 @@ function renderPreview(body, chat) {
     '<button class="icon-btn sm" data-act="dl-zip" title="Download the project as a ZIP" aria-label="Download ZIP">' + ic('download') + '</button></div>' +
     '<div class="frame-wrap ' + (ws.device === 'mobile' ? 'mobile' : '') + '" id="frameWrap"><iframe id="pv" title="App preview" sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe></div>' +
     '<div class="pv-bar" id="pvBar" hidden></div></div>';
+  $('#pv').srcdoc = LOADING_PAGE;   // not a white frame while the page is built
   const seq = ++pvSeq;
   bundlePreview(ws.files).then(r => {
     const f = $('#pv');
@@ -3422,6 +3426,8 @@ function onPreviewMessage(e) {
   if (!d || d.forgePreview !== 1 || !f || e.source !== f.contentWindow) return;
   const chat = cur(), ws = chat.ws;
   if (d.type === 'ready') { PV.ready = true; return; }
+  if (d.type === 'started') return;
+  if (d.type === 'watched') { ws.pvWatched = true; return; }
   if (d.type === 'audit') { ws.pvAudit = Array.isArray(d.issues) ? d.issues.slice(0, 8).map(x => String(x).slice(0, 500)) : []; return; }
   if (d.type === 'mock') { ws.pvMock = true; updatePvBar(chat); return; }
   let item = null;

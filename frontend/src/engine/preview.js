@@ -110,6 +110,55 @@ export const CAPTURE = '(function(){var P=function(d){try{d.forgePreview=1;paren
   'X.prototype.send=function(){var x=this;x.addEventListener("loadend",function(){if(!x.status||x.status>=400)P({type:"request",url:String(x.__u),status:x.status})});return sd.apply(this,arguments)}}' +
   'addEventListener("load",function(){P({type:"ready"})})})();';
 
+/** Shown in the preview frame while Forge builds the page, instead of a white frame. */
+export const LOADING_PAGE = '<!doctype html><html><body style="margin:0;height:100vh;display:grid;place-items:center;background:#14110f;color:#8f8578;font:13px/1.4 system-ui,sans-serif">Building the preview…</body></html>';
+// A compiled app shows nothing until its packages load and it starts: say so instead of a white page.
+const LOADING_STYLE = '<style data-forge-loading>html:not([data-forge-started]) body::before{content:"Loading the preview…";position:fixed;inset:0;display:grid;place-items:center;' +
+  'background:#14110f;color:#8f8578;font:13px/1.4 system-ui,sans-serif;z-index:2147483646}</style>';
+
+// Errors an app catches and prints on the page, and pages that stay blank, never reach the console. So Forge
+// looks at the page: a JavaScript error shown on it, or a blank page, counts as a preview error and is fixed
+// like any other; a blank page also gets a short note instead of plain white. Posts "watched" when done.
+export function forgeWatch(win) {
+  var w = win || window, d = w.document, first = '';
+  var P = function (x) { try { x.forgePreview = 1; w.parent.postMessage(x, '*'); } catch (e) { /* not in a frame */ } };
+  var keep = function (m) { if (!first && m) first = String(m).slice(0, 300); };
+  w.addEventListener('error', function (e) { if (!(e.target && e.target !== w)) keep(e.message); }, true);
+  w.addEventListener('unhandledrejection', function (e) { var r = e && e.reason; keep(r && (r.message || r)); });
+  var JS_ERR = /(Cannot (?:read|set) propert(?:y|ies) of (?:undefined|null)|is not a function|is not defined|is not iterable|is not a constructor|Cannot destructure|Unexpected token|Unexpected end of JSON|is not valid JSON|Maximum update depth|Objects are not valid as a React child|Minified React error|Invalid hook call)/;
+  var shown = function (el) { return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length); };
+  var isBlank = function (b) {
+    if ((b.innerText || '').trim()) return false;
+    var els = b.querySelectorAll('img,svg,canvas,video,iframe,input,button,textarea,select');
+    for (var i = 0; i < els.length; i++) if (shown(els[i])) return false;
+    return true;
+  };
+  // Up to 10 s for a compiled app's packages to load, then up to 3 s for something to show.
+  function check(wait, again) {
+    var b = d.body;
+    if (!b) return;
+    var waiting = !!d.querySelector('script[data-forge-bundle]') && !d.documentElement.hasAttribute('data-forge-started') && !first;
+    if (waiting && wait < 10) { setTimeout(function () { check(wait + 1, again); }, 1000); return; }
+    var blank = isBlank(b);
+    if (blank && again < 3) { setTimeout(function () { check(wait, again + 1); }, 1000); return; }
+    var lines = (b.innerText || '').split('\n').filter(function (l) { return JS_ERR.test(l); });
+    if (lines.length) P({ type: 'error', message: 'The page shows this error: ' + lines[0].trim().slice(0, 300) });
+    d.documentElement.setAttribute('data-forge-started', '');
+    if (blank) {
+      P({ type: 'error', message: 'The page is blank: the app showed nothing' + (first ? '. It stopped with: ' + first : '.') });
+      var n = d.createElement('div'), h = d.createElement('b'), t = d.createElement('p');
+      n.setAttribute('data-forge-blank', '');
+      n.style.cssText = 'position:fixed;inset:0;display:grid;place-content:center;gap:8px;padding:24px;background:#14110f;color:#e9dccb;font:14px/1.5 system-ui,sans-serif;text-align:center;z-index:2147483647';
+      h.textContent = 'The app shows nothing';
+      t.style.cssText = 'margin:0;max-width:460px;color:#a89a88';
+      t.textContent = first ? 'It stopped with an error: ' + first : 'It ran without errors but drew nothing on the page.';
+      n.appendChild(h); n.appendChild(t); b.appendChild(n);
+    }
+    P({ type: 'watched' });
+  }
+  w.addEventListener('load', function () { setTimeout(function () { check(0, 0); }, 800); });
+}
+
 // The backend can't run in the browser, so for full-stack projects the preview answers /api calls
 // itself with sample data kept in the tab, following the API rules in every template's FORGE.md:
 // lists are JSON arrays, create and update return the saved object, delete returns 204.
@@ -280,7 +329,7 @@ function errorPage(message) {
   return '<!doctype html><html><head><meta charset="utf-8"><' + SCR + '>' + CAPTURE + '</' + SCR + '>' +
     '<style>body{margin:0;font:14px/1.5 system-ui,sans-serif;background:#1a0f0c;color:#ffd9cc;padding:24px}pre{white-space:pre-wrap;font:12.5px/1.6 ui-monospace,monospace;background:#0f0a08;border:1px solid #5a2a1c;border-radius:8px;padding:14px}</style>' +
     '</head><body><b>The preview could not be built</b><pre id="e"></pre><' + SCR + '>document.getElementById("e").textContent=' + JSON.stringify(message) + ';' +
-    'parent.postMessage({forgePreview:1,type:"error",message:' + JSON.stringify(message) + '},"*")</' + SCR + '></body></html>';
+    'parent.postMessage({forgePreview:1,type:"error",message:' + JSON.stringify(message) + '},"*");parent.postMessage({forgePreview:1,type:"watched"},"*")</' + SCR + '></body></html>';
 }
 
 // Compile the module graph that starts at `entry` into one inline script.
@@ -345,6 +394,7 @@ async function bundleModules(files, entry, rootDir) {
   out += 'var cache={};function load(id){if(cache[id])return cache[id].exports;var d=defs[id];var module={exports:{}};cache[id]=module;' +
     'd[0](function(spec){var t=d[1][spec];if(t==null)throw new Error("Cannot find module \\""+spec+"\\" from "+id);if(t.charAt(0)==="#")return ext[t.slice(1)];return load(t)},module,module.exports);return module.exports}\n';
   out += 'load(' + JSON.stringify(entry) + ');\n';
+  out += 'try{document.documentElement.setAttribute("data-forge-started","");parent.postMessage({forgePreview:1,type:"started"},"*")}catch(e){}\n';
   return { script: out, externals: Object.keys(ext), modules: order.length };
 }
 
@@ -386,13 +436,14 @@ export async function buildPreview(files) {
     for (const job of jobs) {
       const b = await bundleModules(files, job.entry, rootDir);
       kind = 'bundled';
-      html = html.replace(job.mark, () => '<' + SCR + ' type="module">\n' + escScript(b.script) + '</' + SCR + '>');
+      html = html.replace(job.mark, () => '<' + SCR + ' type="module" data-forge-bundle>\n' + escScript(b.script) + '</' + SCR + '>');
     }
   } catch (e) {
     return { html: errorPage(e && e.message ? e.message : String(e)), kind: 'error', entry: entry, backend: backend, error: e && e.message };
   }
   const capture = (backend ? '<' + SCR + '>(' + forgeMock.toString() + ')()</' + SCR + '>' : '') +
-    '<' + SCR + '>' + CAPTURE + '</' + SCR + '><' + SCR + '>(' + forgeAudit.toString() + ')()</' + SCR + '>';
+    '<' + SCR + '>' + CAPTURE + '</' + SCR + '><' + SCR + '>(' + forgeWatch.toString() + ')()</' + SCR + '><' + SCR + '>(' + forgeAudit.toString() + ')()</' + SCR + '>' +
+    (kind === 'bundled' ? LOADING_STYLE : '');
   if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + capture);
   else if (/<html[^>]*>/i.test(html)) html = html.replace(/<html[^>]*>/i, m => m + '<head>' + capture + '</head>');
   else html = capture + html;

@@ -181,6 +181,51 @@ function checkReadme(files, problems) {
 }
 
 /** Run every check. Returns the problems (at most 20). */
+// What a JavaScript file exports: names, whether it has a default, and whether it can't be known
+// (export * or CommonJS), in which case nothing is reported.
+function exportsOf(src) {
+  const code = stripComments(src), names = new Set();
+  let def = /\bexport\s+default\b/.test(code), open = /\bexport\s*\*\s*from\b|\bmodule\.exports\b|\bexports\.[\w$]+\s*=/.test(code);
+  let m;
+  const decl = /\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function\s*\*?|class|const|let|var|enum|type|interface)\s+([A-Za-z_$][\w$]*)/g;
+  while ((m = decl.exec(code))) names.add(m[1]);
+  const destr = /\bexport\s+(?:const|let|var)\s*\{([^}]*)\}/g;
+  while ((m = destr.exec(code))) m[1].split(',').forEach(x => { const n = x.split(':').pop().split('=')[0].trim(); if (n) names.add(n); });
+  const list = /\bexport\s*(?:type\s*)?\{([^}]*)\}/g;
+  while ((m = list.exec(code))) m[1].split(',').forEach(x => { const n = x.trim().split(/\s+as\s+/).pop().trim(); if (n === 'default') def = true; else if (n) names.add(n); });
+  const starAs = /\bexport\s*\*\s*as\s+([A-Za-z_$][\w$]*)/g;
+  while ((m = starAs.exec(code))) names.add(m[1]);
+  return { names: names, def: def, open: open };
+}
+// A named import the other file doesn't export: in the browser preview the name is just undefined, so the app
+// fails later with "Cannot read properties of undefined". Only local files; packages are not checked.
+function checkNamedImports(files, problems) {
+  const cache = {};
+  for (const p of Object.keys(files)) {
+    if (!JS_FILE.test(p) || /(^|\/)node_modules\//.test(p)) continue;
+    const code = stripComments(files[p]);
+    const re = /\bimport\s+(?!type\b)([A-Za-z_$][\w$]*)?\s*,?\s*(?:\{([^}]*)\})?\s*from\s*(['"])(\.{1,2}\/[^'"\n]+)\3/g;
+    let m;
+    while ((m = re.exec(code))) {
+      const spec = m[4].split(/[?#]/)[0], base = join(dirname(p), spec);
+      if (base == null) continue;
+      const target = RESOLVE_EXT.map(e => base + e).find(x => files[x] != null && JS_FILE.test(x));
+      if (!target) continue;
+      const ex = cache[target] || (cache[target] = exportsOf(files[target]));
+      if (ex.open) continue;
+      const missing = [];
+      if (m[1] && !ex.def) missing.push('a default export (' + m[1] + ')');
+      (m[2] || '').split(',').forEach(x => {
+        const n = x.trim().replace(/^type\s+/, '').split(/\s+as\s+/)[0].trim();
+        if (n && n !== 'default' && !ex.names.has(n)) missing.push('"' + n + '"');
+        if (n === 'default' && !ex.def) missing.push('a default export');
+      });
+      if (missing.length) problems.push({ check: 'imports', file: p, message: 'imports ' + missing.join(', ') + ' from "' + m[4] + '", but ' + target + ' does not export ' + (missing.length > 1 ? 'them' : 'it') +
+        (ex.names.size ? ' (it exports ' + Array.from(ex.names).slice(0, 8).join(', ') + (ex.def ? ' and a default' : '') + ')' : ex.def ? ' (it only has a default export)' : '') + '. The name would be undefined.' });
+    }
+  }
+}
+
 // Class names in the markup that no CSS defines: those parts show unstyled, the usual sign that HTML and CSS
 // were written apart. Only in projects with Forge UI (new ones), where every class is the kit's or the app's own.
 function checkClasses(files, problems) {
@@ -196,7 +241,7 @@ function checkClasses(files, problems) {
 
 export function runChecks(files) {
   const problems = [];
-  const tasks = [checkLocalImports, checkPackages, checkPorts, checkEnv, checkReadme, checkClasses];
+  const tasks = [checkLocalImports, checkNamedImports, checkPackages, checkPorts, checkEnv, checkReadme, checkClasses];
   for (const t of tasks) {
     try { t(files, problems); } catch (e) { /* a check must never break the run */ }
   }

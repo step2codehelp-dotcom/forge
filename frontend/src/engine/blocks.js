@@ -33,7 +33,9 @@ const NAME_ANY = /^\s*(?:\d+[.)]\s+)?\**\s*NAME\s*\**\s*:/i;
 
 /** A safe project path: forward slashes, no leading slash, no "..", or null. */
 export function cleanPath(p) {
-  let s = String(p || '').trim().replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/^\/+/, '');
+  // Models sometimes leave quotes, backticks or brackets around the path: path="app.js") or path=`app.js`.
+  let s = String(p || '').trim().replace(/^[\s"'`([{<]+/, '').replace(/[\s"'`)\]}>,;:]+$/, '');
+  s = s.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/^\/+/, '');
   s = s.replace(/\/{2,}/g, '/');
   if (!s || s.length > 300 || /^[a-zA-Z]:/.test(s)) return null;
   if (s.split('/').some(part => part === '..' || part === '.' || part === '')) return null;
@@ -58,6 +60,11 @@ function finishContent(s, closed) {
 }
 function splitEdit(body) {
   const pairs = [];
+  // Many models know the merge-conflict style: <<<<<<< SEARCH, =======, >>>>>>> REPLACE. Read it as Forge's own.
+  if (/^[ \t]*<{5,9}[ \t]*SEARCH\b/m.test(body)) {
+    body = body.replace(/^[ \t]*<{5,9}[ \t]*SEARCH\b[^\n]*$/gm, '<<<SEARCH>>>').replace(/^[ \t]*={5,9}[ \t]*$/gm, '<<<REPLACE>>>')
+      .replace(/^[ \t]*>{5,9}[ \t]*REPLACE\b[^\n]*\r?\n?/gm, '');
+  }
   body = body.replace(/[ \t]*<<<\s*END[\s_-]*(?:SEARCH|REPLACE)\s*>{2,3}[ \t]*\r?\n?/g, '')
     .replace(/<<<\s*SEARCH\s*>{2,3}/g, '<<<SEARCH>>>').replace(/<<<\s*REPLACE\s*>{2,3}/g, '<<<REPLACE>>>');
   const re = /<<<SEARCH>>>\r?\n?([\s\S]*?)<<<REPLACE>>>\r?\n?([\s\S]*?)(?=<<<SEARCH>>>|$)/g;

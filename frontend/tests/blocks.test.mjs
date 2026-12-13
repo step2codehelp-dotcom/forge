@@ -91,3 +91,15 @@ test('a plan answer with every part numbered still gives every step and the temp
   assert.equal(planIntro(t), 'I will build a to-do app with filters.');
   assert.equal(parseBlocks('Plan below.\n**TEMPLATE:** `static`\n- [ ] 1. Page').template, 'static');
 });
+
+test('paths with stray quotes or brackets, and merge-conflict style edits', () => {
+  assert.equal(cleanPath('"backend/db.js")'), 'backend/db.js');
+  assert.equal(cleanPath('`frontend/src/App.jsx`'), 'frontend/src/App.jsx');
+  assert.equal(cleanPath('(src/app.js),'), 'src/app.js');
+  const b = parseBlocks('<<<EDIT path="backend/db.js")>>>\n<<<<<<< SEARCH\nconst a = 1;\n=======\nconst a = 2;\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nlet b;\n=======\nlet b = 3;\n>>>>>>> REPLACE\n<<<END EDIT>>>');
+  assert.equal(b.edits[0].path, 'backend/db.js');
+  assert.deepEqual(b.edits[0].pairs, [{ search: 'const a = 1;', replace: 'const a = 2;' }, { search: 'let b;', replace: 'let b = 3;' }]);
+  assert.deepEqual(applyEditBlock('const a = 1;\nlet b;\n', b.edits[0].pairs), { ok: true, content: 'const a = 2;\nlet b = 3;\n' });
+  // An edit with nothing readable in it has no pairs: Forge asks again instead of reporting "0 changes".
+  assert.deepEqual(parseBlocks('<<<EDIT path="a.js">>>\nchange the title to Notes\n<<<END EDIT>>>').edits[0].pairs, []);
+});

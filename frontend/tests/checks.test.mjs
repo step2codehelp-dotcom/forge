@@ -45,3 +45,19 @@ test('handoff includes plan, rules, files and error within budget', () => {
   assert.match(h, /# Last error\nTypeError: x/);
   assert.ok(h.length < 70000, 'about 12k tokens of files plus the rest: ' + h.length);
 });
+
+test('named imports that the other file does not export', () => {
+  const files = {
+    'frontend/src/api.js': 'export const notesApi = { list: () => fetch("/api/notes") };\nexport default notesApi;\n',
+    'frontend/src/App.jsx': 'import { api } from "./api.js";\nimport notes, { notesApi as n } from "./api.js";\nimport Card from "./Card.jsx";\nexport default function App() { return null; }\n',
+    'frontend/src/Card.jsx': 'export function Card() { return null; }\n',
+    'frontend/src/ok.js': 'const x = 1, z = 2;\nexport { x as y, z };\nexport async function go() {}\n',
+    'frontend/src/use.js': 'import { y, z, go } from "./ok.js";\nimport * as all from "./ok.js";\n',
+    'frontend/src/cjs.js': 'module.exports = { a: 1 };\n',
+    'frontend/src/use2.js': 'import { a } from "./cjs.js";\nimport { b } from "react";\n'
+  };
+  const p = runChecks(files).filter(x => x.check === 'imports');
+  assert.equal(p.length, 2, JSON.stringify(p));
+  assert.match(p[0].message, /^imports "api" from "\.\/api\.js", but frontend\/src\/api\.js does not export it \(it exports notesApi and a default\)/);
+  assert.match(p[1].message, /^imports a default export \(Card\) from "\.\/Card\.jsx"/);
+});

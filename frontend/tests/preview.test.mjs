@@ -52,3 +52,10 @@ test('backend requests are recognised', () => {
   assert.equal(isBackendRequest('https://esm.sh/react@19'), false);
   assert.equal(isBackendRequest('https://api.github.com/users'), false);
 });
+
+test('every preview looks for blank pages and errors shown on the page', async () => {
+  const s = await buildPreview({ 'index.html': '<html><head></head><body><p>Hi</p></body></html>' });
+  assert.match(s.html, /data-forge-blank/);
+  assert.match(s.html, /The page shows this error/);
+  assert.doesNotMatch(s.html, /data-forge-loading/, 'a static page needs no loading note');
+});
