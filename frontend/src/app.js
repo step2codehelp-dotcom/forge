@@ -28,6 +28,7 @@ import * as PA from './engine/paper.js';
 import * as A2 from './engine/a2ui.js';
 import * as LA from './engine/liveapps.js';
 import * as GF from './engine/gforms.js';
+import * as CD from './engine/cards.js';
 import { makeGoogle } from './engine/google.js';
 import * as FG from './engine/figures.js';
 import * as IG from './engine/integrity.js';
@@ -974,6 +975,17 @@ function agentSystem(ask, long, sources) {
   } else if (ask && ask.kind === 'sheet') {
     out.push('THIS REQUEST: the user asked for a spreadsheet' + (file ? ' (they will download ' + file + ')' : '') + '. Give one Markdown table with a header row, as described above, then at most a short note.' + noFiles +
       (ask.google ? ' They want it in Google Sheets: Forge makes it into a real Google Sheet with a button under your answer, so never say you cannot create Google Sheets.' : ''));
+  } else if (ask && ask.kind === 'quiz') {
+    out.push('THIS REQUEST: the user wants a quiz or flashcards. Forge shows it as an interactive card that checks the answers, so never write the answers in your text. ' +
+      'Write one short sentence, then ONE ```quiz block of JSON: {"title": "...", "questions": [{"question": "...", "options": ["...", "...", "...", "..."], "answer": "the exact text of the right option", "explain": "one sentence on why"}]}. ' +
+      'As many questions as asked, else 8; 4 options each with exactly one clearly right; mix easy and harder ones. For flashcards write {"title": "...", "cards": [{"front": "...", "back": "..."}]} instead. Nothing after the block.');
+  } else if (ask && ask.kind === 'plan') {
+    out.push('THIS REQUEST: the user wants a trip or day plan. Forge shows it as cards with a Google Maps link for every stop. Write one short sentence, then ONE ```plan block of JSON: ' +
+      '{"title": "...", "place": "city or area", "days": [{"title": "Day 1: ...", "stops": [{"time": "9:00", "name": "the place\'s real name", "where": "area", "note": "what to do there", "cost": "₹200"}]}], "total": "rough total", "tips": ["..."]}. ' +
+      'Only real, well-known places that exist (never invented ones), 3 to 6 stops a day in a sensible order, with travel time in mind. Costs are rough estimates. After the block, at most one short line.');
+  } else if (ask && ask.kind === 'choices') {
+    out.push('THIS REQUEST: the user wants options to pick from. Forge shows each option as a card with a "Use this" button. Write one short sentence, then ONE ```choices block of JSON: ' +
+      '{"question": "Which one do you like?", "options": [{"title": "...", "detail": "one line on why"}]} with 3 to 6 strong, clearly different options (as many as asked). Nothing after the block.');
   } else if (ask && ask.kind === 'form' && ask.followForm) {
     out.push('THIS CHAT made a form earlier (the ```form block in an earlier answer), which Forge turns into a Google Form. If the user asks to change the form, write the whole changed form again as ONE ```form block in the same JSON format, ' +
       'with one short sentence before it. Otherwise answer normally, without a form block.');
@@ -987,9 +999,25 @@ function agentSystem(ask, long, sources) {
   }
   return out.join('\n');
 }
+// The request a brief was about, with the length or slide count its answers gave ("How long?: Short (1 to 2 pages)").
+function briefAsk(um) {
+  const a = Object.assign({}, um.briefOf);
+  for (const line of String(um.text || '').split('\n')) {
+    const m = /^- (.+?): (.+)$/.exec(line.trim());
+    if (!m || !/\b(long|length|size|pages?|words?|slides?|how many)\b/i.test(m[1])) continue;
+    const v = m[2].trim(), f = askedFormat(/^\d+$/.test(v) && /slides?/i.test(m[1]) ? v + ' slides' : v);
+    if (f.slides && a.kind === 'slides') a.slides = f.slides;
+    if (f.pages && a.kind !== 'slides') a.pages = f.pages;
+    if (f.words) a.words = f.words;
+    if (/\b(short|brief|one[- ]pager)\b/i.test(v)) a.short = true;
+  }
+  return a;
+}
 // The format asked for in the latest message (none: the model chooses, as before).
 function askFor(chat, msg) {
   const earlier = chat.messages.slice(0, chat.messages.indexOf(msg)), before = earlier.filter(m => m.role === 'user');
+  // The answers to a brief ("Here are the details …") are for the document or slides the brief was about.
+  if (before.length && before[before.length - 1].briefOf) return briefAsk(before[before.length - 1]);
   const a = askedFormat(before.length ? before[before.length - 1].text : '');
   // A change to a document this chat already made ("fix the title of the report") keeps that document's length.
   if (a.kind === 'document' && !a.pages && !a.words && !a.short) {
@@ -1242,6 +1270,19 @@ async function runLive(ctx) {
   const resume = !!ctx.resume && !!(msg.text || '').trim();
   if (!msg.ask) msg.ask = askFor(chat, msg);
   const ask = msg.ask;
+  // A short request for a document or slides: a few questions first (a brief card), then it's written.
+  if (!resume && needsBrief(chat, msg, ask)) {
+    msg.text = '';
+    await streamAnswer(ctx, { system: briefSystem(ask), messages: apiHistory(chat, msg), apiId: apiId, label: 'Asking a few details first' });
+    const card = CD.parseCard(msg.text);
+    if (card && card.kind === 'brief') {
+      msg.briefFor = Object.assign({}, ask);
+      setCard(msg, card);
+      renderMsg(chat, msg); scheduleSave();
+      return;
+    }
+    msg.text = '';   // no usable questions: write it now
+  }
   if (!resume && !msg.long) { const lp = longPlan(ask); if (lp) msg.long = Object.assign(lp, { id: uid(), names: null, next: 0, part: 0, mark: 0 }); }
   const history = apiHistory(chat, msg);
   // Sources (plan section 11): search first when the server has a search provider.
@@ -1286,6 +1327,16 @@ async function runLive(ctx) {
     return;
   }
   if (ask.kind === 'form' && !ask.followForm) msg.note = 'The model didn\'t write the form in the format Forge can make into a Google Form. Ask again, or pick another model.';
+  // A quiz, a plan or options to pick from: an interactive card (A2UI).
+  const card = ['quiz', 'plan', 'choices'].includes(ask.kind) || CD.writesCard(msg.text) ? CD.parseCard(msg.text) : null;
+  if (card && card.kind !== 'brief') {
+    await step(ctx, { label: { quiz: card.spec.cards ? 'Making the flashcards' : 'Making the quiz', plan: 'Making the plan', choices: 'Laying out the options' }[card.kind],
+      detail: card.kind === 'quiz' ? plural((card.spec.cards || card.spec.questions).length, card.spec.cards ? 'card' : 'question') : card.kind === 'plan' ? plural(card.spec.days.length, 'day') : plural(card.spec.options.length, 'option') }, 250, () => {});
+    setCard(msg, card);
+    if (chat.autoTitle === 'first' && card.kind !== 'choices') { chat.title = shorten(card.spec.title, 60); chat.autoTitle = 'done'; renderHistory(); }
+    renderMsg(chat, msg); scheduleSave();
+    return;
+  }
   // What it made: the kind the person asked for; when they named none, worked out from the answer.
   const footer = '', text = msg.text;
   let slides = null, table = null, isDoc = false;
@@ -1435,9 +1486,11 @@ function a2Act(chat, el) {
   const f = a2Find(chat, el);
   if (!f) return;
   if (chat.running) { a2Note(f.box, 'Wait for the answer to finish, or stop it first.'); return; }
-  const r = A2.actionFor(f.m.a2ui, f.sid, el.dataset.a2C, el.dataset.a2Scope || '');
+  const c = f.m.a2ui.s[f.sid] && f.m.a2ui.s[f.sid].components[el.dataset.a2C], ev = c && c.action && c.action.event;
+  const r = A2.actionFor(f.m.a2ui, f.sid, el.dataset.a2C, el.dataset.a2Scope || '', { noChecks: !!f.m.card && !CD.needsAnswers(ev && ev.name) });
   if (r.error) { a2Note(f.box, r.error); return; }
   a2Note(f.box, '');
+  if (f.m.card && cardAct(chat, f.m, r.action)) return;
   sendNow(r.label, { action: r.action, quiet: true }, chat);
 }
 function a2Field(chat, el) {
@@ -1578,6 +1631,47 @@ function outputCardHTML(m) {
 // ---- Google Forms and Sheets (engine/google.js, engine/gforms.js). With the server's GOOGLE_CLIENT_ID the person
 // signs in with Google and the file is made in their own Drive; without it (or in the desktop app, where Google's
 // sign-in window can't open) Forge gives the no-setup way: an Apps Script for forms, an Excel file for sheets.
+// ---- Agent mode's interactive cards (engine/cards.js): a brief before writing, options, quizzes, plans.
+function setCard(msg, card) {
+  msg.card = { kind: card.kind, spec: card.spec, st: card.st || {} };
+  msg.a2ui = A2.applyMessages(null, A2.checkMessages(CD.cardA2ui(msg.card)).messages, 'forge').state;
+}
+// Only a short first request for something new gets a brief; "just write it" in the request skips it.
+function needsBrief(chat, msg, ask) {
+  if (chat.mode !== 'agent' || !ask || (ask.kind !== 'document' && ask.kind !== 'slides')) return false;
+  const before = chat.messages.slice(0, chat.messages.indexOf(msg)), um = before.filter(m => m.role === 'user').pop();
+  if (!um || um.briefOf || um.action || um.shot) return false;
+  if (before.some(m => m.role === 'ai' && (m.output || m.card || m.form || m.liveApp))) return false;   // a follow-up to something made here
+  if (/\b(just write|no questions|don'?t ask|without asking|skip the questions|right away)\b/i.test(um.text)) return false;
+  return um.text.trim().split(/\s+/).length <= 40;
+}
+function briefSystem(ask) {
+  const what = ask.kind === 'slides' ? 'slides' : ask.short ? 'a short document' : 'a document';
+  return 'You are Forge. The user asked for ' + what + '. Before writing, ask them for the few details that change the result most. ' +
+    'Reply with ONE short sentence, then ONE ```brief block of JSON: {"title": "A few details first", "questions": [...]} with 3 to 6 questions, each ' +
+    '{"title": "...", "type": "choice" | "checkboxes" | "dropdown" | "short" | "paragraph" | "date", "options": ["..."], "required": false}. ' +
+    'Prefer choice questions with 3 to 5 sensible options, so the person clicks instead of typing; end with one optional paragraph question for anything else. ' +
+    'For an invoice, receipt, certificate, resume, letter or anything built from exact facts, ask for those facts instead (names, dates, items with amounts, addresses), with short or paragraph questions, and mark the essential ones required. ' +
+    'Never ask about what the user already said, and never ask for passwords, card or bank details or ID numbers. Write nothing else: the ' + what.replace(/^a /, '') + ' is written after they answer.';
+}
+// A button on one of these cards: checking a quiz or flipping a card stays here; a pick or the brief's answers go
+// to the agent as the next message. False: not one of Forge's own actions.
+function cardAct(chat, m, a) {
+  const c = m.card, ctx = a.context || {}, s = m.a2ui && m.a2ui.s[a.surfaceId];
+  const data = (s && s.data) || {}, redraw = () => { setCard(m, c); renderMsg(chat, m); scheduleSave(); };
+  switch (a.name) {
+    case 'brief_submit': c.st = { answers: data.answers || {}, sent: true }; redraw(); sendNow(CD.briefMessage(c.spec, c.st.answers), { briefOf: m.briefFor || { kind: 'document' } }, chat); return true;
+    case 'brief_skip': c.st = { answers: data.answers || {}, sent: true }; redraw(); sendNow('Just write it with sensible choices.', { briefOf: m.briefFor || { kind: 'document' } }, chat); return true;
+    case 'pick': { const i = +ctx.option; if (c.spec.options && c.spec.options[i]) sendNow(CD.pickMessage(c.spec, i), {}, chat); return true; }
+    case 'quiz_check': c.st = { answers: data.answers || {}, checked: true }; redraw(); return true;
+    case 'quiz_again': c.st = {}; redraw(); return true;
+    case 'quiz_more': sendNow(CD.quizMoreMessage(c.spec, c.st.answers), {}, chat); return true;
+    case 'flip': c.st = Object.assign({}, c.st, { flipped: Object.assign({}, c.st.flipped, { [+ctx.card]: true }) }); redraw(); return true;
+    case 'flip_all': c.st = Object.assign({}, c.st, { flipped: Object.fromEntries((c.spec.cards || []).map((_, i) => [i, true])) }); redraw(); return true;
+    case 'plan_doc': sendNow('Write this plan as a document I can download, with every day, stop, time and cost.', {}, chat); return true;
+  }
+  return false;
+}
 const googleOn = () => !!catalog.google_client_id && !DK.enabled;
 let gDlg = {};   // what the Google dialog on screen is about: {script, sheet, fallback}
 function formCardHTML(m) {
@@ -3483,7 +3577,7 @@ function sendNow(text, opts, target) {
     um = redo.um; um.text = text; um.edited = true;
     if (chat.autoTitle === 'first' && chat.messages.find(m => m.role === 'user') === um) chat.title = chatTitle(text);
   } else {
-    um = Object.assign({ id: uid(), role: 'user', text: text }, refs.length ? { refs: refs } : {}, o.action ? { action: o.action } : {});
+    um = Object.assign({ id: uid(), role: 'user', text: text }, refs.length ? { refs: refs } : {}, o.action ? { action: o.action } : {}, o.briefOf ? { briefOf: o.briefOf } : {});
     if (o.shot) { um.shot = { w: o.shot.width, h: o.shot.height, pins: o.shot.pins }; SHOT.url.set(um.id, o.shot.url); SHOT.data.set(um.id, o.shot); putShot(um.id, o.shot); }
     chat.messages.push(um);
     if (chat.title === 'New chat') { chat.title = chatTitle(text); chat.autoTitle = 'first'; }
@@ -4752,6 +4846,10 @@ function msgHTML(chat, m) {
     const t = A2.visibleText(m.text || '');
     if (t || m.streaming) h += '<div class="md">' + withCursor(md(t + (m.streaming ? CUR : ''))) + '</div>';
     h += a2uiHTML(chat, m);
+  } else if (m.card || (m.streaming && CD.writesCard(m.text))) {
+    const t = CD.visibleText(m.text || '');
+    if (t || m.streaming) h += '<div class="md">' + withCursor(md(t + (m.streaming ? CUR : ''))) + '</div>';
+    h += m.card ? a2uiHTML(chat, m) : '<div class="gf-prev">' + ic('list') + ' Making the card…</div>';
   } else if (m.form || (m.streaming && GF.writesForm(m.text))) {
     const t = GF.visibleText(m.text || '');
     if (t || m.streaming) h += '<div class="md">' + withCursor(md(t + (m.streaming ? CUR : ''))) + '</div>';

@@ -389,8 +389,53 @@ def mock_answer(prompt: str, purpose: str | None, n_tokens: int, system: str = "
     return f"# Mock answer\n\n**Your request:** {title}\n\n" + " ".join(words[:n_tokens]) + "\n"
 
 
+def _block(kind: str, lead: str, spec: dict, tail: str = "") -> str:
+    return lead + "\n\n```" + kind + "\n" + json.dumps(spec, indent=1, ensure_ascii=False) + "\n```" + (("\n\n" + tail) if tail else "")
+
+
+def _mock_cards(system: str, prompt: str) -> str | None:
+    """Agent mode's interactive cards: a brief before writing, a quiz or flashcards, a trip plan, options to pick."""
+    if "Before writing, ask them for the few details" in system:
+        slides = "asked for slides" in system
+        return _block("brief", "A few quick questions so it fits what you need.", {"title": "A few details first", "questions": [
+            {"title": "Who is it for?", "type": "choice", "options": ["Students", "Managers", "Customers", "General readers"], "required": True},
+            {"title": "How many slides?" if slides else "How long?", "type": "choice",
+             "options": ["5", "10", "15"] if slides else ["Short (1 to 2 pages)", "Medium (4 to 6 pages)", "Long (8 or more pages)"]},
+            {"title": "Tone", "type": "choice", "options": ["Formal", "Friendly", "Persuasive"]},
+            {"title": "Anything it must cover?", "type": "paragraph"}]})
+    if "THIS REQUEST: the user wants a quiz or flashcards" in system:
+        if re.search(r"flash ?cards?", prompt, re.I):
+            return _block("quiz", "Here are your flashcards.", {"title": "Spanish verbs", "cards": [
+                {"front": "hablar", "back": "to speak"}, {"front": "comer", "back": "to eat"}, {"front": "vivir", "back": "to live"}]})
+        return _block("quiz", "Here's a short quiz. Pick an answer for each, then check.", {"title": "Photosynthesis quiz", "questions": [
+            {"question": "Where in the plant cell does photosynthesis happen?", "options": ["Mitochondria", "Chloroplasts", "Nucleus", "Ribosomes"],
+             "answer": "Chloroplasts", "explain": "Chloroplasts hold chlorophyll, which captures light."},
+            {"question": "Which gas do plants take in for photosynthesis?", "options": ["Oxygen", "Nitrogen", "Carbon dioxide", "Hydrogen"],
+             "answer": "Carbon dioxide", "explain": "CO2 is fixed into sugar in the Calvin cycle."},
+            {"question": "What does photosynthesis release?", "options": ["Oxygen", "Methane", "Carbon dioxide", "Ammonia"],
+             "answer": "Oxygen", "explain": "Oxygen comes from splitting water."}]})
+    if "THIS REQUEST: the user wants a trip or day plan" in system:
+        return _block("plan", "Here's a two-day plan. Every stop has a map link.", {"title": "Two days in Chennai", "place": "Chennai", "days": [
+            {"title": "Day 1: Old Madras", "stops": [
+                {"time": "8:00", "name": "Kapaleeshwarar Temple", "where": "Mylapore", "note": "Morning prayers and the temple tank", "cost": "Free"},
+                {"time": "10:30", "name": "Government Museum", "where": "Egmore", "note": "Bronze gallery", "cost": "₹15"},
+                {"time": "17:00", "name": "Marina Beach", "where": "Triplicane", "note": "Sunset walk and snacks", "cost": "₹200"}]},
+            {"title": "Day 2: The coast", "stops": [
+                {"time": "9:00", "name": "Fort St. George", "where": "George Town", "note": "St. Mary's Church and the museum", "cost": "₹25"},
+                {"time": "16:00", "name": "Elliot's Beach", "where": "Besant Nagar", "note": "Quieter beach, cafes nearby"}]}],
+            "total": "About ₹1,500 a person without the hotel", "tips": ["Start early: afternoons are hot."]})
+    if "THIS REQUEST: the user wants options to pick from" in system:
+        return _block("choices", "Here are a few to choose from.", {"question": "Which name do you like?", "options": [
+            {"title": "Crumb & Co.", "detail": "Warm and simple, easy to remember"}, {"title": "Rise Bakery", "detail": "Short, about fresh bread every morning"},
+            {"title": "The Flour Room", "detail": "Feels like a cosy cafe"}, {"title": "Golden Crust", "detail": "Classic and friendly"}]})
+    return None
+
+
 def _mock_office(system: str, prompt: str) -> str | None:
     """Agent mode's forms (a ```form block Forge can make into a Google Form) and spreadsheets (a Markdown table)."""
+    cards = _mock_cards(system, prompt)
+    if cards is not None:
+        return cards
     last = prompt.rsplit("\n\n", 1)[-1]
     change = "THIS CHAT made a form earlier" in system and re.search(r"\b(add|remove|change)\b.*\bquestion", last, re.I)
     if "THIS REQUEST: the user asked for a form" in system or change:

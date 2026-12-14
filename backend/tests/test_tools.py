@@ -211,3 +211,19 @@ def test_the_test_model_writes_forms_and_spreadsheets():
     sheet = mock_answer("A monthly budget as a Google Sheet", "chat", 50, "THIS REQUEST: the user asked for a spreadsheet (they will download Excel).")
     assert "| Item | Budget | Spent |" in sheet
     assert mock_answer("hello", "chat", 5, "You are Forge.").startswith("# Mock answer")
+
+
+def test_the_test_model_writes_the_agent_cards():
+    from app.ai.gateway import mock_answer
+
+    def block(text, kind):
+        return json.loads(text.split("```" + kind + "\n", 1)[1].split("\n```", 1)[0])
+
+    brief = block(mock_answer("A report on EVs", "chat", 50, "You are Forge. The user asked for a document. Before writing, ask them for the few details ..."), "brief")
+    assert len(brief["questions"]) == 4 and brief["questions"][0]["required"] is True
+    quiz = block(mock_answer("Quiz me on photosynthesis", "chat", 50, "THIS REQUEST: the user wants a quiz or flashcards."), "quiz")
+    assert all(q["answer"] in q["options"] for q in quiz["questions"])
+    assert "cards" in block(mock_answer("Flashcards for Spanish verbs", "chat", 50, "THIS REQUEST: the user wants a quiz or flashcards."), "quiz")
+    plan = block(mock_answer("Plan 2 days in Chennai", "chat", 50, "THIS REQUEST: the user wants a trip or day plan."), "plan")
+    assert [len(d["stops"]) for d in plan["days"]] == [3, 2]
+    assert len(block(mock_answer("Suggest names for my bakery", "chat", 50, "THIS REQUEST: the user wants options to pick from."), "choices")["options"]) == 4

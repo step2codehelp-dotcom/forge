@@ -11,7 +11,7 @@ const SLIDES = /\b(slides?|slide ?deck|deck|presentation|ppt|pptx|power ?point|k
 const SHEET = /\b(spread ?sheets?|excel|xlsx|csv|google sheets?|tracker)\b/i;
 const CHEAT_SHEET = /\bcheat ?sheets?\b/i;
 const DOC = new RegExp('\\b(pdf|docx?|word (?:file|doc|document|format)|ms word|microsoft word|report|document|notes|essay|article|' +
-  'research paper|white ?paper|e-?book|handbook|brochure|cover letter|letter|resume|cv|chapter|guide (?:to|on|for)|' +
+  'research paper|white ?paper|e-?book|handbook|brochure|cover letter|letter|invoice|quotation|receipt|certificate|resume|cv|chapter|guide (?:to|on|for)|' +
   '(?:a|an|the|full|complete|detailed|short|quick|study) guide|' + NUM + '[\\s-]*(?:to|-|–)?[\\s-]*(?:\\d{1,3})?[\\s-]*pages?)\\b', 'i');
 const TABLE = /\btable\b(?!\s+of\s+contents)/i;
 // A form people fill in (Forge can make it a Google Form): "a Google Form", "a feedback form", "make a survey".
@@ -20,18 +20,28 @@ const FORM = new RegExp('\\b((?:survey|questionnaire|quiz|feedback|registration|
   'poll|intake|evaluation|admission|enrol?ment|volunteer|nomination|request|leave|complaint|exit|interest|event|job|membership)\\s+forms?|' +
   '(?:create|make|build|design|draft|set up|prepare)\\s+(?:me\\s+)?(?:a|an|the|my|our)?\\s*(?:\\w+\\s+){0,3}?(?:forms?|survey|questionnaire|poll))\\b', 'i');
 const GOOGLE = /\bgoogle (?:sheets?|spread ?sheets?|forms?)\b/i;
+// Interactive cards (engine/cards.js): a quiz or flashcards, a trip or day plan, options to pick one from.
+const QUIZ = /\b(quiz(?:zes)? (?:me|us|on|about|for)|(?:a|an|short|quick|small|fun|\d+[- ]questions?) quiz|test (?:me|my knowledge)|mcqs?|multiple[- ]choice (?:questions|quiz|test)|practi[cs]e questions|flash ?cards?)\b/i;
+const PLAN = new RegExp('\\b(itinerar(?:y|ies)|(?:trip|travel|tour|vacation|holiday|weekend|sightseeing|day[- ]?out) plan|' +
+  'plan (?:a |my |our |the )?(?:(?:\\d+|one|two|three|four|five|six|seven)[- ]days? |weekend |day |family |solo |)(?:trip|visit|tour|vacation|holiday|outing|day out|getaway)|' +
+  '(?:\\d+|one|two|three|four|five|six|seven)[- ]days? (?:trip|tour|itinerary|in [A-Z]\\w*)|day[- ]by[- ]day (?:plan|itinerary))\\b', 'i');
+const PICK = /\b(suggest|recommend|give me|come up with|brainstorm)\b[^.?!]{0,40}\b(names?|titles?|ideas|options|taglines?|slogans?|themes?|topics?|headlines?|subject lines?|captions?)\b|\b(name|title|tagline|slogan) ideas\b/i;
+const AS_FILE = /\b(pdf|docx?|word|worksheet|document|report|handout|print(?:able)?|spread ?sheet|excel)\b/i;
 // Documents that are short by nature: no default length for these.
 const SHORT = /\b(short|brief|quick|concise|one[\s-]?pager|summary|summari[sz]e|abstract|outline|cover letter|letter|resume|cv|memo|e-?mail|invoice|receipt|flyer|certificate|cheat ?sheets?)\b/i;
 
-/** {kind: 'slides'|'document'|'sheet'|'form'|null, file: 'pdf'|'word'|'pptx'|'excel'|'csv'|null, pages, words, slides, short, google} */
+/** {kind: 'slides'|'document'|'sheet'|'form'|'quiz'|'plan'|'choices'|null, file: 'pdf'|'word'|'pptx'|'excel'|'csv'|null, pages, words, slides, short, google} */
 export function askedFormat(text) {
   const t = String(text || '').replace(/\s+/g, ' ');
   const out = { kind: null, file: null, pages: null, words: null, slides: null, short: false, google: GOOGLE.test(t) };
   if (SLIDES.test(t)) out.kind = 'slides';
   else if (GOOGLE_FORM.test(t) || (FORM.test(t) && !DOC.test(t) && !SHEET.test(t))) out.kind = 'form';
+  else if (QUIZ.test(t) && !AS_FILE.test(t)) out.kind = 'quiz';
+  else if (PLAN.test(t) && !AS_FILE.test(t)) out.kind = 'plan';
   else if (SHEET.test(t) && !CHEAT_SHEET.test(t)) out.kind = 'sheet';
   else if (DOC.test(t) || CHEAT_SHEET.test(t)) out.kind = 'document';
   else if (TABLE.test(t)) out.kind = 'sheet';
+  else if (PICK.test(t)) out.kind = 'choices';
   const files = [];
   if (/\bpdf\b/i.test(t)) files.push('pdf');
   if (/(\bdocx\b|\.doc\b|\bword (?:file|doc|document|format)\b|\bms word\b|\bmicrosoft word\b|\b(?:in|as|into) word\b)/i.test(t)) files.push('word');

@@ -321,11 +321,12 @@ function button(ctx, c, scope, depth) {
 // ---------------------------------------------------------------- the person acts
 // What a button sends back to the agent: its event name and context, resolved now. Fields marked required in the
 // same card must be filled first.
-export function actionFor(state, sid, cid, scope) {
+// o.noChecks: the button doesn't need the required fields filled in (Forge's own cards: "Skip", "Try again").
+export function actionFor(state, sid, cid, scope, o) {
   const s = state && state.s && state.s[sid], c = s && s.components[cid];
   const ev = c && c.action && c.action.event;
   if (!ev || typeof ev.name !== 'string') return { error: 'This button does nothing.' };
-  const missing = Object.values(s.components).filter(x => isRequired(x) && ['TextField', 'DateTimeInput', 'ChoicePicker'].includes(x.component))
+  const missing = o && o.noChecks ? [] : Object.values(s.components).filter(x => isRequired(x) && ['TextField', 'DateTimeInput', 'ChoicePicker'].includes(x.component))
     .filter(x => { const v = getPath(s.data, fieldPath(x, scopeOf(x, scope))); return v == null || v === '' || (Array.isArray(v) && !v.length); })
     .map(x => str(resolve(x.label, s.data, scope)) || 'a required field');
   if (missing.length) return { error: 'Fill in ' + missing.slice(0, 3).join(', ') + ' first.' };

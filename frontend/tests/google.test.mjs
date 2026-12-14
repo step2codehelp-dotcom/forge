@@ -16,7 +16,8 @@ test('a form request is told apart from a document, a sheet and everything else'
   assert.deepEqual(k('a monthly budget as a Google Sheet'), ['sheet', true]);
   assert.deepEqual(k('make a spreadsheet of form submissions'), ['sheet', false]);
   assert.equal(k('write a report on registration form usability')[0], 'document');
-  for (const s of ['quiz me on biology', 'fill in this form', 'form a team plan', 'Find cinemas near T Nagar']) assert.equal(k(s)[0], null, s);
+  for (const s of ['fill in this form', 'form a team plan', 'Find cinemas near T Nagar']) assert.equal(k(s)[0], null, s);
+  assert.equal(k('quiz me on biology')[0], 'quiz', 'a quiz in the chat, not a form');
 });
 
 const ANSWER = 'Here is the form.\n\n```form\n' + JSON.stringify({
