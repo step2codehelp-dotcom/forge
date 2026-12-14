@@ -9,6 +9,7 @@ Put a trigger in the last user message to force a failure:
   [fake:context]    400 context length exceeded
   [fake:cut]        streams a little, then the connection drops
 A model name containing "busy" always gets the 429, and one containing "spent" the quota error.
+An API key containing "busykey" gets the 429, and one containing "badkey" the bad-key error.
 One containing "silent" answers with nothing: it spent its tokens thinking.
 
 Run it on its own:  python tests/fake_provider.py 11500
@@ -71,6 +72,11 @@ class Handler(BaseHTTPRequestHandler):
             prompt = " ".join(p.get("text", "") for p in prompt if isinstance(p, dict))
 
         model = str(body.get("model") or "")
+        auth = self.headers.get("Authorization") or ""
+        if "busykey" in auth:
+            prompt += " [fake:429]"
+        elif "badkey" in auth:
+            prompt += " [fake:401]"
         if "busy" in model:
             prompt += " [fake:429]"
         elif "spent" in model:

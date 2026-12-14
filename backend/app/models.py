@@ -206,6 +206,20 @@ class PlatformKey(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class PlatformExtraKey(Base):
+    """More keys for a Forge Cloud provider (the first is in platform_keys). Each key has its own quota,
+    so Forge Cloud spreads requests across them. Same fields as the first key, encrypted the same way."""
+    __tablename__ = "platform_extra_keys"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(String(64), index=True)
+    ciphertext: Mapped[str] = mapped_column(Text)
+    last4: Mapped[str] = mapped_column(String(4), default="")
+    status: Mapped[str] = mapped_column(String(16), default="untested")   # untested | ok | failed
+    status_detail: Mapped[str] = mapped_column(String(300), default="")
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class PlatformModelRow(Base):
     """A model the admin turned on for Forge Cloud, in menu and fallback order."""
     __tablename__ = "platform_models"
@@ -216,6 +230,10 @@ class PlatformModelRow(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     position: Mapped[int] = mapped_column(Integer, default=0)
     max_output: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The provider's limits for each key (free tiers have them): Forge spreads requests across keys and
+    # models before a key reaches them, instead of waiting for the provider to refuse. Empty = no limit.
+    rpm: Mapped[int | None] = mapped_column(Integer, nullable=True)   # requests per minute, per key
+    rpd: Mapped[int | None] = mapped_column(Integer, nullable=True)   # requests per day (UTC), per key
     price_in: Mapped[float | None] = mapped_column(Float, nullable=True)    # US dollars per million tokens;
     price_out: Mapped[float | None] = mapped_column(Float, nullable=True)   # empty = the default price
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -377,3 +395,53 @@ class Notification(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     __table_args__ = (Index("ix_notifications_user_created", "user_id", "created_at"),)
+
+
+# ---------------------------------------------------------------- limits shared by every copy of the server
+# With more than one server instance, each request can land on any of them: the Forge Cloud queue, each
+# person's running answers, resting models and the sign-in limits live here so all copies see the same.
+# Times are Unix seconds (floats): simple to compare on SQLite and Postgres alike.
+class AiStart(Base):
+    """A Forge Cloud request that started: kind "gate" (all of Forge Cloud) or a model key's id."""
+    __tablename__ = "ai_starts"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    kind: Mapped[str] = mapped_column(String(300))
+    at: Mapped[float] = mapped_column(Float)
+    __table_args__ = (Index("ix_ai_starts_kind_at", "kind", "at"),)
+
+
+class AiLine(Base):
+    """A request waiting in the Forge Cloud queue. One that stops checking in (its server went away) drops out."""
+    __tablename__ = "ai_line"
+    ticket: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    created_at: Mapped[float] = mapped_column(Float, index=True)
+    seen_at: Mapped[float] = mapped_column(Float)
+
+
+class AiStream(Base):
+    """An answer streaming now. Its server checks in every 30 seconds, so a crashed server's rows expire."""
+    __tablename__ = "ai_streams"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, index=True)
+    instance: Mapped[str] = mapped_column(String(80), index=True)
+    started_at: Mapped[float] = mapped_column(Float)
+    seen_at: Mapped[float] = mapped_column(Float)
+
+
+class AiRest(Base):
+    """A Forge Cloud model key resting after it failed, and how many times in a row it failed."""
+    __tablename__ = "ai_rests"
+    key: Mapped[str] = mapped_column(String(300), primary_key=True)
+    until: Mapped[float] = mapped_column(Float, default=0.0)
+    code: Mapped[str] = mapped_column(String(32), default="")
+    strikes: Mapped[int] = mapped_column(Integer, default=0)
+    last_at: Mapped[float] = mapped_column(Float, default=0.0)
+
+
+class RateHit(Base):
+    """One counted attempt for a rate limit (failed sign-ins, password reset requests)."""
+    __tablename__ = "rate_hits"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    key: Mapped[str] = mapped_column(String(400))
+    at: Mapped[float] = mapped_column(Float)
+    __table_args__ = (Index("ix_rate_hits_key_at", "key", "at"),)

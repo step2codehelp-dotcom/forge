@@ -1025,8 +1025,31 @@ function localStream(o) {
   if (!where) return (async function* () { throw new Paused('auth_failed', 'The ' + (m.providerName || 'provider') + ' key is no longer on this PC. Add it again in Models and keys.'); })();
   return DK.localStream(Object.assign({}, o, where, { makeError: (code, message) => new Paused(code, message) }));
 }
-// Forge Cloud, My key and test mode all go through the Forge server's AI gateway.
+// Forge Cloud, My key and test mode all go through the Forge server's AI gateway. When the connection drops
+// before any text came (the server restarting for an update, or a new copy starting), the request is sent
+// again by itself, a little later each time: nothing was counted, and nothing was shown yet.
+const STREAM_RECONNECTS = [2000, 5000, 10000];
 async function* gatewayStream(o) {
+  const st = { opened: false };
+  for (let i = 0; ; i++) {
+    let got = false;
+    try {
+      for await (const text of gatewayOnce(o, st)) { got = true; yield text; }
+      return;
+    } catch (e) {
+      // (Couldn't connect at all: the request layer already tried again for a minute and a half.)
+      const dropped = e instanceof Paused && e.code === 'network' && !e.connect;
+      if (!dropped || got || i >= STREAM_RECONNECTS.length || (o.signal && o.signal.aborted)) throw e;
+      o.onInfo('Reconnecting to the Forge server', 'it may be restarting · trying again in ' + STREAM_RECONNECTS[i] / 1000 + 's');
+      if (st.opened && o.onNotice) o.onNotice('The connection dropped before the answer started, so Forge asked again.');
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(resolve, STREAM_RECONNECTS[i]);
+        if (o.signal) o.signal.addEventListener('abort', () => { clearTimeout(t); reject(Object.assign(new Error('Stopped'), { name: 'AbortError' })); }, { once: true });
+      });
+    }
+  }
+}
+async function* gatewayOnce(o, st) {
   const m = o.model;
   const body = { mode: m.mode, model: m.mode === 'byok' || (m.mode === 'platform' && m.model) ? m.model : 'auto', purpose: o.purpose || 'agent',
     messages: [{ role: 'system', content: o.system }].concat(o.messages) };
@@ -1038,17 +1061,17 @@ async function* gatewayStream(o) {
   let r;
   try { r = await hooks.api.streamAI(body, o.signal); } catch (e) {
     if (e && e.name === 'AbortError') throw e;
-    if (e && e.offline) throw new Paused('network', 'Couldn\'t reach the Forge server. Check your connection.');
+    if (e && e.offline) throw Object.assign(new Paused('network', 'Couldn\'t reach the Forge server. Check your connection.'), { connect: true });
     throw new Paused('provider_down', (e && e.message) || 'The Forge server refused this request.');
   }
-  let opened = false, finished = false;
+  let finished = false;
   for await (const line of readLines(r)) {
     const d = sseData(line);
     if (!d || d === '[DONE]') continue;
     if (d.type === 'delta') yield d.text;
     else if (d.type === 'queue') o.onInfo('Waiting in line', 'Forge Cloud is busy · you are number ' + d.position + ' · about ' + Math.max(1, d.eta_s) + 's');
     else if (d.type === 'status') o.onInfo(d.text, '');
-    else if (d.type === 'start') { if (!opened) { opened = true; o.onOpen(); } o.onModel(d.label); }
+    else if (d.type === 'start') { if (!st.opened) { st.opened = true; o.onOpen(); } o.onModel(d.label); }
     else if (d.type === 'notice') { noteResting(d); o.onNotice(d.text); }
     else if (d.type === 'done') {
       finished = true;
@@ -2923,7 +2946,24 @@ function launch(chat, am, ctx, run) {
     if (isCur(chat)) { updateComposer(); renderTabs(); if (['editor', 'run', 'document'].includes(chat.ws.tab)) renderWorkspace(); }
     scheduleSave();
     if (team) dropLock(chat);
+    if (run === runBuild && !ctx.cancelled) autoResume(chat, am);
   });
+}
+// A build that paused because the connection to the Forge server dropped (it restarted for an update, or was
+// waking up) carries on by itself once the server answers again, twice at most: no click needed.
+const AUTO_RESUMES = 2;
+function autoResume(chat, am) {
+  const r = am.run, dropped = () => r && r.status === 'paused' && r.paused && r.paused.code === 'network';
+  if (!dropped() || (am.autoResumes || 0) >= AUTO_RESUMES || !hooks.api || !hooks.api.health) return;
+  am.autoResumes = (am.autoResumes || 0) + 1;
+  setTimeout(async () => {
+    if (chat.running || !dropped()) return;
+    try { await hooks.api.health(); } catch (e) { return; }   // still unreachable: the Continue button stays
+    if (chat.running || !dropped()) return;
+    const model = getModel();
+    am.model = model.id; am.modelLabel = modelLabel(model); am.live = true;
+    launch(chat, am, new Ctx(chat, am, model, false), runBuild);
+  }, 3000);
 }
 // Continue a paused answer or build with whichever model is selected now.
 function resume(id) {
@@ -2935,6 +2975,7 @@ function resume(id) {
   const ctx = new Ctx(chat, am, model, false);
   if (am.kind === 'run' && am.run) {
     if (!['paused', 'stopped', 'failed'].includes(am.run.status)) return;
+    am.autoResumes = 0;
     am.model = model.id; am.modelLabel = modelLabel(model); am.live = true;
     launch(chat, am, ctx, runBuild);
     return;
@@ -5371,5 +5412,5 @@ async function init() {
   window.addEventListener('online', () => { loadCatalog(); });
 }
 init();
-return { toast: t => toast(t), state: S };
+return { toast: (t, ms) => toast(t, ms), state: S };
 }

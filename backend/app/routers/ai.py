@@ -8,7 +8,7 @@ import logging
 import re
 import uuid
 from contextlib import aclosing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 
 from fastapi import APIRouter, Depends
@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import access, appsettings, budget, metrics
-from ..ai import gateway, guardrails, limits, registry
+from ..ai import balance, gateway, guardrails, limits, registry
 from ..ai.errors import FALLBACK_CODES, WHY_SKIPPED, GatewayError
 from ..ai.secrets import KeyStoreUnavailable, UnsafeUrl, check_base_url, decrypt
 from ..config import get_settings
@@ -47,9 +47,9 @@ def _platform_entries() -> list[registry.PlatformModel]:
     return models
 
 
-def _rest_json(model: str) -> dict | None:
-    """Why a Forge Cloud model is resting and until when (it failed lately), or None."""
-    rest = limits.cooldowns.resting(model)
+def _rest_json(m: registry.PlatformModel) -> dict | None:
+    """Why a Forge Cloud model is resting and until when (every one of its keys failed lately), or None."""
+    rest = limits.model_rest([d.key for d in m.deployments()])
     if rest is None:
         return None
     until, code = rest
@@ -59,17 +59,18 @@ def _rest_json(model: str) -> dict | None:
 def _platform_json(m: registry.PlatformModel) -> dict:
     out = {"id": m.key, "name": m.label, "provider": m.provider_name, "vision": m.vision,
            "size": registry.model_tier(m.litellm_model, m.name)}
-    rest = _rest_json(m.litellm_model)
+    rest = _rest_json(m)
     if rest:
         out["resting"] = rest
     return out
 
 
-def _back_in(model: str) -> str:
-    rest = limits.cooldowns.resting(model)
-    if rest is None:
+def _back_in(seconds: float | None) -> str:
+    if not seconds:
         return ""
-    mins = max(1, round((rest[0] - datetime.now(timezone.utc)).total_seconds() / 60))
+    if seconds < 90:
+        return f" (back in about {max(1, round(seconds))} seconds)"
+    mins = round(seconds / 60)
     return f" (back in about {mins} min)" if mins < 120 else f" (back in about {round(mins / 60)} hours)"
 
 
@@ -142,8 +143,19 @@ def _platform_targets(preferred: str, purpose: str | None = None) -> list[gatewa
         entries.sort(key=lambda m: rank[registry.model_tier(m.litellm_model, m.name)])
     entries.sort(key=lambda m: m.key != preferred)      # stable: the chosen model first, then the list order
     cap = settings.max_output_tokens
-    return [gateway.Target(model=m.litellm_model, provider=m.provider, label=m.label, kwargs=dict(m.extra),
-                           max_tokens=min(cap, m.max_output or cap)) for m in entries]
+    # Each model once per key: the picker (ai/balance.py) spreads requests across a model's keys.
+    return [gateway.Target(model=m.litellm_model, provider=m.provider, label=m.label, kwargs=d.kwargs,
+                           max_tokens=min(cap, m.max_output or cap), deploy=d.key, group=m.key, rpm=m.rpm, rpd=m.rpd)
+            for m in entries for d in m.deployments()]
+
+
+def _capacity(targets: list[gateway.Target]) -> int:
+    """What the keys' per-minute limits add up to: the queue lets this many requests a minute through when
+    it is more than the server's own limit (PLATFORM_RPM)."""
+    return sum(t.rpm for t in targets if t.rpm)
+
+
+ALL_BUSY = "All Forge Cloud models are busy or out of quota right now. Switch to My key or Local, or try again later."
 
 
 def _load_key(user_id: uuid.UUID, provider_id: str) -> dict[str, str] | None:
@@ -253,7 +265,7 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
         out_chars = 0         # answer text sent so far
         outcome = "stopped"   # for /api/metrics: ok, an error code, or stopped (the person left)
         try:
-            with limits.streams.hold(user_id, stream_limit):
+            async with limits.stream_slot(user_id, stream_limit):
                 if admin_settings["maintenance"] and not is_admin:
                     raise GatewayError("maintenance", admin_settings["maintenance_message"].strip() or
                                        "Forge is down for maintenance. Your chats and files are safe; try again soon.")
@@ -280,30 +292,61 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                 else:
                     targets = _platform_targets(body.model, body.purpose)
                     row_id = await asyncio.to_thread(limits.reserve_prompt, user_id, body.doc_id, body.purpose, team_id)
-                    async with aclosing(limits.gate.wait(settings.queue_max_wait_s)) as waiting:
-                        async for position, eta in waiting:
-                            yield sse({"type": "queue", "position": position, "eta_s": eta})
+                    if not limits.cooldowns.snapshot().keys() >= {t.slot for t in targets}:   # all resting: no queue
+                        async with aclosing(limits.gate.wait(settings.queue_max_wait_s, rpm=_capacity(targets))) as waiting:
+                            async for position, eta in waiting:
+                                yield sse({"type": "queue", "position": position, "eta_s": eta})
 
-                usable = [t for t in targets if mode != "platform" or not limits.cooldowns.skip(t.model)]
-                if not usable:
-                    resets, code = limits.cooldowns.soonest([t.model for t in targets])
-                    raise GatewayError(code if code in ("quota_exceeded", "rate_limited") else "rate_limited",
-                                       "All Forge Cloud models are busy or out of quota right now. "
-                                       "Switch to My key or Local, or try again later.", resets)
-                if mode == "platform" and targets[0] not in usable:
-                    # The chosen (or first) model is resting after an error: say why, not just "busy".
-                    first = targets[0]
-                    _, code = limits.cooldowns.resting(first.model) or (None, "rate_limited")
-                    yield sse({"type": "notice", "code": code, "model": first.label, "next": usable[0].label,
-                               "text": f"{first.label} {WHY_SKIPPED.get(code, 'is resting')}{_back_in(first.model)}, "
-                                       f"so Forge Cloud is using {usable[0].label}."})
-                if not gateway.is_loaded() and any(t.model != "mock" for t in usable):
+                if not gateway.is_loaded() and any(t.model != "mock" for t in targets):
                     yield sse({"type": "status", "text": "Starting the AI gateway…"})
 
                 done = {"type": "done", "stop_reason": "end"}
-                for i, t in enumerate(usable):
+                picker = balance.Picker(targets) if mode == "platform" else None
+                waited = 0.0          # waiting for a key's per-minute limit, all models together
+                failed = None         # (error, target) of the last key that failed: told once the next model is known
+                started = None        # the model the app was told about
+                while True:
+                    if picker is None:   # My key and the test model: one model, tried once
+                        if failed:
+                            raise failed[0]
+                        t = targets[0]
+                    else:
+                        t, wait = await picker.next()
+                        if t is None and wait is not None and wait > 0 and waited + wait <= settings.queue_max_wait_s:
+                            # Every key is at its per-minute limit: wait for the first to free up.
+                            yield sse({"type": "queue", "position": 1, "eta_s": round(wait)})
+                            step = min(wait, 2.0)
+                            await asyncio.sleep(step)
+                            waited += step
+                            continue
+                        if t is None:
+                            if failed:
+                                e = failed[0]
+                                if len(picker.tried) > 1:
+                                    e.message = ALL_BUSY
+                                raise e
+                            resets, code = limits.cooldowns.soonest(picker.keys())
+                            if wait:   # at their limits for longer than the queue waits
+                                resets = datetime.now(timezone.utc) + timedelta(seconds=wait)
+                                code = "quota_exceeded" if wait > 3600 else "rate_limited"
+                            raise GatewayError(code if code in ("quota_exceeded", "rate_limited") else "rate_limited",
+                                               ALL_BUSY, resets)
+                        if failed and failed[1].family != t.family:
+                            e, ft = failed
+                            log.info("forge cloud fallback from %s: %s", ft.model, e.code)
+                            yield sse({"type": "notice", "code": e.code, "model": ft.label, "next": t.label,
+                                       "text": f"{ft.label} {WHY_SKIPPED.get(e.code, 'failed')}, so Forge Cloud switched to {t.label}."})
+                        elif not failed and started is None and t.family != targets[0].family:
+                            # The chosen (or first) model is resting or at its limit: say why, not just "busy".
+                            first = targets[0]
+                            code, back = picker.why_passed(first.family)
+                            yield sse({"type": "notice", "code": code, "model": first.label, "next": t.label,
+                                       "text": f"{first.label} {WHY_SKIPPED.get(code, 'is resting')}{_back_in(back)}, "
+                                               f"so Forge Cloud is using {t.label}."})
                     target = t
-                    yield sse({"type": "start", "mode": mode, "provider": t.provider, "model": t.model, "label": t.label})
+                    if started != t.family:   # another key of the same model needs no new start
+                        started = t.family
+                        yield sse({"type": "start", "mode": mode, "provider": t.provider, "model": t.model, "label": t.label})
                     try:
                         async with aclosing(_run(t, messages, body.purpose, images)) as answer:
                             async for kind, data in answer:
@@ -321,22 +364,15 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                         if mode == "platform" and not out_chars and not (flt is not None and flt.blocked):
                             raise GatewayError("empty_answer", f"{t.label} sent back an empty answer.")
                         if mode == "platform":
-                            limits.cooldowns.ok(t.model)
+                            await limits.off_loop(limits.cooldowns.ok, t.slot)
                         break
                     except GatewayError as e:
                         if mode == "platform":
-                            limits.cooldowns.cool(t.model, e.code, e.resets_at)
-                        last = i == len(usable) - 1
-                        if out_chars or mode != "platform" or e.code not in FALLBACK_CODES or last:
-                            if mode == "platform" and len(usable) > 1 and not out_chars and e.code in FALLBACK_CODES:
-                                e.message = ("All Forge Cloud models are busy or out of quota right now. "
-                                             "Switch to My key or Local, or try again later.")
+                            await limits.off_loop(limits.cooldowns.cool, t.slot, e.code, e.resets_at)
+                        if out_chars or mode != "platform" or e.code not in FALLBACK_CODES:
                             raise
-                        log.info("forge cloud fallback from %s: %s", t.model, e.code)
                         metrics.observe_fallback()
-                        nxt = usable[i + 1].label
-                        yield sse({"type": "notice", "code": e.code, "model": t.label, "next": nxt,
-                                   "text": f"{t.label} {WHY_SKIPPED.get(e.code, 'failed')}, so Forge Cloud switched to {nxt}."})
+                        failed = (e, t)   # the next key or model tries; the loop says so once it knows which
                 if flt is not None:
                     if not flt.blocked:
                         if flt.strict:

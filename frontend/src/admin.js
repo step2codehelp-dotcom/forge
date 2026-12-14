@@ -265,6 +265,7 @@ async function start() {
   route();
 }
 api.onSignedOut(() => { S.me = null; showSignIn('Your session ended. Please sign in again.'); });
+api.onConnection(on => toast(on ? 'Reconnecting to the Forge server… It may be restarting or waking up.' : 'Connected to the Forge server again.'));
 
 // ---------------------------------------------------------------- shell
 // Light or dark: the same saved choice as the app, so switching in either one switches both.
@@ -575,20 +576,28 @@ function renderCloud() {
     '<div class="updown"><button class="btn" data-move="-1" ' + (i === 0 ? 'disabled' : '') + ' aria-label="Move up">' + ic('up') + '</button>' +
     '<button class="btn" data-move="1" ' + (i === models.length - 1 ? 'disabled' : '') + ' aria-label="Move down">' + ic('down') + '</button></div>' +
     '<span class="num">' + (i + 1) + '</span>' +
-    '<div class="grow"><div class="t">' + esc(m.label || m.model) + '</div><div class="sub mono">' + esc(m.model) + (m.max_output ? ' · up to ' + fmtNum(m.max_output) + ' output tokens' : '') + ' · ' + esc(priceText(m)) + '</div></div>' +
+    '<div class="grow"><div class="t">' + esc(m.label || m.model) + '</div><div class="sub mono">' + esc(m.model) + (m.max_output ? ' · up to ' + fmtNum(m.max_output) + ' output tokens' : '') + ' · ' + esc(priceText(m)) +
+    (m.keys > 1 ? ' · ' + m.keys + ' keys' : '') + (m.rpm || m.rpd ? ' · ' + esc(keyLimitText(m)) : '') + '</div></div>' +
     (m.has_key ? '' : '<span class="chip err">No key</span>') + role(m) +
     '<span class="chip">' + esc(m.provider_name) + '</span>' +
     '<button class="switch" role="switch" aria-checked="' + m.enabled + '" data-toggle aria-label="Show in Forge Cloud"></button>' +
     '<button class="btn ghost icon" data-menu data-model-menu aria-label="More">' + ic('more') + '</button></div>').join('');
 
   const keyCards = saved.map(p => {
-    const k = p.key, n = models.filter(m => m.provider === p.id).length;
+    const k = p.key, n = models.filter(m => m.provider === p.id).length, more = p.more_keys || [];
+    // More keys of this provider: every model runs on each, and Forge Cloud shares the requests across them.
+    const moreRows = more.map(x => '<div class="mk" data-k="' + esc(x.id) + '"><span class="mono">' + (x.last4 ? 'Key ••' + esc(x.last4) : 'Key') + '</span>' +
+      (x.values.api_base ? '<span class="sub">' + esc(x.values.api_base) + '</span>' : '') + (STATUS_CHIP[x.status] || '') +
+      '<span class="sub grow">' + esc(x.status_detail || '') + (x.checked_at ? (x.status_detail ? ' · ' : '') + 'checked ' + ago(x.checked_at).toLowerCase() : '') + '</span>' +
+      '<button class="btn sm ghost" data-mk-test>' + ic('zap') + 'Test</button><button class="btn sm ghost icon" data-mk-remove aria-label="Remove this key">' + ic('trash') + '</button></div>').join('');
     return '<div class="keycard" data-p="' + esc(p.id) + '"><div class="logo">' + initials(p.name) + '</div>' +
       '<div class="grow"><div class="t">' + esc(p.name) + ' ' + (STATUS_CHIP[k.status] || '') + '</div>' +
       '<div class="sub">' + (k.last4 ? 'Key ••' + esc(k.last4) + ' · ' : '') + (k.values.api_base ? esc(k.values.api_base) + ' · ' : '') + plural(n, 'model') + ' in Forge Cloud' +
-      (k.status_detail ? ' · ' + esc(k.status_detail) : '') + (k.checked_at ? ' · checked ' + ago(k.checked_at).toLowerCase() : '') + '</div></div>' +
+      (k.status_detail ? ' · ' + esc(k.status_detail) : '') + (k.checked_at ? ' · checked ' + ago(k.checked_at).toLowerCase() : '') +
+      (more.length ? ' · ' + (more.length + 1) + ' keys share the requests' : '') + '</div></div>' +
       '<div class="acts"><button class="btn sm" data-test>' + ic('zap') + 'Test</button><button class="btn sm" data-pick>' + ic('plus') + 'Add models</button>' +
-      '<button class="btn sm ghost" data-edit>' + ic('edit') + 'Edit</button><button class="btn sm ghost" data-remove aria-label="Remove key">' + ic('trash') + '</button></div></div>';
+      '<button class="btn sm ghost" data-edit>' + ic('edit') + 'Edit</button><button class="btn sm ghost" data-remove aria-label="Remove key">' + ic('trash') + '</button></div>' +
+      '<div class="more-keys">' + moreRows + '<button class="btn sm ghost add-key" data-more>' + ic('plus') + 'Add another key</button></div></div>';
   }).join('');
 
   view(head('Forge Cloud', 'The provider keys and models everyone uses through Forge Cloud. Keys are encrypted on the server; only their last four characters are shown.',
@@ -621,6 +630,7 @@ function renderCloud() {
         } },
       { icon: 'edit', label: 'Rename or set output limit', run: () => editModel(m) },
       { icon: 'sliders', label: 'Set estimated price', run: () => editPrice(m) },
+      { icon: 'zap', label: 'Set limits per key', run: () => editKeyLimits(m) },
       '-',
       { icon: 'trash', label: 'Remove from Forge Cloud', danger: true, run: async () => {
         if (!await confirmBox('Remove ' + (m.label || m.model) + '?', 'People will no longer see it in Forge Cloud. You can add it again later.', 'Remove', true)) return;
@@ -638,12 +648,59 @@ function renderCloud() {
     $('[data-test]', card).addEventListener('click', e => busy(e.currentTarget, () => testKey(p)));
     $('[data-pick]', card).addEventListener('click', () => pickModels(p));
     $('[data-edit]', card).addEventListener('click', () => keyForm(p));
+    $('[data-more]', card).addEventListener('click', () => moreKeyForm(p));
+    $$('.mk', card).forEach(row => {
+      const x = (p.more_keys || []).find(k => k.id === row.dataset.k);
+      $('[data-mk-test]', row).addEventListener('click', e => busy(e.currentTarget, () => testMoreKey(p, x)));
+      $('[data-mk-remove]', row).addEventListener('click', async () => {
+        if (!await confirmBox('Remove key ' + (x.last4 ? '••' + x.last4 : '') + '?', 'Forge Cloud stops using it. The other ' + p.name + ' keys and the models stay.', 'Remove key', true)) return;
+        try { await api.admin('DELETE', '/keys/' + encodeURIComponent(p.id) + '/more/' + encodeURIComponent(x.id)); toast('Key removed'); await loadCloud(); } catch (err) { fail(err); }
+      });
+    });
     $('[data-remove]', card).addEventListener('click', async () => {
-      const n = cloud.models.filter(m => m.provider === p.id).length;
-      if (!await confirmBox('Remove the ' + p.name + ' key?', 'The key is deleted from the server' + (n ? ', and its ' + n + ' model' + (n === 1 ? '' : 's') + ' leave Forge Cloud.' : '.'), 'Remove key', true)) return;
+      const n = cloud.models.filter(m => m.provider === p.id).length, more = (p.more_keys || []).length;
+      if (!await confirmBox('Remove the ' + p.name + ' key' + (more ? 's' : '') + '?', (more ? 'All ' + (more + 1) + ' keys are' : 'The key is') + ' deleted from the server' +
+        (n ? ', and its ' + n + ' model' + (n === 1 ? '' : 's') + ' leave Forge Cloud.' : '.'), 'Remove key' + (more ? 's' : ''), true)) return;
       try { await api.admin('DELETE', '/keys/' + encodeURIComponent(p.id)); toast('Key removed'); await loadCloud(); } catch (err) { fail(err); }
     });
   });
+}
+// Another key for a provider that already has one: same fields, its own quota at the provider.
+function moreKeyForm(p) {
+  const fields = p.fields.map(f => {
+    const same = !f.secret && p.key && p.key.values[f.name];   // e.g. the server address: usually the same
+    return '<div class="field"><label for="g_' + f.name + '">' + esc(f.label) + (f.required ? '' : ' <span class="muted">(optional)</span>') + '</label>' +
+      '<input class="input' + (f.secret ? ' mono' : '') + '" id="g_' + f.name + '" name="' + esc(f.name) + '" type="' + (f.secret ? 'password' : 'text') + '" autocomplete="off" spellcheck="false" ' +
+      'placeholder="' + esc(f.placeholder || '') + '" value="' + esc(same || '') + '"></div>';
+  }).join('');
+  modal({
+    title: 'Add another ' + p.name + ' key',
+    sub: 'Forge Cloud spreads requests across all of a provider\'s keys, so more people can use it at once. A key that fails or reaches its limit is skipped until it works again; nobody has to wait for it.',
+    body: '<div class="banner warn" style="margin:0 0 14px">' + ic('alert') + '<span class="grow">Only combine keys you are allowed to. Many providers\' terms don\'t allow several free accounts used to get around their limits. Paid keys, or one key per project of your organisation, are fine.</span></div>' +
+      '<form id="gf" autocomplete="off">' + fields + '</form>',
+    foot: '<span class="grow">The key is encrypted on the server and tested right away.</span><button class="btn" data-close>Cancel</button><button class="btn primary" id="gs">Add and test</button>',
+    onMount: (el, close) => {
+      const submit = () => busy($('#gs', el), async () => {
+        const values = {};
+        $$('#gf input', el).forEach(i => { values[i.name] = i.value.trim(); });
+        try {
+          const k = await api.admin('POST', '/keys/' + encodeURIComponent(p.id) + '/more', { values: values });
+          close();
+          toast('Key added');
+          await testMoreKey(p, k);
+        } catch (e) { fail(e); }
+      });
+      $('#gs', el).addEventListener('click', submit);
+      $('#gf', el).addEventListener('submit', e => { e.preventDefault(); submit(); });
+    }
+  });
+}
+async function testMoreKey(p, k) {
+  try {
+    const r = await api.admin('POST', '/keys/' + encodeURIComponent(p.id) + '/more/' + encodeURIComponent(k.id) + '/test');
+    toast(r.status === 'ok' ? r.status_detail : 'Test failed: ' + r.status_detail, r.status !== 'ok');
+  } catch (e) { fail(e); }
+  await loadCloud();
 }
 async function testKey(p) {
   try {
@@ -788,6 +845,29 @@ function editPrice(m) {
     }))
   });
 }
+// The provider's limits for each key (free tiers have them), so Forge Cloud moves on before the provider refuses.
+function keyLimitText(m) {
+  const parts = [];
+  if (m.rpm) parts.push(fmtNum(m.rpm) + ' a minute');
+  if (m.rpd) parts.push(fmtNum(m.rpd) + ' a day');
+  return parts.length ? 'at most ' + parts.join(', ') + ' per key' : '';
+}
+function editKeyLimits(m) {
+  const n = m.keys || 1;
+  modal({
+    title: 'Limits for ' + (m.label || m.model),
+    sub: 'The provider\'s request limits for one key, if it has them (free tiers do; its rate limits page lists them). Forge Cloud sends each key at most this many requests, then uses ' +
+      (n > 1 ? 'the model\'s other keys and then ' : '') + 'the next model, instead of waiting for the provider to refuse. Leave a box empty for no limit.',
+    body: '<div class="grid two" style="gap:14px"><div class="field"><label for="lrpm">Requests per minute, per key</label><input class="input" id="lrpm" type="number" min="1" step="1" placeholder="No limit" value="' + (m.rpm || '') + '"></div>' +
+      '<div class="field"><label for="lrpd">Requests per day, per key</label><input class="input" id="lrpd" type="number" min="1" step="1" placeholder="No limit" value="' + (m.rpd || '') + '"><span class="hint">Days are counted in UTC.</span></div></div>' +
+      (n > 1 ? '<p class="muted" style="margin:6px 0 0">This model has ' + n + ' keys, so Forge Cloud shares its requests across them' + (m.rpm ? ': ' + fmtNum(m.rpm * n) + ' a minute in all.' : '.') + '</p>' : ''),
+    foot: '<button class="btn" data-close>Cancel</button><button class="btn primary" id="lsv">Save</button>',
+    onMount: (el, close) => $('#lsv', el).addEventListener('click', e => busy(e.currentTarget, async () => {
+      const v = id => { const x = $(id, el).value.trim(); return x === '' ? null : Math.max(1, Math.round(Number(x))); };
+      try { await api.admin('PATCH', '/models/' + m.id, { rpm: v('#lrpm'), rpd: v('#lrpd') }); close(); toast('Limits saved'); await loadCloud(); } catch (err) { fail(err); }
+    }))
+  });
+}
 function editModel(m) {
   modal({
     title: 'Edit ' + (m.label || m.model), sub: esc(m.provider_name) + ' · <span class="mono">' + esc(m.model) + '</span>',
@@ -802,6 +882,16 @@ function editModel(m) {
       } catch (err) { fail(err); }
     }))
   });
+}
+
+// The server page: each model key's requests this minute and today, when a model has more keys or limits.
+function keysHealth(keys) {
+  const shown = keys.filter(k => k.keys > 1 || k.rpm || k.rpd);
+  if (!shown.length) return '';
+  const of = (n, lim) => fmtNum(n) + (lim ? ' <span class="muted">of ' + fmtNum(lim) + '</span>' : '');
+  return '<div class="keys-health"><div class="kh-t">Requests per key</div><div class="tbl-wrap"><table class="tbl compact"><thead><tr><th>Model and key</th><th class="r">This minute</th><th class="r">Today</th></tr></thead><tbody>' +
+    shown.map(k => '<tr><td>' + esc(k.model) + '<div class="sub mono">' + esc(k.key) + (k.resting ? ' <span class="chip warn" title="Until ' + esc(when(k.resting.until)) + '">resting</span>' : '') + '</div></td>' +
+      '<td class="r">' + of(k.minute, k.rpm) + '</td><td class="r">' + of(k.today, k.rpd) + '</td></tr>').join('') + '</tbody></table></div></div>';
 }
 
 // ---------------------------------------------------------------- users
@@ -1779,8 +1869,8 @@ function renderSystem(h, quiet) {
     '<div class="card"><div class="card-head"><div><h2>Forge Cloud</h2><p>' + esc(SOURCE_TEXT[fc.source]) + '</p></div>' + (fc.models.length ? '<span class="chip ok"><span class="dot"></span>' + fc.models.length + ' models</span>' : '<span class="chip warn">Not set up</span>') + '</div>' +
     '<dl class="kv"><dt>AI gateway</dt><dd>' + (h.gateway.loaded ? '<span class="chip ok"><span class="dot"></span>Loaded</span>' : 'Loads on the first answer') + '</dd>' +
     '<dt>Queue</dt><dd>' + (fc.queue ? fc.queue + ' waiting' : 'Nobody waiting') + ' · up to ' + fc.rpm + ' requests a minute</dd>' +
-    '<dt>Answers running</dt><dd>' + fc.answers_running + '</dd>' +
-    '<dt>Resting models</dt><dd>' + (fc.resting.length ? fc.resting.map(r => '<span class="chip warn" title="Until ' + esc(when(r.until)) + '">' + esc(r.model.split('/').slice(-1)[0]) + ' · ' + esc(r.reason.replace('_', ' ')) + '</span>').join(' ') + ' <button class="btn sm" id="clearRest">Try them again now</button>' : 'None: every model is available') + '</dd></dl></div>' +
+    '<dt>Answers running</dt><dd>' + fc.answers_running + (fc.shared_state ? ' · <span class="muted">every copy of the server together</span>' : '') + '</dd>' +
+    '<dt>Resting models</dt><dd>' + (fc.resting.length ? fc.resting.map(r => '<span class="chip warn" title="Until ' + esc(when(r.until)) + '">' + esc(r.model.split('/').slice(-1)[0]) + ' · ' + esc(r.reason.replace('_', ' ')) + '</span>').join(' ') + ' <button class="btn sm" id="clearRest">Try them again now</button>' : 'None: every model is available') + '</dd></dl>' + keysHealth(fc.keys || []) + '</div>' +
     '<div class="card"><div class="card-head"><div><h2>Server</h2><p>' + esc(sv.environment === 'production' ? 'Production' : 'Development') + ' · version ' + esc(sv.version) + '</p></div><span class="chip ok"><span class="dot"></span>Up ' + uptime(sv.uptime_s) + '</span></div>' +
     '<dl class="kv"><dt>Memory</dt><dd>' + (sv.memory_mb != null ? sv.memory_mb + ' MB' + (sv.environment === 'production' ? ' <div class="meter"><span style="width:' + Math.min(100, Math.round(sv.memory_mb / 512 * 100)) + '%"></span></div> of 512 MB on Render free' : '') : 'Not available on this system') + '</dd>' +
     '<dt>Python</dt><dd>' + esc(sv.python) + '</dd></dl></div>' +

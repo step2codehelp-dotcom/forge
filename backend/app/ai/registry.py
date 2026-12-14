@@ -4,8 +4,11 @@ Model lists are suggestions shown in the menu; users can type any model id their
 Providers are listed only if they are chat APIs we recognise (section 7.4: no subscription logins,
 no uncensored models, nothing unknown).
 """
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 from ..config import get_settings
 
@@ -183,6 +186,30 @@ def model_tier(*names: str | None) -> str:
 
 
 @dataclass(frozen=True)
+class Deployment:
+    """One model with one provider key: Forge Cloud counts requests and rests failures per deployment, so a key
+    that is out of quota doesn't stop the model's other keys."""
+    key: str                  # the model's id + "#" + a short hash of the key's settings (never the key itself)
+    kwargs: dict = field(hash=False, compare=False)
+    tag: str = ""             # how the admin tells the keys apart: "key ••1234", or the server's host
+
+
+def deploy_key(model_key: str, kwargs: dict) -> str:
+    h = hashlib.sha256(json.dumps(kwargs, sort_keys=True, default=str).encode()).hexdigest()[:12]
+    return f"{model_key}#{h}"
+
+
+def key_tag(kwargs: dict, n: int) -> str:
+    k = kwargs.get("api_key") or ""
+    if len(k) >= 8 and k != "forge-no-key":
+        return "key ••" + k[-4:]
+    base = kwargs.get("api_base") or ""
+    if base:
+        return urlparse(base).netloc or base[:40]
+    return f"key {n}"
+
+
+@dataclass(frozen=True)
 class PlatformModel:
     litellm_model: str        # e.g. "openrouter/qwen/qwen3-coder:free"
     max_output: int | None = None
@@ -191,6 +218,19 @@ class PlatformModel:
     name: str = ""            # shown in the menu
     provider_id: str = ""
     provider_name: str = ""
+    # More keys for the same model (each a full set of settings like `extra`): requests are spread across them.
+    pool: tuple = field(default=(), hash=False, compare=False)
+    rpm: int | None = None    # the provider's limits per key, if the admin set them: requests per minute
+    rpd: int | None = None    # and per day (UTC)
+
+    def deployments(self) -> list[Deployment]:
+        out, seen = [], set()
+        for i, kw in enumerate((self.extra, *self.pool), start=1):
+            key = deploy_key(self.key, kw)
+            if key not in seen:   # the same key twice counts once
+                seen.add(key)
+                out.append(Deployment(key, dict(kw), key_tag(kw, i)))
+        return out
 
     @property
     def prefix(self) -> str:
@@ -241,20 +281,25 @@ def env_platform_models() -> list[PlatformModel]:
         if not raw:
             continue
         name, _, cap = raw.partition("@")
-        extra: dict = {}
         prefix = name.split("/", 1)[0]
-        key = {"openrouter": s.openrouter_api_key, "groq": s.groq_api_key, "gemini": s.gemini_api_key,
-               "hosted_vllm": s.vllm_api_key}.get(prefix, "")
-        if key:
-            extra["api_key"] = key
+        # Several keys (or vLLM servers), comma-separated in their setting: requests are spread across them.
+        keys = _split({"openrouter": s.openrouter_api_key, "groq": s.groq_api_key, "gemini": s.gemini_api_key,
+                       "hosted_vllm": s.vllm_api_key}.get(prefix, ""))
         if prefix == "hosted_vllm":
-            if s.vllm_base_url:
-                extra["api_base"] = s.vllm_base_url
-            extra.setdefault("api_key", "forge-no-key")
+            bases = _split(s.vllm_base_url) or [""]
+            keys = keys or ["forge-no-key"]
+            kwargs = [{k: v for k, v in (("api_key", keys[min(i, len(keys) - 1)]), ("api_base", b)) if v}
+                      for i, b in enumerate(bases)]
+        else:
+            kwargs = [{"api_key": k} for k in keys] or [{}]
         litellm_model = name.strip()
-        out.append(PlatformModel(litellm_model, int(cap) if cap.strip().isdigit() else None, extra,
-                                 id=litellm_model, provider_name=provider_display(prefix)))
+        out.append(PlatformModel(litellm_model, int(cap) if cap.strip().isdigit() else None, kwargs[0],
+                                 id=litellm_model, provider_name=provider_display(prefix), pool=tuple(kwargs[1:])))
     return out
+
+
+def _split(value: str) -> list[str]:
+    return [v.strip() for v in (value or "").split(",") if v.strip()]
 
 
 def platform_notice(models: list[PlatformModel]) -> str:

@@ -1,4 +1,5 @@
-"""Small in-memory rate limiter. Fine for one server instance (Render free runs exactly one)."""
+"""Small rate limiters. In memory: fine for one server instance (Render free runs exactly one). The sign-in
+limits use the database when several copies run (shared_state), so a guesser can't spread over copies."""
 import threading
 import time
 from collections import deque
@@ -35,7 +36,16 @@ class SlidingWindow:
             self._hits.pop(key, None)
 
 
+def shared_window(name: str, limit: int, window_seconds: float):
+    """A SlidingWindow every copy of the server shares when limits live in the database."""
+    from .config import get_settings
+    if get_settings().uses_shared_state:
+        from .ai.shared import DbWindow
+        return DbWindow(name, limit, window_seconds)
+    return SlidingWindow(limit, window_seconds)
+
+
 # 10 failed logins per email + IP address in 15 minutes.
-failed_logins = SlidingWindow(limit=10, window_seconds=15 * 60)
+failed_logins = shared_window("login", limit=10, window_seconds=15 * 60)
 # "Forgot password" requests: 5 per IP address an hour.
-forgot_requests = SlidingWindow(limit=5, window_seconds=60 * 60)
+forgot_requests = shared_window("forgot", limit=5, window_seconds=60 * 60)

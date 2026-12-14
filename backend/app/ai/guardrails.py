@@ -477,11 +477,18 @@ async def classify(text: str, categories: list[str], kind: str = "request", topi
     from ..routers import ai as ai_router   # here, to avoid an import loop
     from . import gateway, limits
     try:
-        targets = [t for t in ai_router._platform_targets("auto") if t.model != "mock" and not limits.cooldowns.skip(t.model)]
+        snap = limits.cooldowns.snapshot()
+        targets = [t for t in ai_router._platform_targets("auto") if t.model != "mock" and t.slot not in snap]
     except Exception:  # noqa: BLE001 - Forge Cloud not set up
         targets = []
     messages = [{"role": "system", "content": _ai_prompt(categories, kind, topics)}, {"role": "user", "content": _clip(text)}]
-    for t in targets[:2]:
+    tries = 0
+    for t in targets:
+        if tries == 2:
+            break
+        if await limits.off_loop(limits.deploys.take, t.slot, t.rpm, t.rpd) > 0:
+            continue   # this key is at its limit: the next key or model checks
+        tries += 1
         out = ""
         try:
             async with asyncio.timeout(AI_TIMEOUT_S):

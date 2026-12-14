@@ -26,7 +26,8 @@ from ..config import get_settings
 from ..db import engine, get_db
 from ..deps import require_admin
 from ..models import (
-    AuditEntry, Chat, PasswordRequest, PlatformKey, PlatformModelRow, Project, RefreshToken, Usage, User,
+    AuditEntry, Chat, PasswordRequest, PlatformExtraKey, PlatformKey, PlatformModelRow, Project, RefreshToken, Usage,
+    User,
 )
 from ..schemas import KeyIn
 from ..security import hash_password
@@ -188,17 +189,38 @@ def _database_health() -> dict:
     return out
 
 
+def _deploy_health(models: list[registry.PlatformModel]) -> tuple[list[dict], list[dict], int]:
+    """Each model on each of its keys: requests this minute and today, its limits, and whether it rests."""
+    snap = limits.cooldowns.snapshot()
+    deps = [(m, d, len(m.deployments())) for m in models for d in m.deployments()]
+    use = limits.deploys.usage([d.key for _m, d, _n in deps])
+    keys, resting = [], []
+    for m, d, n in deps:
+        minute, day, _first = use.get(d.key, (0, 0, None))
+        entry = {"model": m.label, "model_id": m.key, "key": d.tag, "keys": n, "rpm": m.rpm, "rpd": m.rpd,
+                 "minute": minute, "today": day}
+        if d.key in snap:
+            until, code = snap[d.key]
+            entry["resting"] = {"until": _iso(datetime.fromtimestamp(until, timezone.utc)), "reason": code}
+            resting.append({"model": m.label + (" · " + d.tag if n > 1 else ""), "until": entry["resting"]["until"],
+                            "reason": code})
+        keys.append(entry)
+    capacity = sum(m.rpm for m, _d, _n in deps if m.rpm)
+    return keys, resting, capacity
+
+
 @router.get("/health")
 def health():
     source, models = _forge_cloud_source()
-    resting = [{"model": m, "until": _iso(datetime.fromtimestamp(t, timezone.utc)), "reason": code}
-               for m, (t, code) in list(limits.cooldowns.until.items()) if t > time.time()]
+    keys, resting, capacity = _deploy_health(models)
     return {
         "database": _database_health(),
         "gateway": {"loaded": gateway.is_loaded(), "preload": settings.gateway_preload},
         "forge_cloud": {"source": source, "models": [{"id": m.key, "name": m.label, "provider": m.provider_name} for m in models],
-                        "queue": limits.gate.waiting(), "rpm": limits.gate.rpm,
-                        "answers_running": sum(limits.streams.active.values()), "resting": resting},
+                        "queue": limits.gate.waiting(), "rpm": max(limits.gate.rpm, capacity),
+                        "answers_running": limits.streams.running(), "resting": resting, "keys": keys,
+                        # Several copies of the server share the queue and limits through the database.
+                        "shared_state": limits.SHARED},
         "server": {"version": __version__, "environment": settings.environment, "python": sys.version.split()[0],
                    "uptime_s": int(time.time() - STARTED), "memory_mb": metrics.memory_mb()},
         "features": {"error_reports": bool(settings.sentry_dsn.strip()), "web_search": search.provider_name(),
@@ -297,17 +319,37 @@ def _key_json(provider: registry.Provider, row: PlatformKey | None) -> dict | No
             "values": public_values(provider, values)}
 
 
-def _model_json(row: PlatformModelRow, keys: set[str]) -> dict:
+def _more_json(provider: registry.Provider, row: PlatformExtraKey) -> dict:
+    try:
+        values, readable = decrypt(row.ciphertext), True
+    except KeyStoreUnavailable:
+        values, readable = {}, False
+    return {"id": str(row.id), "last4": row.last4, "status": row.status if readable else "failed",
+            "status_detail": row.status_detail if readable else "This key can't be read (ENCRYPTION_KEY changed). Add it again.",
+            "checked_at": _iso(row.checked_at), "values": public_values(provider, values)}
+
+
+def _key_counts(db: Session) -> dict[str, int]:
+    """Keys per provider: the first key plus any more."""
+    counts = {p: 1 for p in db.scalars(select(PlatformKey.provider))}
+    for p, n in db.execute(select(PlatformExtraKey.provider, func.count()).group_by(PlatformExtraKey.provider)):
+        if p in counts:
+            counts[p] += n
+    return counts
+
+
+def _model_json(row: PlatformModelRow, keys: dict[str, int] | set[str]) -> dict:
     provider = registry.get_provider(row.provider)
+    n = keys.get(row.provider, 0) if isinstance(keys, dict) else int(row.provider in keys)
     return {"id": str(row.id), "provider": row.provider, "provider_name": provider.name if provider else row.provider,
             "model": row.model, "label": row.label, "enabled": row.enabled, "position": row.position,
-            "max_output": row.max_output, "has_key": row.provider in keys,
+            "max_output": row.max_output, "has_key": n > 0, "keys": n, "rpm": row.rpm, "rpd": row.rpd,
             "price_in": row.price_in, "price_out": row.price_out,
             "menu_id": platform.model_id(row.provider, row.model)}
 
 
 def _models_json(db: Session) -> list[dict]:
-    keys = set(db.scalars(select(PlatformKey.provider)))
+    keys = _key_counts(db)
     rows = db.scalars(select(PlatformModelRow).order_by(PlatformModelRow.position, PlatformModelRow.created_at)).all()
     return [_model_json(r, keys) for r in rows]
 
@@ -315,6 +357,9 @@ def _models_json(db: Session) -> list[dict]:
 @router.get("/providers")
 def providers(db: Session = Depends(get_db)):
     keys = {k.provider: k for k in db.scalars(select(PlatformKey))}
+    more: dict[str, list[PlatformExtraKey]] = {}
+    for k in db.scalars(select(PlatformExtraKey).order_by(PlatformExtraKey.created_at)):
+        more.setdefault(k.provider, []).append(k)
     source, models = _forge_cloud_source()
     out = []
     for p in registry.ALL:
@@ -326,6 +371,7 @@ def providers(db: Session = Depends(get_db)):
             "listable": p.id in catalog.OPENAI_STYLE or p.id in ("anthropic", "gemini")
                         or (any(f.name == "api_base" for f in p.fields) and p.id not in ("azure", "bedrock")),
             "key": _key_json(p, keys.get(p.id)),
+            "more_keys": [_more_json(p, k) for k in more.get(p.id, [])] if p.id in keys else [],
         })
     return {
         "providers": out,
@@ -361,8 +407,9 @@ def save_key(provider_id: str, body: KeyIn, admin: User = Depends(require_admin)
 def delete_key(provider_id: str, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     provider = provider_or_404(provider_id)
     removed = db.execute(delete(PlatformModelRow).where(PlatformModelRow.provider == provider_id)).rowcount
+    more = db.execute(delete(PlatformExtraKey).where(PlatformExtraKey.provider == provider_id)).rowcount
     db.execute(delete(PlatformKey).where(PlatformKey.provider == provider_id))
-    audit(db, admin, "key.delete", provider_id, provider=provider.name, models_removed=removed)
+    audit(db, admin, "key.delete", provider_id, provider=provider.name, models_removed=removed, more_keys_removed=more)
     db.commit()
     _forget_cached_models()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -379,10 +426,8 @@ def _saved_values(db: Session, provider_id: str) -> tuple[registry.Provider, Pla
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from None
 
 
-@router.post("/keys/{provider_id}/test")
-async def test_key(provider_id: str, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+async def _try_key(db: Session, provider: registry.Provider, values: dict) -> tuple[bool, str]:
     """Free check when the provider has a model list; otherwise a one-word answer from its first model."""
-    provider, row, values = _saved_values(db, provider_id)
     ok, detail = False, ""
     if catalog.can_list(provider, values):
         try:
@@ -392,7 +437,7 @@ async def test_key(provider_id: str, admin: User = Depends(require_admin), db: S
         except catalog.ListError as e:
             detail = str(e)
     else:
-        first = db.scalar(select(PlatformModelRow).where(PlatformModelRow.provider == provider_id)
+        first = db.scalar(select(PlatformModelRow).where(PlatformModelRow.provider == provider.id)
                           .order_by(PlatformModelRow.position))
         if first is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST,
@@ -405,10 +450,86 @@ async def test_key(provider_id: str, admin: User = Depends(require_admin), db: S
             ok, detail = True, f"Key works · {first.model} answered"
         except GatewayError as e:
             detail = e.message
+    return ok, detail
+
+
+@router.post("/keys/{provider_id}/test")
+async def test_key(provider_id: str, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    provider, row, values = _saved_values(db, provider_id)
+    ok, detail = await _try_key(db, provider, values)
     row.status, row.status_detail, row.checked_at = ("ok" if ok else "failed"), detail[:300], _now()
     audit(db, admin, "key.test", provider_id, provider=provider.name, result="ok" if ok else "failed")
     db.commit()
     return _key_json(provider, row)
+
+
+# More keys for a provider: each has its own quota at the provider, and Forge Cloud spreads requests across them.
+MAX_MORE_KEYS = 20
+
+
+def _same_key(a: dict, b: dict) -> bool:
+    return {k: v for k, v in a.items() if v} == {k: v for k, v in b.items() if v}
+
+
+@router.post("/keys/{provider_id}/more")
+def add_more_key(provider_id: str, body: KeyIn, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    provider, _row, first = _saved_values(db, provider_id)
+    rows = db.scalars(select(PlatformExtraKey).where(PlatformExtraKey.provider == provider_id)).all()
+    if len(rows) >= MAX_MORE_KEYS:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{provider.name} already has {MAX_MORE_KEYS + 1} keys.")
+    values = clean_values(provider, body.values, None)
+    others = [first]
+    for r in rows:
+        try:
+            others.append(decrypt(r.ciphertext))
+        except KeyStoreUnavailable:
+            pass
+    if any(_same_key(values, o) for o in others):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This key is already saved.")
+    secret = secret_of(provider, values)
+    try:
+        ciphertext = encrypt(values)
+    except KeyStoreUnavailable as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e)) from None
+    row = PlatformExtraKey(provider=provider_id, ciphertext=ciphertext, last4=last4(secret) if secret else "")
+    db.add(row)
+    audit(db, admin, "key.add_more", provider_id, provider=provider.name, last4=row.last4)
+    db.commit()
+    _forget_cached_models()
+    return _more_json(provider, row)
+
+
+def _more_or_404(db: Session, provider_id: str, key_id: uuid.UUID) -> PlatformExtraKey:
+    row = db.get(PlatformExtraKey, key_id)
+    if row is None or row.provider != provider_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That key isn't saved any more.")
+    return row
+
+
+@router.delete("/keys/{provider_id}/more/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_more_key(provider_id: str, key_id: uuid.UUID, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    provider = provider_or_404(provider_id)
+    row = _more_or_404(db, provider_id, key_id)
+    audit(db, admin, "key.remove_more", provider_id, provider=provider.name, last4=row.last4)
+    db.delete(row)
+    db.commit()
+    _forget_cached_models()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/keys/{provider_id}/more/{key_id}/test")
+async def test_more_key(provider_id: str, key_id: uuid.UUID, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    provider = provider_or_404(provider_id)
+    row = _more_or_404(db, provider_id, key_id)
+    try:
+        values = decrypt(row.ciphertext)
+    except KeyStoreUnavailable as e:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from None
+    ok, detail = await _try_key(db, provider, values)
+    row.status, row.status_detail, row.checked_at = ("ok" if ok else "failed"), detail[:300], _now()
+    audit(db, admin, "key.test", provider_id, provider=provider.name, result="ok" if ok else "failed", last4=row.last4)
+    db.commit()
+    return _more_json(provider, row)
 
 
 @router.get("/keys/{provider_id}/models")
@@ -436,6 +557,9 @@ class ModelPatch(BaseModel):
     # US dollars per million tokens; explicit null = the default price.
     price_in: float | None = Field(default=None, ge=0, le=10_000)
     price_out: float | None = Field(default=None, ge=0, le=10_000)
+    # The provider's limits per key; explicit null = no limit.
+    rpm: int | None = Field(default=None, ge=1, le=100_000)
+    rpd: int | None = Field(default=None, ge=1, le=10_000_000)
 
 
 class ModelOrder(BaseModel):
@@ -495,7 +619,7 @@ def patch_model(model_id: uuid.UUID, body: ModelPatch, admin: User = Depends(req
             changes["label"] = value.strip()
         elif key == "max_output" and value != row.max_output:
             changes["max_output"] = value
-        elif key in ("price_in", "price_out") and value != getattr(row, key):
+        elif key in ("price_in", "price_out", "rpm", "rpd") and value != getattr(row, key):
             changes[key] = value
     for k, v in changes.items():
         setattr(row, k, v)
@@ -504,7 +628,7 @@ def patch_model(model_id: uuid.UUID, body: ModelPatch, admin: User = Depends(req
         db.commit()
         _forget_cached_models()
         pricing.clear_cache()
-    return _model_json(row, set(db.scalars(select(PlatformKey.provider))))
+    return _model_json(row, _key_counts(db))
 
 
 @router.delete("/models/{model_id}", status_code=status.HTTP_204_NO_CONTENT)

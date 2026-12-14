@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     daily_quota: int = 20             # Forge Cloud prompts per user per day (UTC)
     platform_rpm: int = 15            # Forge Cloud requests per minute, all users together
     queue_max_wait_s: int = 120       # longest wait in the Forge Cloud queue
+    # Where the Forge Cloud queue, running answers, resting models and sign-in limits live. "database" lets
+    # several copies of the server (Render instances behind its load balancer) share them; "memory" is for
+    # one copy. "auto": the database on Postgres, memory on SQLite.
+    shared_state: str = "auto"
     max_output_tokens: int = 16_000
     max_streams_per_user: int = 2     # answers streaming at the same time per user
     max_input_chars: int = 600_000    # total characters sent to a model in one request
@@ -137,6 +141,12 @@ class Settings(BaseSettings):
     @property
     def is_sqlite(self) -> bool:
         return self.sqlalchemy_url.startswith("sqlite")
+
+    @property
+    def uses_shared_state(self) -> bool:
+        """Limits live in the database, so several copies of the server share them (see shared_state)."""
+        mode = (self.shared_state or "auto").strip().lower()
+        return mode in ("database", "db", "shared") or (mode == "auto" and not self.is_sqlite)
 
     @property
     def is_production(self) -> bool:

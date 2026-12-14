@@ -16,6 +16,7 @@ export class ApiError extends Error {
 let access = null;
 let refreshing = null;
 let signedOutHandler = () => {};
+let connectionHandler = () => {};
 
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
@@ -68,6 +69,54 @@ async function raw(path, opts) {
   }
 }
 
+// While Render starts a server (a deploy, a sleeping free server waking up, a new copy behind its load balancer),
+// its proxy answers 502, 503 or 504, or the connection fails, for up to about a minute. Such requests are sent
+// again a little later each time, and the app says it is reconnecting instead of showing an error. Requests that
+// change something are sent again only when the proxy answered (the Forge server never saw them), unless the
+// caller says repeating is safe (retry: true).
+const RETRY_DELAYS = [1000, 2000, 3000, 5000, 8000, 10000, 15000, 15000, 15000, 15000];
+const RETRY_FOR_MS = 95000;
+let reconnecting = false, retrying = 0;
+function setReconnecting(on) {
+  if (on === reconnecting) return;
+  reconnecting = on;
+  try { connectionHandler(on); } catch (e) { /* the app's notice must never break a request */ }
+}
+function proxyError(r, safe) {
+  if (r.status === 502 || r.status === 504) return true;
+  // The Forge server's own 503s (a feature that is off) are JSON; Render's are not. A plain 500 is a proxy that
+  // couldn't reach the server (the dev server's, for one) or a crash in it: sent again only when that is safe.
+  const json = (r.headers.get('content-type') || '').includes('application/json');
+  return !json && (r.status === 503 || (r.status === 500 && safe));
+}
+function pause(ms, signal) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    if (signal) signal.addEventListener('abort', () => { clearTimeout(t); reject(Object.assign(new Error('Stopped'), { name: 'AbortError' })); }, { once: true });
+  });
+}
+async function send(path, opts) {
+  opts = opts || {};
+  const method = (opts.method || 'GET').toUpperCase();
+  const safe = opts.retry === true || ['GET', 'HEAD', 'PUT', 'DELETE'].includes(method);
+  const began = Date.now();
+  for (let i = 0; ; i++) {
+    let r = null, err = null;
+    try { r = await raw(path, opts); } catch (e) { err = e; }
+    const failed = err ? !!err.offline : proxyError(r, safe);
+    const again = failed && opts.retry !== false && i < RETRY_DELAYS.length && Date.now() - began < RETRY_FOR_MS &&
+      !(opts.signal && opts.signal.aborted) && (safe || !err);
+    if (!again) {
+      if (!failed || !retrying) setReconnecting(false);
+      if (err) throw err;
+      return r;
+    }
+    retrying++;
+    setReconnecting(true);
+    try { await pause(RETRY_DELAYS[i], opts.signal); } finally { retrying--; }
+  }
+}
+
 /** Puts an error in the admin console's error log (POST /api/errors, no sign-in needed). Never throws. */
 export function reportError(report) {
   return raw('/api/errors', { method: 'POST', body: report, auth: false, timeout: 10000 }).catch(() => null);
@@ -94,7 +143,7 @@ async function refresh() {
     const run = async () => {
       const token = refreshStore.get();
       if (!token) return false;
-      const r = await raw('/api/auth/refresh', { method: 'POST', body: { refresh_token: token }, auth: false });
+      const r = await send('/api/auth/refresh', { method: 'POST', body: { refresh_token: token }, auth: false });
       if (r.ok) { saveSession(await r.json()); return true; }
       if (r.status === 401) { clearSession(); signedOutHandler(); }
       return false;
@@ -107,8 +156,8 @@ async function refresh() {
 
 async function request(path, opts) {
   opts = opts || {};
-  let r = await raw(path, opts);
-  if (r.status === 401 && opts.auth !== false && await refresh()) r = await raw(path, opts);
+  let r = await send(path, opts);
+  if (r.status === 401 && opts.auth !== false && await refresh()) r = await send(path, opts);
   if (opts.stream && r.ok) return r;
   let data = null;
   if (r.status !== 204) { try { data = await r.json(); } catch (e) { data = null; } }
@@ -118,6 +167,8 @@ async function request(path, opts) {
 
 export const api = {
   onSignedOut(fn) { signedOutHandler = fn; },
+  /** fn(true) while requests wait for the Forge server to come back, fn(false) once it answers again. */
+  onConnection(fn) { connectionHandler = fn; },
   cachedUser() { try { return JSON.parse(store.get(USER_KEY) || 'null'); } catch (e) { return null; } },
   hasSession() { return !!refreshStore.get(); },
 
@@ -228,5 +279,6 @@ export const api = {
   testKey: (provider, model) => request('/api/keys/' + encodeURIComponent(provider) + '/test', { method: 'POST', body: { model: model || '' }, timeout: 45000 }),
 
   /** Returns the raw streaming Response (text/event-stream). */
-  streamAI: (body, signal) => request('/api/ai/stream', { method: 'POST', body: body, signal: signal, stream: true, timeout: 0 })
+  // Safe to send again: a Forge Cloud prompt only counts once text arrives.
+  streamAI: (body, signal) => request('/api/ai/stream', { method: 'POST', body: body, signal: signal, stream: true, timeout: 0, retry: true })
 };

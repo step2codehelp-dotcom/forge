@@ -1,7 +1,7 @@
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
@@ -38,6 +38,10 @@ def run_migrations_online() -> None:
             render_as_batch=connection.dialect.name == "sqlite",
         )
         with context.begin_transaction():
+            if connection.dialect.name == "postgresql":
+                # Several copies of the server start together, and each runs the migrations: one at a time,
+                # so the others find the database already up to date instead of failing halfway.
+                connection.execute(text("SELECT pg_advisory_xact_lock(hashtext('forge:migrations'))"))
             context.run_migrations()
 
 

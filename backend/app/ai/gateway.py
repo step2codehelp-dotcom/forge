@@ -69,6 +69,19 @@ class Target:
     label: str                       # shown to the user
     kwargs: dict = field(default_factory=dict, repr=False)   # api_key, api_base ... (never logged)
     max_tokens: int | None = None
+    # Forge Cloud: one model with one of its keys. Requests are counted and failures rest per deployment.
+    deploy: str = ""                 # registry.Deployment.key ("" = the model name)
+    group: str = ""                  # the model's id: its keys share it
+    rpm: int | None = None           # the key's limits, if the admin set them
+    rpd: int | None = None
+
+    @property
+    def slot(self) -> str:
+        return self.deploy or self.model
+
+    @property
+    def family(self) -> str:
+        return self.group or self.model
 
     def secrets(self) -> list[str]:
         return [v for k, v in self.kwargs.items() if isinstance(v, str) and ("key" in k or "secret" in k)]

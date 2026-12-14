@@ -55,7 +55,7 @@ def monitoring(request: Request, db: Session = Depends(get_db)):
     token_from = "server" if settings.metrics_token.strip() else ("console" if stored else None)
     return {
         "server": {"started_at": _ts(STARTED), "uptime_s": int(time.time() - STARTED)},
-        "live": {"memory_mb": metrics.memory_mb(), "answers_running": sum(limits.streams.active.values()),
+        "live": {"memory_mb": metrics.memory_mb(), "answers_running": limits.streams.running(),
                  "queue": limits.gate.waiting()},
         "history": snap["history"],
         "ai": snap["ai"],

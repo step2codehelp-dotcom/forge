@@ -102,6 +102,11 @@ async function start(notice) {
   });
   sync.attach(ui);
   if (session.offline || !health) ui.toast('Offline: changes are saved on this device and sent when the server is back.');
+  // The Forge server restarting (an update) or waking up: requests wait and try again, and this says so.
+  if (api.onConnection) {
+    api.onConnection(on => ui.toast(on ? 'Reconnecting to the Forge server… It may be restarting or waking up. Your work is safe.'
+      : 'Connected to the Forge server again.', on ? 100000 : 2200));
+  }
   api.onSignedOut(() => {
     ui.toast('Your session ended. Please sign in again.');
     setTimeout(() => location.reload(), 1500);
