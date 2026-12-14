@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseBlocks, applyEdit, applyEditBlock, cleanPath, parsePlan, planIntro, UNREAD_BLOCK } from '../src/engine/blocks.js';
+import { parseBlocks, applyEdit, applyEditBlock, cleanPath, parsePlan, planIntro, UNREAD_BLOCK, bareCode, fragmentFile } from '../src/engine/blocks.js';
 
 test('files, edits and runs in order, with drafts', () => {
   const a = 'I will add a server.\n<<<FILE path="server/index.js">>>\nconst x = 1;\n<<<END FILE>>>\nThen edit:\n' +
@@ -113,4 +113,22 @@ test("a model's slips never become files or prose", () => {
   // An extra end marker after the block stayed in the step's summary.
   const r = parseBlocks('<<<FILE path="a.js">>>\nlet a = 1;\n<<<END FILE>>>\n<<<END FILE>>>\nAdded the **list** view.');
   assert.equal(r.prose, 'Added the **list** view.');
+});
+
+test('code with no file block around it is caught, and traced to its file', () => {
+  // What a thinking model sent live: the middle of App.jsx, no markers, cut off at the end.
+  const row = n => '              <div className="stat card" style={{ padding: 16, display: \'flex\', gap: 16 }}>\n' +
+    '                <div className="stat-label" style={{ fontSize: 12 }}>Stat ' + n + '</div>\n' +
+    '                <div className="stat-value">{formatMoney(total' + n + ')}</div>\n              </div>\n';
+  const answer = ' 16, marginBottom: 24 }}>\n' + row(1) + row(2) + row(3) + '                <div className="stat-value">{topCategory.name';
+  const p = parseBlocks(answer);
+  assert.equal(bareCode(p), true);
+  const files = { 'frontend/src/App.jsx': 'export default function App() {\n  return (<main>\n' + row(1) + row(2) + row(3) + '</main>);\n}\n',
+    'frontend/src/App.css': '.stat { padding: 16px; }\n', 'node_modules/x/App.jsx': row(1) + row(2) + row(3) };
+  assert.equal(fragmentFile(files, answer), 'frontend/src/App.jsx');
+  assert.equal(fragmentFile(files, 'nothing from this project here at all, nothing'), null);
+  // An explanation with code in a fence, prose, or a proper FILE block is not bare code.
+  assert.equal(bareCode(parseBlocks('The error comes from the summary call. Change it like this:\n```jsx\n' + row(1) + row(2) + row(3) + '```\nThen reload the preview.')), false);
+  assert.equal(bareCode(parseBlocks('The preview runs without the backend, so the calls fail there.\nRun npm run dev to try the real API.')), false);
+  assert.equal(bareCode(parseBlocks('<<<FILE path="a.jsx">>>\n' + row(1) + row(2) + row(3) + '<<<END FILE>>>')), false);
 });

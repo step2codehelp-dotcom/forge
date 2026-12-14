@@ -7,7 +7,7 @@ import logging
 import os
 import threading
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..config import get_settings
 from .errors import GatewayError, normalize
@@ -72,6 +72,18 @@ class Target:
 
     def secrets(self) -> list[str]:
         return [v for k, v in self.kwargs.items() if isinstance(v, str) and ("key" in k or "secret" in k)]
+
+
+# Gemini 2.5 and 3 think before they answer, and the thinking counts against the answer's token limit. At the default
+# level a long file can use all of it: the model drafts the file while thinking, then the answer starts partway through
+# the file and stops early. Code gets a low level, so the limit goes to the code itself.
+GEMINI_THINKS = re.compile(r"^(?:gemini|vertex_ai)/gemini-(?:2\.5|[3-9])", re.I)
+
+
+def for_purpose(t: Target, purpose: str | None) -> Target:
+    if purpose == "code" and GEMINI_THINKS.match(t.model) and "reasoning_effort" not in t.kwargs:
+        return replace(t, kwargs={**t.kwargs, "reasoning_effort": "low"})
+    return t
 
 
 STOP = {"stop": "end", "end_turn": "end", "length": "length", "max_tokens": "length",

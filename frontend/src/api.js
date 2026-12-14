@@ -48,7 +48,7 @@ async function raw(path, opts) {
   if (opts.auth !== false && access) headers.Authorization = 'Bearer ' + access;
   const ctrl = new AbortController();
   const onAbort = () => ctrl.abort();
-  if (opts.signal) { if (opts.signal.aborted) ctrl.abort(); else opts.signal.addEventListener('abort', onAbort); }
+  if (opts.signal) { if (opts.signal.aborted) ctrl.abort(); else opts.signal.addEventListener('abort', onAbort, { once: true }); }
   // A free Render server can take about a minute to wake up, so allow plenty of time.
   const timer = opts.timeout === 0 ? null : setTimeout(() => ctrl.abort(), opts.timeout || 90000);
   try {
@@ -63,7 +63,8 @@ async function raw(path, opts) {
     throw new ApiError('Couldn\'t reach the Forge server. Check your connection.', 0, true);
   } finally {
     if (timer) clearTimeout(timer);
-    if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+    // A stream is read after this returns: Stop has to reach it then too, or it waits for the model's next words.
+    if (opts.signal && !opts.stream) opts.signal.removeEventListener('abort', onAbort);
   }
 }
 

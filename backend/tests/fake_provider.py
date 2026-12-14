@@ -9,6 +9,7 @@ Put a trigger in the last user message to force a failure:
   [fake:context]    400 context length exceeded
   [fake:cut]        streams a little, then the connection drops
 A model name containing "busy" always gets the 429, and one containing "spent" the quota error.
+One containing "silent" answers with nothing: it spent its tokens thinking.
 
 Run it on its own:  python tests/fake_provider.py 11500
 """
@@ -94,7 +95,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "type": "invalid_request_error", "code": "context_length_exceeded"}})
 
         text = CODE_ANSWER if "app" in prompt.lower() or "build" in prompt.lower() else ANSWER
-        pieces = [text[i:i + 12] for i in range(0, len(text), 12)]
+        pieces = [text[i:i + 12] for i in range(0, len(text), 12)] if "silent" not in model else []
         if self.path.startswith("/api/chat"):
             return self._ollama(body, pieces, "[fake:cut]" in prompt)
         if not body.get("stream"):

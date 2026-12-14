@@ -2,7 +2,7 @@
 import { SAMPLES } from './samples.js';
 import { markSVG } from './brand.js';
 import { keyHelpHTML, startsFree, keyHelp, hostOf } from './keyhelp.js';
-import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK } from './engine/blocks.js';
+import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK, bareCode, fragmentFile } from './engine/blocks.js';
 import { runChecks } from './engine/checks.js';
 import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest, LOADING_PAGE, loadingPage, packageUrls, SHOT_LIB } from './engine/preview.js';
 import { inlinePackages, inlinedPackage, prefetchPackages } from './engine/vendor.js';
@@ -1120,7 +1120,7 @@ function parseTable(text) {
 const PAUSE_TITLES = {
   quota_exceeded: 'quota used up', rate_limited: 'too many requests', auth_failed: 'key not accepted',
   model_not_found: 'model not available', provider_down: 'provider problem', context_too_long: 'conversation too long',
-  content_refused: 'request refused', network: 'connection lost', interrupted: 'interrupted', stopped: 'you stopped it', error: 'error',
+  content_refused: 'request refused', network: 'connection lost', empty_answer: 'empty answer', interrupted: 'interrupted', stopped: 'you stopped it', error: 'error',
   maintenance: 'maintenance', not_allowed: 'not allowed on this server', guardrail: 'stopped by guardrails', integrity: 'claims to check'
 };
 function pauseFrom(e, msg) {
@@ -1553,6 +1553,10 @@ async function agentTurn(ctx, o) {
     (names.length ? names : ['the files in your answer']).forEach(n => failures.push({ path: n, reason: 'format' }));
     const u = addStep(ctx, { label: 'Some files were not in a format Forge can read', detail: names.join(', ') || 'asking again' });
     endStep(ctx, u, 'error');
+  } else if (bareCode(parsed)) {
+    const p = fragmentFile(ws.files, parsed.segments.filter(s => s.type === 'text').map(s => s.text).join('\n'));
+    failures.push({ path: p || 'the files you meant to change', reason: 'no_blocks' });
+    endStep(ctx, addStep(ctx, { label: 'The answer was code with no file around it', detail: 'Nothing saved' + (p ? ' · it belongs in ' + p : '') + ' · asking again' }), 'error');
   }
   if (wait.status === 'running') { wait.detail = Object.keys(segSteps).length ? '' : 'No file changes in this answer'; endStep(ctx, wait); }
   ws.drafts = {};
@@ -1582,15 +1586,21 @@ function deskHelpers(ctx, extra) {
 async function turnWithRetries(ctx, o) {
   if (DK.enabled) o = await DK.agent.prepare(ctx.chat, o);
   let res = await deskTurn(ctx, o);
-  const out = { text: res.text, prose: res.prose, changed: res.changed.slice(), failures: res.failures, firstFailures: res.failures, tokensIn: 0, tokensOut: 0 };
+  const out = { text: res.text, prose: res.prose, changed: res.changed.slice(), failures: [], firstFailures: [], tokensIn: 0, tokensOut: 0 };
+  // A build step or a fix has to write something: an answer that changed no file at all is asked for again.
+  const NONE = 'the files for this request';
+  const mustWrite = r => { if (o.mustChange && !out.changed.length && !r.failures.length) r.failures = [{ path: NONE, reason: 'no_change' }]; };
+  mustWrite(res);
+  out.failures = out.firstFailures = res.failures;
   const count = u => { if (u) { out.tokensIn += u.in || 0; out.tokensOut += u.out || 0; } };
   count(res.usage);
   for (let round = 1; res.failures.length && round <= MAX_FIX; round++) {
     const paths = Array.from(new Set(res.failures.map(f => f.path)));
-    res = await deskTurn(ctx, { system: o.system, prompt: o.retry(editRetryPrompt(res.failures), paths), runId: o.runId, step: o.step, polish: o.polish,
-      label: 'Asking again for ' + plural(paths.length, 'file') + ' that did not apply · round ' + round + ' of ' + MAX_FIX });
+    res = await deskTurn(ctx, { system: o.system, prompt: o.retry(editRetryPrompt(res.failures, o.request), paths.filter(p => p !== NONE)), runId: o.runId, step: o.step, polish: o.polish,
+      label: (paths.length === 1 && paths[0] === NONE ? 'Asking again: the answer wrote no files' : 'Asking again for ' + plural(paths.length, 'file') + ' that did not apply') + ' · round ' + round + ' of ' + MAX_FIX });
     count(res.usage);
     res.changed.forEach(p => { if (!out.changed.includes(p)) out.changed.push(p); });
+    mustWrite(res);
     out.failures = res.failures;
   }
   return out;
@@ -1732,14 +1742,15 @@ async function runStepAt(ctx, r, i, resumed) {
     st.parts ? 'This is the whole site in one answer: write every file complete (index.html, style.css and app.js), so every class, id and script matches. It covers:\n' + st.parts.map(x => '- ' + x).join('\n') : ''].filter(Boolean).join('\n');
   const res = await turnWithRetries(ctx, {
     system: stepSystem(Object.assign({ preview: r.template !== 'static' }, kitOpts(ctx))),
-    label: 'Step ' + (i + 1) + ' of ' + n + ': ' + st.title,
+    label: 'Step ' + (i + 1) + ' of ' + n + ': ' + st.title, request: 'Do step ' + (i + 1) + ' of the plan: ' + st.title, mustChange: true,
     prompt: handoff({ goal: r.goal, brief: true, template: r.template, files: ws.files, plan: planFor(r), stepIndex: i, stepTitle: st.title, recent: ctx.recent, extra: extra }),
     retry: (req, paths) => handoff({ goal: r.goal, brief: true, template: r.template, files: ws.files, plan: planFor(r), request: req, recent: paths }),
     runId: r.server ? r.id : undefined, step: i
   });
   keepKit(ws, r.design);
   st.status = 'done'; st.summary = shortSummary(res.prose); st.files = res.changed;
-  if (res.failures.length) st.note = plural(res.failures.length, 'change') + ' could not be applied: ' + res.failures.map(f => f.path).join(', ');
+  if (!res.changed.length) st.note = 'The model wrote no files for this step, even after being asked again.';
+  else if (res.failures.length) st.note = plural(res.failures.length, 'change') + ' could not be applied: ' + res.failures.map(f => f.path).join(', ');
   ctx.recent = res.changed.concat(ctx.recent.filter(p => !res.changed.includes(p))).slice(0, 8);
   ctx.snapshot = null;
   renderMsg(chat, m); scheduleSave();
@@ -1884,7 +1895,7 @@ async function reviewLook(ctx, o) {
     const before = { files: Object.assign({}, ws.files), order: ws.order.slice() };
     const checksBefore = runChecks(ws.files).length, errsBefore = previewErrorTexts(ws).length;
     const res = await turnWithRetries(ctx, { system: reviewSystem({ tier: tier }), label: 'Reviewer · Polishing the look', runId: o.runId, polish: true,
-      prompt: o.make(reviewPrompt(findings, { tier: tier }), lookFiles(ws.files)), retry: o.make });
+      prompt: o.make(reviewPrompt(findings, { tier: tier }), lookFiles(ws.files)), retry: o.make, request: reviewPrompt(findings, { tier: tier }) });
     keepKit(ws, ctx.msg.run && ctx.msg.run.design);
     if (!res.changed.length) return { findings: findings, looked: !!seen };
     const errs = await collectPreviewErrors(ctx);
@@ -1945,7 +1956,7 @@ async function deskTests(ctx, o) {
   try {
     return await DK.agent.testLoop(ctx.chat, deskHelpers(ctx, {
       text: ctx.dkText || '',
-      fix: (req, label) => turnWithRetries(ctx, { system: o.system, label: label, runId: o.runId, prompt: o.make(req, []), retry: o.make })
+      fix: (req, label) => turnWithRetries(ctx, { system: o.system, label: label, runId: o.runId, prompt: o.make(req, []), retry: o.make, request: req })
     }));
   } catch (e) {
     ctx.chat.ws.drafts = {};
@@ -1965,7 +1976,7 @@ async function checkAndFix(ctx, o) {
     st.detail = plural(problems.length, 'problem') + ' found · fix round ' + round + ' of ' + MAX_FIX;
     renderMsg(ctx.chat, ctx.msg);
     await turnWithRetries(ctx, { system: o.system, label: 'Fixing what the checks found', runId: o.runId,
-      prompt: o.make(checksPrompt(problems), problems.map(p => p.file).filter(Boolean)), retry: o.make });
+      prompt: o.make(checksPrompt(problems), problems.map(p => p.file).filter(Boolean)), retry: o.make, request: checksPrompt(problems), mustChange: true });
     problems = runChecks(ws.files);
   }
   ws.checks = { at: Date.now(), problems: problems };
@@ -1987,7 +1998,7 @@ async function previewAndFix(ctx, o) {
     if (round >= MAX_FIX) return errors;
     const text = errors.join('\n');
     await turnWithRetries(ctx, { system: o.system, label: 'Fixing the preview errors · round ' + (round + 1) + ' of ' + MAX_FIX, runId: o.runId,
-      prompt: o.make(previewPrompt(errors), ws.order.filter(p => text.includes(p.split('/').pop())).slice(0, 6)), retry: o.make });
+      prompt: o.make(previewPrompt(errors), ws.order.filter(p => text.includes(p.split('/').pop())).slice(0, 6)), retry: o.make, request: previewPrompt(errors), mustChange: true });
   }
 }
 async function collectPreviewErrors(ctx) {
@@ -2051,12 +2062,16 @@ async function runEdit(ctx) {
   const goal = (chat.messages.find(x => x.role === 'user') || {}).text || m.request;
   const make = (req, recent) => handoff({ goal: goal, files: ws.files, request: req, recent: recent });
   try {
-    const res = await turnWithRetries(ctx, { system: m.fix ? fixSystem(kitOpts(ctx)) : editSystem(kitOpts(ctx)), label: m.fix ? 'Fixing it' : 'Making the change', prompt: make(m.request, ws.active ? [ws.active] : []), retry: make,
+    const res = await turnWithRetries(ctx, { system: m.fix ? fixSystem(kitOpts(ctx)) : editSystem(kitOpts(ctx)), label: m.fix ? 'Fixing it' : 'Making the change', prompt: make(m.request, ws.active ? [ws.active] : []), retry: make, request: m.request, mustChange: !!m.fix,
       onText: t => { m.text = t; m.streaming = true; } });
     m.streaming = false; m.text = res.text;
     // Blocks in the answer that never reached the files, not even after asking again.
     m.failedSegs = res.firstFailures.filter(f => !res.changed.includes(f.path)).map(f => f.seg);
-    if (!res.changed.length) { m.note = res.failures.length ? 'The change could not be applied to the files.' : 'No files were changed.'; renderMsg(chat, m); return; }
+    if (!res.changed.length) {
+      m.note = res.failures.some(f => f.reason === 'no_change') ? 'The model wrote no files, even after being asked again. Try again, or pick another model.'
+        : res.failures.length ? 'The change could not be applied to the files.' : 'No files were changed.';
+      renderMsg(chat, m); return;
+    }
     keepKit(ws);
     const fin = await finalChecks(ctx, { system: fixSystem(kitOpts(ctx)), make: make });
     if (fin.problems.length) m.note = plural(fin.problems.length, 'check') + ' still ' + (fin.problems.length === 1 ? 'fails' : 'fail') + '. See the Run tab.';

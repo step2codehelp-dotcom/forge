@@ -407,3 +407,33 @@ def test_a_model_that_keeps_failing_rests_longer_each_time():
     c.cool("q", "quota_exceeded", None)
     assert 3590 < c.until["q"][0] - _time.time() <= 3600
 
+
+def test_gemini_thinks_lightly_when_writing_code():
+    """Gemini's thinking shares the answer's token limit: in Code it gets a low level, so a long file fits."""
+    from app.ai import gateway
+    t = gateway.Target(model="gemini/gemini-3.5-flash", provider="gemini", label="gemini-3.5-flash", kwargs={"api_key": "k"})
+    out = gateway.for_purpose(t, "code")
+    assert out.kwargs == {"api_key": "k", "reasoning_effort": "low"}
+    assert t.kwargs == {"api_key": "k"}, "the shared target is not changed"
+    assert gateway.for_purpose(gateway.Target(model="gemini/gemini-2.5-pro", provider="gemini", label="x"), "code").kwargs == {"reasoning_effort": "low"}
+    assert gateway.for_purpose(t, "paper") is t, "papers keep the default"
+    for name in ("gemini/gemma-4-31b-it", "openrouter/deepseek/deepseek-chat", "gemini/gemini-2.0-flash"):
+        other = gateway.Target(model=name, provider="p", label=name)
+        assert gateway.for_purpose(other, "code") is other
+
+
+def test_an_empty_answer_moves_on_to_the_next_model(client, user, fake, cfg):
+    """A thinking model that spent its whole limit thinking answers nothing: Forge Cloud asks the next model."""
+    cfg(platform_models="hosted_vllm/silent-thinker,hosted_vllm/good-model", vllm_base_url=fake + "/v1")
+    events = stream(client, user, mode="platform", prompt="hello")
+    assert [e["model"] for e in events if e["type"] == "start"] == ["hosted_vllm/silent-thinker", "hosted_vllm/good-model"]
+    note = next(e for e in events if e["type"] == "notice")
+    assert note["code"] == "empty_answer"
+    assert note["text"] == "silent-thinker sent back an empty answer, so Forge Cloud switched to good-model."
+    assert "".join(e["text"] for e in events if e["type"] == "delta")
+    assert events[-1]["type"] == "done"
+    # With nobody left to ask, the user is told what happened.
+    cfg(platform_models="hosted_vllm/silent-only", vllm_base_url=fake + "/v1")
+    events = stream(client, user, mode="platform", prompt="hello")
+    assert events[-1]["type"] == "error" and events[-1]["code"] == "empty_answer"
+    assert events[-1]["message"] == "silent-only sent back an empty answer."

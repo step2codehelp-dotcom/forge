@@ -188,7 +188,7 @@ async def _byok_target(user_id: uuid.UUID, provider_id: str | None, model: str) 
 def _run(target: gateway.Target, messages: list[dict], purpose: str | None, images: list[str] | None = None):
     if target.model == "mock":
         return gateway.mock_stream(messages, purpose)
-    return gateway.stream_target(target, _with_images(messages, images) if images else messages)
+    return gateway.stream_target(gateway.for_purpose(target, purpose), _with_images(messages, images) if images else messages)
 
 
 def _with_images(messages: list[dict], images: list[str]) -> list[dict]:
@@ -317,6 +317,9 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                                 else:
                                     final_usage = data["usage"]
                                     done["stop_reason"] = data["stop_reason"]
+                        # A thinking model can spend the whole token limit thinking and answer nothing: the next model tries.
+                        if mode == "platform" and not out_chars and not (flt is not None and flt.blocked):
+                            raise GatewayError("empty_answer", f"{t.label} sent back an empty answer.")
                         if mode == "platform":
                             limits.cooldowns.ok(t.model)
                         break

@@ -283,3 +283,13 @@ test('a polish that would cut a long file short is asked for edits instead', () 
   assert.match(editRetryPrompt([{ path: 'a.js', reason: 'cut_off' }]), /one complete FILE block/);
 });
 
+test('after an answer with no file blocks, the retry repeats the request', () => {
+  const p = editRetryPrompt([{ path: 'frontend/src/App.jsx', reason: 'no_blocks' }], 'Fix the 1 error in the preview: add analytics/categories');
+  assert.match(p, /no FILE or EDIT block around it/);
+  assert.match(p, /do the whole request again:\nFix the 1 error in the preview/);
+  assert.match(p, /send EDIT blocks/);
+  assert.doesNotMatch(editRetryPrompt([{ path: 'a.js', reason: 'cut_off' }], 'the request'), /the request/, 'other failures keep their prompt');
+  const none = editRetryPrompt([{ path: 'the files for this request', reason: 'no_change' }], 'Do step 1 of the plan: the database');
+  assert.match(none, /had no FILE or EDIT block, so nothing was written/);
+  assert.match(none, /do the whole request again:\nDo step 1 of the plan: the database/);
+});

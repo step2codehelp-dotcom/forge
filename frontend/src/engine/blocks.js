@@ -31,6 +31,36 @@ const TEMPLATE_ANY = /^\s*(?:\d+[.)]\s+)?\**\s*TEMPLATE\s*\**\s*:/i;
 const NAME_LINE = /^\s*(?:\d+[.)]\s+)?\**\s*NAME\s*\**\s*:\s*\**\s*`?([^`*\n]{2,60}?)`?\s*\**\s*$/im;
 const NAME_ANY = /^\s*(?:\d+[.)]\s+)?\**\s*NAME\s*\**\s*:/i;
 
+const CODE_LINE = /[;{}(,[]\s*$|^\s*<\/?[A-Za-z][\w.:-]*(?:\s|>|\/>|$)|\bclassName=|=>|^\s*(?:import|export|const|let|var|function|return|def|class|async|await)\b|^\s*"[\w./-]+"\s*:/;
+/** The lines of an answer's text that are not inside a ``` fence. */
+function unfenced(text) {
+  let fence = false;
+  return String(text || '').split('\n').filter(l => { if (/^\s*```/.test(l)) { fence = !fence; return false; } return !fence; });
+}
+/**
+ * The answer is code with no FILE or EDIT block around it (and not in a ``` fence, as an explanation would be).
+ * A model that wrote the file in its hidden reasoning answers like this, often from partway through the file.
+ * Nothing in it reached the files.
+ */
+export function bareCode(parsed) {
+  if (!parsed || parsed.files.length || parsed.edits.length) return false;
+  const lines = unfenced(parsed.segments.filter(s => s.type === 'text').map(s => s.text).join('\n')).filter(l => l.trim());
+  const code = lines.filter(l => CODE_LINE.test(l)).length;
+  return code >= 8 && code >= lines.length * 0.6;
+}
+/** The project file a piece of code came from: the one that holds most of its longer lines, or null. */
+export function fragmentFile(files, text) {
+  const lines = [...new Set(String(text || '').split('\n').map(l => l.trim()).filter(l => l.length >= 24))].slice(0, 80);
+  let best = null, hits = 1;
+  Object.keys(files || {}).forEach(p => {
+    if (/(^|\/)node_modules\//.test(p)) return;
+    const f = String(files[p] || '');
+    const n = lines.filter(l => f.includes(l)).length;
+    if (n > hits) { best = p; hits = n; }
+  });
+  return best;
+}
+
 /** A safe project path: forward slashes, no leading slash, no "..", or null. */
 export function cleanPath(p) {
   // Models sometimes leave quotes, backticks or brackets around the path: path="app.js") or path=`app.js`.

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 CODES = ("quota_exceeded", "rate_limited", "auth_failed", "model_not_found", "provider_down",
-         "context_too_long", "content_refused", "network", "maintenance", "not_allowed")
+         "context_too_long", "content_refused", "network", "maintenance", "not_allowed", "empty_answer")
 
 # Why a Forge Cloud model was passed over, for the note the app shows ("DeepSeek has used up its quota, so...").
 WHY_SKIPPED = {
@@ -16,10 +16,11 @@ WHY_SKIPPED = {
     "model_not_found": "is not available from its provider",
     "provider_down": "is not answering",
     "network": "could not be reached",
+    "empty_answer": "sent back an empty answer",
 }
 
 # Errors where trying the next Forge Cloud model can help.
-FALLBACK_CODES = {"quota_exceeded", "rate_limited", "provider_down", "network", "model_not_found", "auth_failed"}
+FALLBACK_CODES = {"quota_exceeded", "rate_limited", "provider_down", "network", "model_not_found", "auth_failed", "empty_answer"}
 
 FRIENDLY = {
     "quota_exceeded": "The model's quota is used up.",
@@ -30,6 +31,7 @@ FRIENDLY = {
     "context_too_long": "The conversation is too long for this model.",
     "content_refused": "The provider refused this request.",
     "network": "The connection to the provider failed.",
+    "empty_answer": "The model sent back an empty answer.",
 }
 
 
