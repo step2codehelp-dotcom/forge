@@ -3,6 +3,8 @@ import { SAMPLES } from './samples.js';
 import { markSVG } from './brand.js';
 import { keyHelpHTML, startsFree, keyHelp, hostOf } from './keyhelp.js';
 import { parseBlocks, planIntro, applyEditBlock, UNREAD_BLOCK, bareCode, fragmentFile } from './engine/blocks.js';
+import { claimsChange, saysNoChange, asksForChange, missedFiles } from './engine/claims.js';
+import { startPlan, startNeeds, withStarter } from './engine/starter.js';
 import { runChecks } from './engine/checks.js';
 import { buildPreview as bundlePreview, findEntry, hasBackend, isBackendRequest, LOADING_PAGE, loadingPage, packageUrls, SHOT_LIB } from './engine/preview.js';
 import { inlinePackages, inlinedPackage, prefetchPackages } from './engine/vendor.js';
@@ -1473,6 +1475,14 @@ function serverRun(r, fn) {
 function checkpointLater(chat, r) {
   Promise.resolve(hooks.checkpoint(chat, r && r.server ? r.id : null)).catch(() => {});
 }
+/** What a step or a change left undone, in words: files said to change but not written, and blocks that failed. */
+function failureNote(failures) {
+  const said = failures.filter(f => f.reason === 'claimed').map(f => f.path), other = failures.filter(f => f.reason !== 'claimed').map(f => f.path);
+  const out = [];
+  if (said.length) out.push('The answer says it changed ' + said.join(', ') + ', but the model wrote no change to ' + (said.length === 1 ? 'it' : 'them') + ', even after being asked again.');
+  if (other.length) out.push(plural(other.length, 'change') + ' could not be applied: ' + other.join(', ') + '.');
+  return out.join(' ');
+}
 function shortSummary(prose) {
   const t = String(prose || '').replace(/^(TEMPLATE|NAME):.*$/gim, '').replace(/\s+/g, ' ').trim();
   return t.length > 220 ? t.slice(0, 217).replace(/\s+\S*$/, '') + '…' : t;
@@ -1611,19 +1621,35 @@ async function turnWithRetries(ctx, o) {
   let res = await deskTurn(ctx, o);
   const out = { text: res.text, prose: res.prose, changed: res.changed.slice(), failures: [], firstFailures: [], tokensIn: 0, tokensOut: 0 };
   // A build step or a fix has to write something: an answer that changed no file at all is asked for again.
+  // A change the person asked for, or one the answer says it made, too, unless the answer says nothing
+  // needs to change (o.expectChange: true, false for a question, null when the request doesn't say).
   const NONE = 'the files for this request';
-  const mustWrite = r => { if (o.mustChange && !out.changed.length && !r.failures.length) r.failures = [{ path: NONE, reason: 'no_change' }]; };
-  mustWrite(res);
+  const mustWrite = r => {
+    if (out.changed.length || r.failures.length) return;
+    if (o.mustChange) r.failures = [{ path: NONE, reason: 'no_change' }];
+    else if (o.expectChange !== false && o.expectChange !== undefined && !saysNoChange(r.prose) && (o.expectChange === true || claimsChange(r.prose)))
+      r.failures = [{ path: NONE, reason: claimsChange(r.prose) ? 'said_done' : 'not_done' }];
+  };
+  // Files the answer names as changed but wrote nothing for: asked for again by name.
+  const missed = r => {
+    if (!r.changed.length || r.failures.some(f => f.path === NONE)) return;
+    missedFiles(r.prose, ctx.chat.ws.files, out.changed).forEach(x => { if (!r.failures.some(f => f.path === x.path)) r.failures.push({ path: x.path, reason: 'claimed' }); });
+  };
+  mustWrite(res); missed(res);
   out.failures = out.firstFailures = res.failures;
   const count = u => { if (u) { out.tokensIn += u.in || 0; out.tokensOut += u.out || 0; } };
   count(res.usage);
   for (let round = 1; res.failures.length && round <= MAX_FIX; round++) {
-    const paths = Array.from(new Set(res.failures.map(f => f.path)));
+    const paths = Array.from(new Set(res.failures.map(f => f.path))), asked = res.failures.filter(f => f.reason === 'claimed').map(f => f.path);
     res = await deskTurn(ctx, { system: o.system, prompt: o.retry(editRetryPrompt(res.failures, o.request), paths.filter(p => p !== NONE)), runId: o.runId, step: o.step, polish: o.polish,
-      label: (paths.length === 1 && paths[0] === NONE ? 'Asking again: the answer wrote no files' : 'Asking again for ' + plural(paths.length, 'file') + ' that did not apply') + ' · round ' + round + ' of ' + MAX_FIX });
+      label: (paths.length === 1 && paths[0] === NONE ? (res.failures[0].reason === 'said_done' ? 'Asking again: the answer said it made the change but wrote no files' : 'Asking again: the answer wrote no files')
+        : res.failures.every(f => f.reason === 'claimed') ? 'Asking again for ' + plural(paths.length, 'file') + ' the answer said it changed but didn\'t'
+        : 'Asking again for ' + plural(paths.length, 'file') + ' that did not apply') + ' · round ' + round + ' of ' + MAX_FIX });
     count(res.usage);
     res.changed.forEach(p => { if (!out.changed.includes(p)) out.changed.push(p); });
-    mustWrite(res);
+    mustWrite(res); missed(res);
+    // Asked for by name and still not written: still missing, unless the answer says no change is needed.
+    if (asked.length && !saysNoChange(res.prose)) asked.forEach(p => { if (!out.changed.includes(p) && !res.failures.some(f => f.path === p)) res.failures.push({ path: p, reason: 'claimed' }); });
     out.failures = res.failures;
   }
   return out;
@@ -1773,7 +1799,7 @@ async function runStepAt(ctx, r, i, resumed) {
   keepKit(ws, r.design);
   st.status = 'done'; st.summary = shortSummary(res.prose); st.files = res.changed;
   if (!res.changed.length) st.note = 'The model wrote no files for this step, even after being asked again.';
-  else if (res.failures.length) st.note = plural(res.failures.length, 'change') + ' could not be applied: ' + res.failures.map(f => f.path).join(', ');
+  else if (res.failures.length) st.note = failureNote(res.failures);
   ctx.recent = res.changed.concat(ctx.recent.filter(p => !res.changed.includes(p))).slice(0, 8);
   ctx.snapshot = null;
   renderMsg(chat, m); scheduleSave();
@@ -2085,16 +2111,18 @@ async function runEdit(ctx) {
   const goal = (chat.messages.find(x => x.role === 'user') || {}).text || m.request;
   const make = (req, recent) => handoff({ goal: goal, files: ws.files, request: req, recent: recent });
   try {
-    const res = await turnWithRetries(ctx, { system: m.fix ? fixSystem(kitOpts(ctx)) : editSystem(kitOpts(ctx)), label: m.fix ? 'Fixing it' : 'Making the change', prompt: make(m.request, ws.active ? [ws.active] : []), retry: make, request: m.request, mustChange: !!m.fix,
+    const res = await turnWithRetries(ctx, { system: m.fix ? fixSystem(kitOpts(ctx)) : editSystem(kitOpts(ctx)), label: m.fix ? 'Fixing it' : 'Making the change', prompt: make(m.request, ws.active ? [ws.active] : []), retry: make, request: m.request, mustChange: !!m.fix, expectChange: m.fix ? undefined : asksForChange(m.request),
       onText: t => { m.text = t; m.streaming = true; } });
     m.streaming = false; m.text = res.text;
     // Blocks in the answer that never reached the files, not even after asking again.
-    m.failedSegs = res.firstFailures.filter(f => !res.changed.includes(f.path)).map(f => f.seg);
+    m.failedSegs = res.firstFailures.filter(f => f.seg != null && !res.changed.includes(f.path)).map(f => f.seg);
     if (!res.changed.length) {
-      m.note = res.failures.some(f => f.reason === 'no_change') ? 'The model wrote no files, even after being asked again. Try again, or pick another model.'
+      m.note = res.failures.some(f => f.reason === 'said_done') ? 'Nothing was changed: the answer says the change is made, but the model wrote no files, even after being asked again. Try again, or pick another model.'
+        : res.failures.some(f => f.reason === 'no_change' || f.reason === 'not_done') ? 'The model wrote no files, even after being asked again. Try again, or pick another model.'
         : res.failures.length ? 'The change could not be applied to the files.' : 'No files were changed.';
       renderMsg(chat, m); return;
     }
+    if (res.failures.length) m.note = failureNote(res.failures);
     keepKit(ws);
     const fin = await finalChecks(ctx, { system: fixSystem(kitOpts(ctx)), make: make });
     if (fin.problems.length) m.note = plural(fin.problems.length, 'check') + ' still ' + (fin.problems.length === 1 ? 'fails' : 'fail') + '. See the Run tab.';
@@ -4429,12 +4457,7 @@ function renderRun(body, chat) {
   const tpl = ws.template && TEMPLATE_NAMES[ws.template], backend = hasBackend(ws.files), checks = ws.checks;
   const tag = tpl ? '<span class="rp-tag">' + ic('layers') + esc(tpl) + '</span>' : '';
   // In the desktop app the first card runs the commands in the project folder (desktop-ui.js).
-  let h = '<div class="runpane">' + (DK.enabled ? DK.runCardHTML(chat, runGuide, tag) : '<section class="rp-card"><div class="rp-h"><h4>Run it on your computer</h4>' + tag + '</div>' +
-    '<p>' + (backend ? 'The Preview tab shows the frontend only. To run the whole app with its backend and database, download the project and run these commands in a terminal, in the project folder.' : 'Download the project, then follow these steps.') + '</p>' +
-    '<div class="rp-actions"><button class="mini primary" data-act="dl-zip">' + ic('download') + ' Download ZIP</button></div>' +
-    (runGuide.length ? runGuide.map((g, i) => '<div class="rp-os"><div class="rp-os-h"><span>' + esc(g.title) + '</span><button class="mini ghost" data-act="copy-cmd" data-i="' + i + '">' + ic('copy') + ' Copy</button></div><pre class="rp-cmd">' + esc(g.code) + '</pre></div>').join('')
-      : '<p class="rp-muted">' + (findEntry(ws.files) && !backend ? 'Open index.html in your browser. Nothing to install.' : 'See README.md for how to run it.') + '</p>') +
-    '<p class="rp-muted">' + ic('monitor') + 'In the Forge desktop app, Forge runs these commands for you.</p></section>');
+  let h = '<div class="runpane">' + (DK.enabled ? DK.runCardHTML(chat, runGuide, tag) : webRunCard(ws, tag, backend));
   h += '<section class="rp-card"><div class="rp-h"><h4>Checks</h4><button class="mini ghost" data-act="run-checks">' + ic('refresh') + ' Check again</button></div>' +
     (!checks ? '<p class="rp-muted">Not checked yet.</p>'
       : checks.problems.length ? '<ul class="rp-problems">' + checks.problems.map(p => '<li>' + ic('alert') + '<span>' + (p.file ? '<code>' + esc(p.file) + '</code> ' : '') + esc(p.message) + '</span></li>').join('') + '</ul>' +
@@ -4444,6 +4467,30 @@ function renderRun(body, chat) {
     '<textarea id="pasteErr" class="rp-paste" rows="5" spellcheck="false" placeholder="Paste the error here" aria-label="Error to fix"></textarea>' +
     '<div class="rp-actions"><button class="mini primary" data-act="fix-pasted"' + (chat.running ? ' disabled' : '') + '>' + ic('wrench') + ' Fix it</button></div></section></div>';
   body.innerHTML = h;
+}
+
+// On the web: the download gets start.cmd and start.sh (engine/starter.js), which set the project up and run it.
+// The README's own steps stay under "Or run the steps yourself".
+function webRunCard(ws, tag, backend) {
+  const plan = startPlan(ws.files);
+  const steps = runGuide.map((g, i) => '<div class="rp-os"><div class="rp-os-h"><span>' + esc(g.title) + '</span><button class="mini ghost" data-act="copy-cmd" data-i="' + i + '">' + ic('copy') + ' Copy</button></div><pre class="rp-cmd">' + esc(g.code) + '</pre></div>').join('');
+  const dl = '<div class="rp-actions"><button class="mini primary" data-act="dl-zip">' + ic('download') + ' Download ZIP</button></div>';
+  if (!plan) return '<section class="rp-card"><div class="rp-h"><h4>Run it on your computer</h4>' + tag + '</div>' +
+    '<p>' + (backend ? 'The Preview tab shows the frontend only. To run the whole app with its backend and database, download the project and run these commands in a terminal, in the project folder.' : 'Download the project, then follow these steps.') + '</p>' + dl +
+    (steps || '<p class="rp-muted">' + (findEntry(ws.files) && !backend ? 'Open index.html in your browser. Nothing to install.' : 'See README.md for how to run it.') + '</p>') +
+    '<p class="rp-muted">' + ic('monitor') + 'In the Forge desktop app, Forge runs these commands for you.</p></section>';
+  runGuide = runGuide.concat({ title: 'Mac or Linux', code: 'sh start.sh' });
+  const sh = runGuide.length - 1;
+  return '<section class="rp-card"><div class="rp-h"><h4>Run it on your computer</h4>' + tag + '</div>' +
+    '<p>' + (backend ? 'The Preview tab shows the frontend only. To run the whole app with its backend and database, use the start file in the download. '
+      : 'The download has a start file. ') + 'It sets up what the app needs the first time, then runs the app and opens it in your browser.</p>' +
+    '<ol class="rp-steps"><li><b>Download the project</b> and unzip it.' + dl + '</li>' +
+    '<li><b>Windows:</b> double-click <code>start.cmd</code> in the folder. If Windows warns that the file came from the internet, choose <i>More info</i>, then <i>Run anyway</i>.</li>' +
+    '<li><b>Mac or Linux:</b> open a terminal in the folder and run:<div class="rp-os"><div class="rp-os-h"><span></span><button class="mini ghost" data-act="copy-cmd" data-i="' + sh + '">' + ic('copy') + ' Copy</button></div><pre class="rp-cmd">sh start.sh</pre></div></li></ol>' +
+    '<p class="rp-muted">' + ic('box') + (startNeeds(plan) ? 'You need ' + esc(startNeeds(plan)) + '. If something is missing, the start file says what to install and where to get it.'
+      : 'Nothing to install. If Python is on the computer, the start file serves the page with it; if not, it opens the page directly.') + '</p>' +
+    (steps ? '<details class="rp-more"><summary>Or run the steps yourself</summary>' + steps + '</details>' : '') +
+    '<p class="rp-muted">' + ic('monitor') + 'In the Forge desktop app, Forge runs the app for you.</p></section>';
 }
 
 function renderSlides(body, chat) {
@@ -4567,7 +4614,9 @@ function downloadProject(chat) {
   const ws = chat.ws;
   if (!ws.order.length) { toast('No files yet'); return; }
   const name = projectName(chat);
-  exportFile(() => downloadZip(ws.files, name), name + '.zip');
+  // The ZIP gets start.cmd and start.sh: one command that sets the project up and runs it.
+  const z = withStarter(ws.files, name);
+  exportFile(() => downloadZip(z.files, name, z.exec), name + '.zip');
 }
 function copyText(t) {
   const done = () => toast('Copied');

@@ -20,12 +20,13 @@ export function safeName(s, fallback) {
 }
 
 // ---------------------------------------------------------------- ZIP
-export async function downloadZip(files, name) {
+// `exec`: paths stored as runnable on Mac and Linux (start.sh).
+export async function downloadZip(files, name, exec) {
   const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
-  const dir = zip.folder(name);
-  Object.keys(files).sort().forEach(p => { if (!p.startsWith('.forge/')) dir.file(p, files[p]); });
-  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+  const dir = zip.folder(name), run = exec || [];
+  Object.keys(files).sort().forEach(p => { if (!p.startsWith('.forge/')) dir.file(p, files[p], run.includes(p) ? { unixPermissions: 0o755 } : undefined); });
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 }, platform: run.length ? 'UNIX' : 'DOS' });
   save(blob, name + '.zip');
   return blob.size;
 }

@@ -22,6 +22,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ANSWER = ("Hello from the fake provider. This answer is streamed in small pieces so Forge can be tested "
           "without a real model or any API key.")
+# Forge's Code mode, end to end: a plan, a step that writes a page, and changes that claim more than they do.
+PLAN_ANSWER = "I will build a small page.\nTEMPLATE: static\nNAME: Fake Page\n- [ ] Write the page\n"
+PAGE_FILES = ('<<<FILE path="frontend/index.html">>>\n<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>Fake Page</title>'
+              '<link rel="stylesheet" href="style.css"></head>\n<body><main><h1>Fake page</h1><p>Made by the fake provider.</p></main>'
+              '<script src="app.js"></script></body></html>\n<<<END FILE>>>\n<<<FILE path="frontend/style.css">>>\n'
+              'body { font-family: sans-serif; margin: 40px; }\n<<<END FILE>>>\n<<<FILE path="frontend/app.js">>>\n'
+              "console.log('ready');\n<<<END FILE>>>\nWrote the page.\n")
+CLAIM_ANSWER = "I've added a footer to index.html and styled it in style.css. The footer now shows the year."
+HALF_ANSWER = ('I will add a footer to index.html and style it in style.css.\n<<<FILE path="frontend/index.html">>>\n<!DOCTYPE html>\n'
+               '<html lang="en"><head><meta charset="utf-8"><title>Fake Page</title><link rel="stylesheet" href="style.css"></head>\n'
+               '<body><main><h1>Fake page</h1><p>Made by the fake provider.</p></main><footer>2026</footer>'
+               '<script src="app.js"></script></body></html>\n<<<END FILE>>>\nThe page now has a footer.\n')
+STYLE_ANSWER = ('<<<FILE path="frontend/style.css">>>\nbody { font-family: sans-serif; margin: 40px; }\n'
+                'footer { margin-top: 24px; color: #777; }\n<<<END FILE>>>\nStyled the footer.\n')
 CODE_ANSWER = ("Here is a tiny app.\n\n```html\n<!DOCTYPE html>\n<html><head><title>Fake app</title></head>"
                "<body><h1>Fake provider app</h1><p>Made by the fake provider.</p></body></html>\n```\n")
 
@@ -100,7 +114,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": {"message": "This model's maximum context length is 8192 tokens.",
                                               "type": "invalid_request_error", "code": "context_length_exceeded"}})
 
-        text = CODE_ANSWER if "app" in prompt.lower() or "build" in prompt.lower() else ANSWER
+        system = next((m.get("content") for m in msgs if m.get("role") == "system"), "") or ""
+        if "TEMPLATE: <template id>" in str(system):
+            text = PLAN_ANSWER
+        elif "says this file changes" in prompt:
+            text = STYLE_ANSWER
+        elif "[fake:claim]" in prompt:
+            text = CLAIM_ANSWER
+        elif "[fake:half]" in prompt:
+            text = HALF_ANSWER
+        elif "Do step " in prompt:
+            text = PAGE_FILES
+        else:
+            text = CODE_ANSWER if "app" in prompt.lower() or "build" in prompt.lower() else ANSWER
         pieces = [text[i:i + 12] for i in range(0, len(text), 12)] if "silent" not in model else []
         if self.path.startswith("/api/chat"):
             return self._ollama(body, pieces, "[fake:cut]" in prompt)

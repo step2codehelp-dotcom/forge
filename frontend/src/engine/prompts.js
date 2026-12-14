@@ -347,17 +347,24 @@ const RETRY_REASONS = {
   ambiguous: 'the SEARCH text matches more than one place', missing: 'the file does not exist', not_found: 'the SEARCH text was not found',
   empty: 'the SEARCH text was empty', cut_off: 'the answer stopped before the block was finished', bad_path: 'the path is not a safe relative path',
   no_change: 'your answer had no FILE or EDIT block, so nothing was written',
+  not_done: 'the request asks for a change, but your answer had no FILE or EDIT block, so nothing was written',
+  said_done: 'your answer says the change is made, but it had no FILE or EDIT block, so nothing was written',
+  claimed: 'your answer says this file changes, but it had no FILE or EDIT block for it, so it was not changed',
   no_blocks: 'your answer was code with no FILE or EDIT block around it (perhaps only part of the file), so nothing was saved',
   shrunk: 'this FILE block would have replaced a long file with a much shorter one and dropped what the app does. Keep every feature: send EDIT blocks that change only the parts you polish',
   format: 'the block markers were not written exactly as shown, so nothing was saved. Start each file with <<<FILE path="the/path">>> on its own line (three < and three >) and end it with <<<END FILE>>>'
 };
 /** Ask again for whole files after blocks that could not be applied. */
 export function editRetryPrompt(failures, request) {
-  const none = failures.some(f => f.reason === 'no_blocks' || f.reason === 'no_change');
+  const none = failures.some(f => f.reason === 'no_blocks' || f.reason === 'no_change' || f.reason === 'not_done' || f.reason === 'said_done');
+  // A change asked for or claimed may turn out not to be needed: the answer may say so instead of writing anything.
+  const may = failures.some(f => f.reason === 'not_done' || f.reason === 'said_done' || f.reason === 'claimed');
+  const out = ' If the project already does this and nothing needs to change, say so in one sentence and write no blocks.';
   return 'Some blocks in your last answer could not be applied:\n' +
     failures.map(f => '- ' + f.path + ': ' + (RETRY_REASONS[f.reason] || RETRY_REASONS.not_found)).join('\n') +
     (none && request ? '\n\nNothing from that answer was saved, so do the whole request again:\n' + String(request).slice(0, 6000) : '') +
-    (none ? '\n\nPut every change in a FILE or EDIT block exactly as the instructions show. For a small change to a long file, send EDIT blocks with SEARCH text copied exactly from its current content above.'
+    (none ? '\n\nPut every change in a FILE or EDIT block exactly as the instructions show. For a small change to a long file, send EDIT blocks with SEARCH text copied exactly from its current content above.' + (may ? out : '')
+      : failures.every(f => f.reason === 'claimed') ? '\n\nSend the change to each of these files now, as FILE or EDIT blocks (SEARCH text copied exactly from the current content above). If one of them does not need to change after all, say so in one sentence instead.'
       : failures.every(f => f.reason === 'shrunk') ? '\n\nSend EDIT blocks for these files, with SEARCH text copied exactly from their current content above.'
       : '\n\nSend each of these files again as one complete FILE block with your change included. Their current content is above, if they exist.');
 }
