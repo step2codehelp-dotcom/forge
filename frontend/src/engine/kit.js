@@ -5,6 +5,8 @@
 //
 // Every rule in the kit uses :where(), so it has no specificity: the app's own CSS always wins.
 
+import { FONT_SPECS } from './fonts.gen.js';
+
 export const KIT_FILE = 'forge-ui.css';
 export const THEME_FILE = 'theme.css';
 export const DESIGN_FILE = 'DESIGN.md';
@@ -73,7 +75,15 @@ export const FONTS = {
   'Newsreader': 'Newsreader:wght@400;500;600;700'
 };
 const SERIF = new Set(['Playfair Display', 'Fraunces', 'Cormorant Garamond', 'Lora', 'Newsreader']);
-const stack = f => '"' + f + '", ' + (SERIF.has(f) ? 'Georgia, "Times New Roman", serif' : 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif');
+/** Google Fonts family spec: Forge's own fonts, and the ones from the design research's font pairings. */
+export const fontSpec = f => FONTS[f] || (FONT_SPECS[f] ? FONT_SPECS[f][0] : null);
+/** sans | serif | mono | script | display. Body text is always a plain sans. */
+export const fontKind = f => (SERIF.has(f) ? 'serif' : FONT_SPECS[f] ? FONT_SPECS[f][1] : 'sans');
+const FALLBACK = {
+  serif: 'Georgia, "Times New Roman", serif', mono: 'ui-monospace, "Cascadia Code", Menlo, Consolas, monospace',
+  script: 'cursive, Georgia, serif', sans: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
+};
+const stack = f => '"' + f + '", ' + (FALLBACK[fontKind(f)] || FALLBACK.sans);
 const CORNERS = { soft: [8, 12, 16], round: [12, 16, 22], sharp: [4, 6, 8] };   // card radius 12-16px
 
 /**
@@ -140,10 +150,11 @@ export function parseDesign(text, goal) {
   const line = re => { const m = re.exec(s); return m ? m[1].replace(/[*`_]/g, '').trim() : ''; };
   const theme = line(/^[\s*-]*THEME\s*:\s*(.+)$/im).toLowerCase().split(/[\s(,]/)[0];
   if (THEMES[theme]) { d.theme = theme; d.heading = THEMES[theme].heading; d.body = THEMES[theme].body; d.fromModel = true; }
-  const font = v => Object.keys(FONTS).find(f => f.toLowerCase() === v.toLowerCase().replace(/["']/g, '').trim());
+  const all = Object.keys(FONTS).concat(Object.keys(FONT_SPECS));
+  const font = v => all.find(f => f.toLowerCase() === v.toLowerCase().replace(/["']/g, '').trim());
   const hf = font(line(/^[\s*-]*HEADING FONT\s*:\s*(.+)$/im)), bf = font(line(/^[\s*-]*BODY FONT\s*:\s*(.+)$/im));
   if (hf) d.heading = hf;
-  if (bf && !SERIF.has(bf)) d.body = bf;
+  if (bf && fontKind(bf) === 'sans') d.body = bf;
   const corners = line(/^[\s*-]*CORNERS\s*:\s*(.+)$/im).toLowerCase().split(/\W/)[0];
   if (CORNERS[corners]) d.corners = corners;
   const accent = line(/^[\s*-]*ACCENT\s*:\s*(#[0-9a-f]{6})\b/im);
@@ -160,11 +171,18 @@ export function parseDesign(text, goal) {
   return d;
 }
 
+const luminance = hex => {
+  const v = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)));
+  return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+};
+/** WCAG contrast ratio of two #rrggbb colours. */
+export function contrastRatio(a, b) {
+  const x = luminance(a), y = luminance(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
 /** Button text for a custom accent: white when it reads at 4.5:1, otherwise near-black. */
 function onAccent(hex) {
-  const v = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)));
-  const l = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
-  return 1.05 / (l + 0.05) >= 4.5 ? '#ffffff' : '#0b0b0c';
+  return 1.05 / (luminance(hex) + 0.05) >= 4.5 ? '#ffffff' : '#0b0b0c';
 }
 
 /** theme.css for a design. */
@@ -192,8 +210,8 @@ export function themeCss(design) {
 /** The Google Fonts stylesheet for a design. */
 export function fontsHref(design) {
   const d = design || defaultDesign('');
-  const fams = Array.from(new Set([d.heading, d.body].filter(f => FONTS[f])));
-  return 'https://fonts.googleapis.com/css2?' + fams.map(f => 'family=' + FONTS[f]).join('&') + '&display=swap';
+  const fams = Array.from(new Set([d.heading, d.body].filter(f => fontSpec(f))));
+  return 'https://fonts.googleapis.com/css2?' + fams.map(f => 'family=' + fontSpec(f)).join('&') + '&display=swap';
 }
 
 /** DESIGN.md: the designer's plan, sent with every request so every step matches. */
@@ -211,6 +229,13 @@ export function designMd(design, goal) {
     .forEach(x => out.push('- ' + x));
   if (d.details.length) { out.push('', '## Details', ''); d.details.forEach(x => out.push('- ' + x)); }
   if (d.signature) out.push('', '## Signature touch', '', d.signature);
+  const rs = d.research;
+  if (rs && rs.product) {
+    out.push('', '## Research', '', '- Kind of app: ' + rs.product + ' (from the UI UX Pro Max design data).');
+    if (rs.style) out.push('- Style that fits: ' + rs.style + '.');
+    if (rs.points) out.push('- What this kind of app needs: ' + rs.points);
+    if (rs.avoid) out.push('- Avoid: ' + rs.avoid + '.');
+  }
   out.push('', '## Rules', '',
     '- Build with Forge UI (`forge-ui.css`): plain elements already look finished, and its classes cover layout, cards, buttons, lists, badges, alerts, empty states and loading.',
     '- Colours, fonts, corners and shadows only through the theme variables (`var(--accent)`, `var(--surface)`, `var(--r)`...). Never hard-code colours.',
@@ -312,7 +337,7 @@ function designFromTheme(css) {
   const s = String(css || '');
   const name = (/Theme:\s*([A-Za-z]+)/.exec(s) || [])[1] || '';
   const id = THEME_IDS.find(k => THEMES[k].name.toLowerCase() === name.toLowerCase()) || 'midnight';
-  const font = v => { const m = new RegExp('--' + v + ':\\s*"([^"]+)"').exec(s); return m && FONTS[m[1]] ? m[1] : null; };
+  const font = v => { const m = new RegExp('--' + v + ':\\s*"([^"]+)"').exec(s); return m && fontSpec(m[1]) ? m[1] : null; };
   return { theme: id, heading: font('font-heading') || THEMES[id].heading, body: font('font') || THEMES[id].body, corners: 'soft', accent: null };
 }
 
@@ -441,6 +466,7 @@ export const KIT_CSS = `/* Forge UI: the design kit this project started with. C
   --shadow-lg:0 24px 48px -16px var(--shadow-color),0 10px 20px -12px var(--shadow-color);
 }
 *,*::before,*::after{box-sizing:border-box}
+:where([hidden]:not([hidden="until-found"])){display:none!important}
 *{scrollbar-width:thin;scrollbar-color:var(--border-2) transparent}
 :where(html){color-scheme:var(--scheme);-webkit-text-size-adjust:100%;scroll-behavior:smooth}
 :where(body){margin:0;min-height:100vh;font-family:var(--font);font-size:16px;line-height:1.6;color:var(--text);background-color:var(--bg);

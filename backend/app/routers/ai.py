@@ -25,7 +25,7 @@ from ..db import SessionLocal, get_db
 from ..deps import get_current_user
 from ..models import ApiKey, User
 from ..schemas import StreamIn
-from . import search
+from . import search, tools
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 settings = get_settings()
@@ -110,6 +110,8 @@ def models(user: User = Depends(get_current_user), db: Session = Depends(get_db)
         # Chats and projects nobody changes for this many days are deleted (the app shows a note and a countdown).
         "auto_delete": {"on": True, "days": a["auto_delete_days"]} if a["auto_delete"] else {"on": False},
         "search": search.provider_name() is not None,
+        "tools": tools.available(),
+        "google_client_id": get_settings().google_client_id.strip(),   # Agent mode's "Create in Google" (public)
         "papers": get_settings().papers_enabled,   # Paper mode's reference search
         "tex": bool(get_settings().tex_url),       # Paper mode's venue-format PDF (forge-tex)
         "providers": [provider_json(p) for p in registry.ALL] if a["allow_byok"] else [],
@@ -142,11 +144,19 @@ def _platform_targets(preferred: str, purpose: str | None = None) -> list[gatewa
         rank = {"large": 0, "standard": 1, "small": 2}
         entries.sort(key=lambda m: rank[registry.model_tier(m.litellm_model, m.name)])
     entries.sort(key=lambda m: m.key != preferred)      # stable: the chosen model first, then the list order
-    cap = settings.max_output_tokens
     # Each model once per key: the picker (ai/balance.py) spreads requests across a model's keys.
     return [gateway.Target(model=m.litellm_model, provider=m.provider, label=m.label, kwargs=d.kwargs,
-                           max_tokens=min(cap, m.max_output or cap), deploy=d.key, group=m.key, rpm=m.rpm, rpd=m.rpd)
+                           max_tokens=_answer_cap(m.litellm_model, m.max_output), deploy=d.key, group=m.key, rpm=m.rpm, rpd=m.rpd)
             for m in entries for d in m.deployments()]
+
+
+def _answer_cap(model: str, known: int | None) -> int:
+    """The answer's token limit: the model's own when it is known, a long one for families that allow it, else the cap."""
+    cap = settings.max_output_tokens
+    long = registry.long_output(model)
+    if long:
+        cap = min(settings.long_output_tokens, long)
+    return min(cap, known) if known else cap
 
 
 def _capacity(targets: list[gateway.Target]) -> int:
@@ -191,10 +201,47 @@ async def _byok_target(user_id: uuid.UUID, provider_id: str | None, model: str) 
     if any(f.name == "api_key" for f in provider.fields) and not kwargs.get("api_key"):
         kwargs["api_key"] = NO_KEY
     known = registry.find_model(provider, model)
-    cap = settings.max_output_tokens
     return gateway.Target(model=f"{provider.litellm}/{model}", provider=provider.id,
                           label=f"{provider.name} · {known.name if known and known.name else model}",
-                          kwargs=kwargs, max_tokens=min(cap, (known.max_output if known else None) or cap))
+                          kwargs=kwargs, max_tokens=_answer_cap(model, known.max_output if known else None))
+
+
+async def _next_byok(user_id: uuid.UUID, purpose: str | None, spare: list) -> gateway.Target | None:
+    """My key: the person's next model after the chosen one failed. One that can't be used now (its key was
+    removed, an id that isn't valid, or one that can't see pictures for the art director) is skipped."""
+    while spare:
+        f = spare.pop(0)
+        if purpose == "look" and not registry.can_see(f.model):
+            continue
+        try:
+            return await _byok_target(user_id, f.provider, f.model)
+        except GatewayError:
+            continue
+    return None
+
+
+async def _paced(answer, every: float):
+    """The answer's events, with ("ping", None) after every `every` seconds of silence: a thinking model can
+    say nothing for minutes, and a quiet connection looks dead to proxies and to the app."""
+    nxt = None
+    try:
+        while True:
+            nxt = asyncio.ensure_future(answer.__anext__())
+            while not (await asyncio.wait({nxt}, timeout=every))[0]:
+                yield "ping", None
+            try:
+                item = nxt.result()
+            except StopAsyncIteration:
+                return
+            nxt = None
+            yield item
+    finally:
+        if nxt is not None and not nxt.done():
+            nxt.cancel()
+            try:
+                await nxt
+            except BaseException:  # noqa: BLE001 - the answer was given up: how it ended no longer matters
+                pass
 
 
 def _run(target: gateway.Target, messages: list[dict], purpose: str | None, images: list[str] | None = None):
@@ -289,6 +336,8 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                     targets = [await _byok_target(user_id, body.provider, body.model)]
                     if body.purpose == "look" and not registry.can_see(body.model):
                         raise GatewayError("model_not_found", f"{body.model[:80]} can't look at pictures.")
+                    # The person's other models, tried in their order when this one is out of quota or not answering.
+                    spare = [f for f in body.fallbacks if (f.provider, f.model) != (body.provider, body.model)]
                 else:
                     targets = _platform_targets(body.model, body.purpose)
                     row_id = await asyncio.to_thread(limits.reserve_prompt, user_id, body.doc_id, body.purpose, team_id)
@@ -301,15 +350,29 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                     yield sse({"type": "status", "text": "Starting the AI gateway…"})
 
                 done = {"type": "done", "stop_reason": "end"}
+                if mode != "byok":
+                    spare = []
                 picker = balance.Picker(targets) if mode == "platform" else None
                 waited = 0.0          # waiting for a key's per-minute limit, all models together
                 failed = None         # (error, target) of the last key that failed: told once the next model is known
                 started = None        # the model the app was told about
+                switched = 0          # My key: how many of the person's other models were tried
                 while True:
-                    if picker is None:   # My key and the test model: one model, tried once
-                        if failed:
-                            raise failed[0]
+                    if picker is None:   # My key: the chosen model, then the person's other models; the test model: once
                         t = targets[0]
+                        if failed:
+                            t = await _next_byok(user_id, body.purpose, spare)
+                            if t is None:
+                                e = failed[0]
+                                if switched:
+                                    e.message = f"{e.message} Your other models didn't answer either."
+                                raise e
+                            e, ft = failed
+                            failed, switched = None, switched + 1
+                            log.info("my key fallback from %s: %s", ft.model, e.code)
+                            why = "did not accept your key" if e.code == "auth_failed" else WHY_SKIPPED.get(e.code, "failed")
+                            yield sse({"type": "notice", "code": e.code, "model": ft.label, "next": t.label,
+                                       "text": f"{ft.label} {why}, so Forge switched to {t.label}, your next model."})
                     else:
                         t, wait = await picker.next()
                         if t is None and wait is not None and wait > 0 and waited + wait <= settings.queue_max_wait_s:
@@ -348,9 +411,12 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                         started = t.family
                         yield sse({"type": "start", "mode": mode, "provider": t.provider, "model": t.model, "label": t.label})
                     try:
-                        async with aclosing(_run(t, messages, body.purpose, images)) as answer:
-                            async for kind, data in answer:
-                                if kind == "delta":
+                        async with aclosing(_run(t, messages, body.purpose, images)) as answer, \
+                                aclosing(_paced(answer, settings.keepalive_s)) as paced:
+                            async for kind, data in paced:
+                                if kind == "ping":
+                                    yield ": ping\n\n"
+                                elif kind == "delta":
                                     out_chars += len(data)
                                     text = flt.feed(data) if flt is not None else data
                                     if text:
@@ -361,7 +427,7 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                                     final_usage = data["usage"]
                                     done["stop_reason"] = data["stop_reason"]
                         # A thinking model can spend the whole token limit thinking and answer nothing: the next model tries.
-                        if mode == "platform" and not out_chars and not (flt is not None and flt.blocked):
+                        if (mode == "platform" or spare) and not out_chars and not (flt is not None and flt.blocked):
                             raise GatewayError("empty_answer", f"{t.label} sent back an empty answer.")
                         if mode == "platform":
                             await limits.off_loop(limits.cooldowns.ok, t.slot)
@@ -369,7 +435,9 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                     except GatewayError as e:
                         if mode == "platform":
                             await limits.off_loop(limits.cooldowns.cool, t.slot, e.code, e.resets_at)
-                        if out_chars or mode != "platform" or e.code not in FALLBACK_CODES:
+                        if out_chars or e.code not in FALLBACK_CODES or (mode != "platform" and not spare):
+                            if switched and not out_chars and e.code in FALLBACK_CODES:
+                                e.message = f"{e.message} Your other models didn't answer either."
                             raise
                         metrics.observe_fallback()
                         failed = (e, t)   # the next key or model tries; the loop says so once it knows which

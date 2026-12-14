@@ -14,14 +14,21 @@ const DOC = new RegExp('\\b(pdf|docx?|word (?:file|doc|document|format)|ms word|
   'research paper|white ?paper|e-?book|handbook|brochure|cover letter|letter|resume|cv|chapter|guide (?:to|on|for)|' +
   '(?:a|an|the|full|complete|detailed|short|quick|study) guide|' + NUM + '[\\s-]*(?:to|-|–)?[\\s-]*(?:\\d{1,3})?[\\s-]*pages?)\\b', 'i');
 const TABLE = /\btable\b(?!\s+of\s+contents)/i;
+// A form people fill in (Forge can make it a Google Form): "a Google Form", "a feedback form", "make a survey".
+const GOOGLE_FORM = /\bgoogle forms?\b/i;
+const FORM = new RegExp('\\b((?:survey|questionnaire|quiz|feedback|registration|sign[ -]?up|rsvp|application|order|booking|enquiry|inquiry|contact|attendance|' +
+  'poll|intake|evaluation|admission|enrol?ment|volunteer|nomination|request|leave|complaint|exit|interest|event|job|membership)\\s+forms?|' +
+  '(?:create|make|build|design|draft|set up|prepare)\\s+(?:me\\s+)?(?:a|an|the|my|our)?\\s*(?:\\w+\\s+){0,3}?(?:forms?|survey|questionnaire|poll))\\b', 'i');
+const GOOGLE = /\bgoogle (?:sheets?|spread ?sheets?|forms?)\b/i;
 // Documents that are short by nature: no default length for these.
 const SHORT = /\b(short|brief|quick|concise|one[\s-]?pager|summary|summari[sz]e|abstract|outline|cover letter|letter|resume|cv|memo|e-?mail|invoice|receipt|flyer|certificate|cheat ?sheets?)\b/i;
 
-/** {kind: 'slides'|'document'|'sheet'|null, file: 'pdf'|'word'|'pptx'|'excel'|'csv'|null, pages, words, slides, short} */
+/** {kind: 'slides'|'document'|'sheet'|'form'|null, file: 'pdf'|'word'|'pptx'|'excel'|'csv'|null, pages, words, slides, short, google} */
 export function askedFormat(text) {
   const t = String(text || '').replace(/\s+/g, ' ');
-  const out = { kind: null, file: null, pages: null, words: null, slides: null, short: false };
+  const out = { kind: null, file: null, pages: null, words: null, slides: null, short: false, google: GOOGLE.test(t) };
   if (SLIDES.test(t)) out.kind = 'slides';
+  else if (GOOGLE_FORM.test(t) || (FORM.test(t) && !DOC.test(t) && !SHEET.test(t))) out.kind = 'form';
   else if (SHEET.test(t) && !CHEAT_SHEET.test(t)) out.kind = 'sheet';
   else if (DOC.test(t) || CHEAT_SHEET.test(t)) out.kind = 'document';
   else if (TABLE.test(t)) out.kind = 'sheet';

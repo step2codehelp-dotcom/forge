@@ -144,6 +144,12 @@ export const run = {
   list: projectId => call('run_list', { projectId: projectId || null })
 };
 
+// The agent's run-the-app check: one GET to the app on this computer (http://localhost only).
+export const probe = {
+  /** { status (null when nothing answered), contentType, body (the start of it), error, ms } */
+  get: (url, timeoutMs) => call('app_probe', { url, timeoutMs: timeoutMs || null })
+};
+
 export const policy = {
   /** Record 'always' or 'deny' without running. Returns the new preview. */
   decide: (projectId, command, decision, cwd) => call('policy_decide', { projectId, command, decision, cwd: cwd || null }),
@@ -276,7 +282,7 @@ export const COMMANDS = [
   'git_ensure', 'git_checkpoint', 'git_undo', 'git_history', 'git_changes', 'git_status',
   'run_preview', 'run_start', 'run_stop', 'run_status', 'run_list',
   'policy_decide', 'policy_list', 'policy_forget',
-  'local_ai_status', 'local_ai_chat', 'local_ai_cancel',
+  'local_ai_status', 'local_ai_chat', 'local_ai_cancel', 'app_probe',
   'secret_set', 'secret_get', 'secret_delete', 'secret_list',
   'db_list_chats', 'db_upsert_chat', 'db_patch_chat', 'db_delete_chat', 'db_list_messages', 'db_save_message',
   'db_list_projects', 'db_get_project', 'db_upsert_project', 'db_patch_project', 'db_delete_project',

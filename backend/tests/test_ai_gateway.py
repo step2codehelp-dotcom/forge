@@ -387,6 +387,29 @@ def test_normalize_reads_reset_times():
     assert normalize(E("oops", 503)).code == "provider_down"
 
 
+def test_gemini_quota_errors_name_the_limit():
+    """Gemini's message names its limits after the links, past the short text: Forge keeps them, in words, and a
+    limit per minute is a short wait rather than a quota used up until tomorrow."""
+    from app.ai.errors import normalize
+
+    class E(Exception):
+        status_code = 429
+
+    head = ("You exceeded your current quota, please check your plan and billing details. For more information on this error, "
+            "head to: https://ai.google.dev/gemini-api/docs/rate-limits. To monitor your current usage, head to: "
+            "https://ai.dev/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests")
+    day = E('{"error": {"message": "' + head + '", "details": [{"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}')
+    e = normalize(day)
+    assert e.code == "quota_exceeded" and e.resets_at
+    assert e.message.endswith("Limit reached: requests per day (free tier).)"), e.message
+    assert "For more information" not in e.message
+    minute = E('{"error": {"message": "' + head + '", "details": [{"violations": [{"quotaId": "GenerateContentInputTokensPerModelPerMinute-FreeTier"}]}]}}')
+    e = normalize(minute)
+    now = datetime.now(timezone.utc)
+    assert e.code == "rate_limited" and e.resets_at - now <= timedelta(seconds=61)
+    assert "Limit reached: input tokens per minute (free tier)." in e.message
+
+
 def test_a_model_that_keeps_failing_rests_longer_each_time():
     import time as _time
     from app.ai import limits
@@ -417,9 +440,66 @@ def test_gemini_thinks_lightly_when_writing_code():
     assert t.kwargs == {"api_key": "k"}, "the shared target is not changed"
     assert gateway.for_purpose(gateway.Target(model="gemini/gemini-2.5-pro", provider="gemini", label="x"), "code").kwargs == {"reasoning_effort": "low"}
     assert gateway.for_purpose(t, "paper") is t, "papers keep the default"
+    # The "latest" names stand for the newest models, which think too.
+    for name in ("gemini/gemini-flash-latest", "gemini/gemini-pro-latest", "gemini/gemini-3.6-flash"):
+        assert gateway.for_purpose(gateway.Target(model=name, provider="gemini", label=name), "code").kwargs == {"reasoning_effort": "low"}, name
     for name in ("gemini/gemma-4-31b-it", "openrouter/deepseek/deepseek-chat", "gemini/gemini-2.0-flash"):
         other = gateway.Target(model=name, provider="p", label=name)
         assert gateway.for_purpose(other, "code") is other
+
+
+def test_my_key_moves_on_to_the_persons_next_model(client, user, fake, cfg):
+    """My key: when the chosen model is out of quota or busy, the person's other models answer, in their order.
+    One whose key isn't saved is skipped; with nobody left, the person sees the last model's error."""
+    client.put("/api/keys/openai_compatible", headers=user, json={"values": {"api_base": fake + "/v1", "api_key": "sk-fallback-1234"}})
+    client.delete("/api/keys/groq", headers=user)
+    fallbacks = [{"provider": "openai_compatible", "model": "busy-model"}, {"provider": "groq", "model": "llama-3.3-70b-versatile"},
+                 {"provider": "openai_compatible", "model": "fake-coder"}]
+    events = stream(client, user, mode="byok", provider="openai_compatible", model="spent-model", fallbacks=fallbacks, prompt="hello")
+    assert [e["model"] for e in events if e["type"] == "start"] == [
+        "openai/spent-model", "openai/busy-model", "openai/fake-coder"], events
+    notes = [e for e in events if e["type"] == "notice"]
+    assert [n["code"] for n in notes] == ["quota_exceeded", "rate_limited"]
+    assert notes[0]["text"].endswith("spent-model has used up its quota, so Forge switched to " + notes[0]["next"] + ", your next model.")
+    assert events[-1]["type"] == "done" and text_of(events)
+    # Nobody left: the error of the last one tried.
+    events = stream(client, user, mode="byok", provider="openai_compatible", model="spent-model",
+                    fallbacks=[{"provider": "openai_compatible", "model": "busy-model"}], prompt="hello")
+    assert events[-1]["type"] == "error" and events[-1]["code"] == "rate_limited"
+    assert events[-1]["message"].endswith("Your other models didn't answer either.")
+    # No fallbacks: one model, as before. A bad request (too long) is not something another model fixes.
+    events = stream(client, user, mode="byok", provider="openai_compatible", model="spent-model", prompt="hello")
+    assert events[-1]["code"] == "quota_exceeded" and not any(e["type"] == "notice" for e in events)
+    events = stream(client, user, mode="byok", provider="openai_compatible", model="fake-coder", fallbacks=fallbacks, prompt="hi [fake:context]")
+    assert events[-1]["code"] == "context_too_long" and [e["type"] for e in events].count("start") == 1
+
+
+def test_a_silent_model_keeps_the_connection_alive(client, user, fake, cfg):
+    """A thinking model can say nothing for minutes: the server sends a comment line the app ignores, so proxies
+    and the app don't take the quiet connection for a dead one."""
+    cfg(keepalive_s=0.2)
+    client.put("/api/keys/openai_compatible", headers=user, json={"values": {"api_base": fake + "/v1", "api_key": "sk-slow-1234"}})
+    body = {"mode": "byok", "provider": "openai_compatible", "model": "fake-coder", "messages": [{"role": "user", "content": "hi [fake:slow]"}]}
+    with client.stream("POST", "/api/ai/stream", json=body, headers=user) as r:
+        lines = [line for line in r.iter_lines() if line]
+    pings = [i for i, line in enumerate(lines) if line == ": ping"]
+    first_text = next(i for i, line in enumerate(lines) if '"delta"' in line)
+    assert len(pings) >= 2 and pings[0] < first_text, lines[:8]
+    assert json.loads(lines[-1][6:])["type"] == "done"
+
+
+def test_long_answers_for_models_that_allow_them(client, user, fake, cfg):
+    """Models that can write long answers get their own limit, so a big file isn't cut in pieces; others keep the cap."""
+    from app.ai import registry
+    assert registry.long_output("gemini/gemini-3.6-flash") == 65_536 and registry.long_output("google/gemini-2.5-pro") == 65_536
+    assert registry.long_output("anthropic/claude-sonnet-4-5") == 32_000 and registry.long_output("gpt-5-mini") == 32_768
+    assert registry.long_output("fake-coder") is None and registry.long_output("gemini/gemma-4-31b-it") is None
+    client.put("/api/keys/openai_compatible", headers=user, json={"values": {"api_base": fake + "/v1", "api_key": "sk-long-1234"}})
+    stream(client, user, mode="byok", provider="openai_compatible", model="gemini-3.6-flash", prompt="hello")
+    assert fake_provider.Handler.requests[-1]["body"]["max_tokens"] == 65_536
+    cfg(long_output_tokens=40_000)
+    stream(client, user, mode="byok", provider="openai_compatible", model="gemini-3.6-flash", prompt="hello")
+    assert fake_provider.Handler.requests[-1]["body"]["max_tokens"] == 40_000
 
 
 def test_an_empty_answer_moves_on_to_the_next_model(client, user, fake, cfg):

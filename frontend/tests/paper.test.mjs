@@ -125,3 +125,33 @@ test('the page estimate can count the whole PDF, and learns from real ones', () 
   assert.equal(PA.pageEstimate(p, venue, { ratio: 1.2 }), Math.round(main * 1.2 * 10) / 10, 'real PDFs of this venue correct it');
   assert.equal(PA.pageEstimate(p, venue, { ratio: 9 }), Math.round(main * 1.5 * 10) / 10, 'within reason');
 });
+
+test('phrases repeated across the paper are found and sent to revision, but the paper\'s own names are not', () => {
+  // As the test model writes it: the same two sentences in every section.
+  const filler = 'Earlier work set out the main ideas [@a], and later studies refined them [@b].\n\nTwo lines of work stand out. The first favours simple methods that are cheap to run [@c]; the second trades cost for accuracy [@d].';
+  const names = ['Introduction', 'Related Work', 'Method', 'Results', 'Discussion', 'Conclusion'];
+  const sections = Object.fromEntries(names.map(n => [n, '## ' + n + '\n\nThis section covers ' + n.toLowerCase() + '. ' + filler]));
+  const o = { outline: { title: 'Graph pooling for molecular property prediction', question: 'Does pooling help?', contributions: [] }, notes: '', refs: [] };
+  const rep = PA.repeatedPhrases(sections, o);
+  assert.ok(rep.length >= 2 && rep.length <= 4, JSON.stringify(rep));
+  assert.ok(rep.some(r => /^two lines of work stand out the first favours simple/.test(r.phrase)), JSON.stringify(rep));
+  assert.ok(rep.every(r => r.sections.length === 6));
+  const found = PA.integrityFindings(sections, o).filter(f => /^Phrases repeated/.test(f.problem));
+  assert.deepEqual(found.map(f => f.section), names.slice(1), 'reworded everywhere but where it first appears');
+
+  // A real paper names its method and data in many sections; that is not repetition.
+  const real = {
+    Introduction: '## Introduction\n\nMolecular property prediction needs graph-level summaries, and graph pooling decides how atoms are merged into them. We study GraphPool, a learned pooling layer, on the ZINC and QM9 benchmarks and ask whether it beats simple mean pooling.',
+    Method: '## Method\n\nGraphPool scores every atom with a small network and keeps the highest-scoring half at each level. We train GraphPool with Adam for 200 epochs on ZINC and QM9, using the splits of the original benchmarks.',
+    Results: '## Results\n\nOn ZINC, GraphPool lowers the mean absolute error from 0.42 to 0.31 against mean pooling. On QM9 the gain is smaller, and for two of twelve targets mean pooling is slightly better than GraphPool.',
+    Discussion: '## Discussion\n\nThe gains of GraphPool are largest for properties that depend on rings and functional groups on ZINC and QM9, which suggests that learned pooling keeps substructures that averaging washes out.'
+  };
+  const o2 = { outline: { title: 'GraphPool: learned graph pooling for molecular property prediction', question: 'Does learned pooling beat mean pooling on ZINC and QM9?', contributions: [] }, notes: '', refs: [] };
+  assert.deepEqual(PA.repeatedPhrases(real, o2), []);
+  assert.deepEqual(PA.integrityFindings(real, o2).filter(f => /^Phrases repeated/.test(f.problem)), []);
+});
+
+test('section writers are told to say each thing once', () => {
+  assert.match(PA.sectionSystem({}), /Say each thing once/);
+  assert.match(PA.reviseSystem({}), /Say each thing once/);
+});

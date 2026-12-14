@@ -6,6 +6,7 @@ import { withOfflineCopy } from './desktop-offline.js';
 import { showAuth, showPasswordChange } from './auth.js';
 import { createSync } from './sync.js';
 import { clearPdfs } from './engine/pdfstore.js';
+import { clearShots } from './engine/shots.js';
 import { startApp } from './app.js';
 import { initMonitoring, initErrorLog } from './monitoring.js';
 
@@ -41,6 +42,7 @@ async function signOut(sync) {
   if (!saved && !confirm('Some changes are not saved to the server yet. If you sign out now, they stay only on this device until you sign in here again. Sign out anyway?')) return;
   if (saved) sync.clearLocal();
   await clearPdfs();   // papers' PDFs kept in this browser
+  await clearShots();  // screenshots of previews kept in this browser
   await api.logout();
   if (tokenStore) await tokenStore.flush();
   location.reload();

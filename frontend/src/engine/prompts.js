@@ -2,6 +2,7 @@
 // prompts), the reviewer, and the handoff context used for every step and for resuming
 // (plan section 8.4).
 import { KIT_GUIDE, THEMES, THEME_IDS, FONTS, ICON_NAMES } from './kit.js';
+import { refsPrompt } from './refs.js';
 
 const ICON_HINT = ICON_NAMES.slice(0, 24).join(', ') + '...';
 
@@ -195,14 +196,14 @@ export function designSystem(o) {
     '',
     'Themes:',
     THEME_IDS.map(id => '- ' + id + ' (' + THEMES[id].scheme + '): ' + THEMES[id].desc).join('\n'),
-    'Fonts: ' + Object.keys(FONTS).join(', '),
+    'Fonts: ' + ((o && o.fonts) || Object.keys(FONTS)).join(', '),
     '',
     'Reply in exactly this format, nothing else:',
     'THEME: <one theme id from the list; if the user asked for dark or light, pick one that matches>',
     'HEADING FONT: <one font from the list>',
     'BODY FONT: <one sans-serif font from the list>',
     'CORNERS: soft | round | sharp',
-    'ACCENT: <a #hex colour, only if the user asked for a colour; otherwise leave this line out>',
+    'ACCENT: <a #hex colour, only if the user asked for a colour or the design research suggests one that suits the theme; otherwise leave this line out>',
     'MOOD: <three to six words>',
     'BRAND: <a short app name>, icon <one Forge UI icon name for its .brand-mark>',
     'LAYOUT:',
@@ -218,8 +219,9 @@ export function designSystem(o) {
   ].filter(x => x !== '').join('\n');
 }
 
-export function designPrompt(goal, plan) {
+export function designPrompt(goal, plan, research) {
   return '# What the user asked for\n' + String(goal || '').slice(0, 6000) + '\n\n' +
+    (research ? research + '\n\n' : '') +
     (plan && plan.length ? '# The plan\n' + plan.map((s, i) => (i + 1) + '. ' + s.title).join('\n') + '\n\n' : '') +
     '# Your task now\nDesign the look of this app in the format above.';
 }
@@ -338,6 +340,8 @@ export function handoff(o) {
     lines.push('');
   }
   if (o.error) lines.push('# Last error', o.error.slice(0, 6000), '');
+  const sel = refsPrompt(o.refs);
+  if (sel) lines.push(sel, '');
   if (o.stepTitle) lines.push('# Your task now', 'Do step ' + (o.stepIndex + 1) + ' of ' + o.plan.length + ': ' + o.stepTitle + (o.extra ? '\n' + o.extra : ''));
   else if (o.request) lines.push('# Your task now', o.request);
   return lines.join('\n');

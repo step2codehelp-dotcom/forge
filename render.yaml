@@ -82,6 +82,10 @@ services:
         sync: false
       - key: SERPER_API_KEY
         sync: false
+      - key: TMDB_API_KEY          # films now in cinemas for Agent mode's live apps (free key from themoviedb.org)
+        sync: false                # Places come from OpenStreetMap and need no key.
+      - key: GOOGLE_CLIENT_ID      # Agent mode's "Create in Google" (Forms, Sheets): an OAuth client ID, docs/DEPLOY.md section 9
+        sync: false                # Empty = the no-setup way (an Apps Script for forms, an Excel file for sheets).
       # ---- Paper mode's "View the PDF": the paper in its venue's format, made by forge-tex (below).
       - key: TEX_URL               # forge-tex's address, e.g. https://forge-tex-xxxx.onrender.com (no slash at the end).
         sync: false                # Known only after the first deploy. Empty = papers offer Open in Overleaf instead.

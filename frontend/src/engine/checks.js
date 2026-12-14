@@ -273,9 +273,57 @@ function checkClasses(files, problems) {
   }
 }
 
+// IDs a script looks up that no page or script has: the script and the page were written apart (a long answer cut
+// in two, a page rewritten later) and the names drifted, so the buttons and pop-ups do nothing.
+const ID_NAME = '([A-Za-z][\\w:-]*)';
+const ID_DEFS = [
+  new RegExp('\\bid\\s*=\\s*["\']' + ID_NAME + '["\']', 'g'),                      // id="x" in HTML, JSX and template strings
+  new RegExp('\\bid\\s*=\\s*\\{\\s*["\'`]' + ID_NAME + '["\'`]\\s*\\}', 'g'),        // id={'x'}
+  new RegExp('\\.id\\s*=\\s*["\'`]' + ID_NAME + '["\'`]', 'g'),                     // el.id = 'x'
+  new RegExp('setAttribute\\(\\s*["\']id["\']\\s*,\\s*["\'`]' + ID_NAME + '["\'`]', 'g')
+];
+const ID_USES = [
+  new RegExp('getElementById\\(\\s*["\'`]' + ID_NAME + '["\'`]\\s*\\)', 'g'),
+  /querySelector(?:All)?\(\s*["'`]#([A-Za-z][\w-]*)(?=[\s"'`.:[>+~,)])/g
+];
+const SERVER_DIR = /(^|\/)(node_modules|dist|build|backend|server|api|tests?)\//;
+export function missingIds(files) {
+  const paths = Object.keys(files).filter(p => !/(^|\/)node_modules\//.test(p));
+  const scripts = paths.filter(p => /\.(m?js|jsx|tsx?|vue|svelte)$/.test(p) && !SERVER_DIR.test(p) && !/\.(test|spec)\./.test(p));
+  const pages = paths.filter(p => /\.(html?|vue|svelte|jsx|tsx)$/.test(p));
+  const have = new Set();
+  for (const p of new Set(pages.concat(scripts))) {
+    const text = stripComments(String(files[p] || ''));
+    for (const re of ID_DEFS) for (const m of text.matchAll(re)) have.add(m[1]);
+  }
+  const out = [];
+  for (const p of scripts) {
+    const text = stripComments(String(files[p] || '')), used = new Set();
+    for (const re of ID_USES) for (const m of text.matchAll(re)) used.add(m[1]);
+    const missing = Array.from(used).filter(id => !have.has(id));
+    if (missing.length) out.push({ file: p, missing: missing, used: used.size });
+  }
+  return { have: have, files: out };
+}
+function checkIds(files, problems) {
+  const r = missingIds(files);
+  if (!r.have.size && !r.files.length) return;
+  // The same name written another way: menuToggle in the script, menu-toggle on the page.
+  const squash = s => s.toLowerCase().replace(/[-_:]/g, '');
+  const near = new Map(Array.from(r.have).map(id => [squash(id), id]));
+  for (const f of r.files) {
+    // One missing lookup can be an element the script makes later; two, or every one, is a mismatch.
+    if (f.missing.length < 2 && f.missing.length < f.used) continue;
+    const named = f.missing.slice(0, 10).map(id => '#' + id + (near.has(squash(id)) ? ' (the page has #' + near.get(squash(id)) + ')' : ''));
+    problems.push({ check: 'ids', file: f.file, message: 'looks up ' + (f.missing.length === f.used ? 'every element ID it uses, but none of them is' : f.missing.length + ' of its ' + f.used + ' element IDs, but they are not') +
+      ' on the page: ' + named.join(', ') + (f.missing.length > 10 ? ' and ' + (f.missing.length - 10) + ' more' : '') +
+      '. Those buttons, forms and pop-ups do nothing. Use the exact IDs the page has, or add these IDs to the page, so the script and the page match.' });
+  }
+}
+
 export function runChecks(files) {
   const problems = [];
-  const tasks = [checkLocalImports, checkNamedImports, checkUnusedComponents, checkPlaceholders, checkPackages, checkPorts, checkEnv, checkReadme, checkClasses];
+  const tasks = [checkLocalImports, checkNamedImports, checkUnusedComponents, checkPlaceholders, checkPackages, checkPorts, checkEnv, checkReadme, checkClasses, checkIds];
   for (const t of tasks) {
     try { t(files, problems); } catch (e) { /* a check must never break the run */ }
   }

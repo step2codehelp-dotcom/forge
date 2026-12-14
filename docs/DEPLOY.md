@@ -315,6 +315,20 @@ Every change to the app goes out to everyone this way, so try it in the browser 
 
 **If the run fails,** open it in the Actions tab: the first failing step says what's missing, for example "Set the FORGE_API_URL variable". Nothing is published by a failed run; the next push or **Run workflow** tries the same version again.
 
+## 9. Google Forms and Sheets (optional)
+
+In Agent mode, "make a Google Form for event registration" gives a form card, and any spreadsheet gets a **Google Sheets** button. With a Google sign-in client set up, **Create in Google** makes the real Form or Sheet in the person's own Google Drive. Without it, Forge gives the no-setup way: an Apps Script to paste into script.google.com for forms, and an Excel file to import for sheets.
+
+Forge asks Google only for `drive.file`: it can open and change **only the files it makes**, nothing else in the person's Drive. The sign-in happens in Google's own window, and the access lasts about an hour, kept in the browser's memory only (not saved, not sent to forge-api).
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com), sign in with your Google account and create a project (for example "Forge").
+2. **APIs & Services → Library:** turn on **Google Sheets API** and **Google Forms API**.
+3. **Google Auth Platform → Branding** (older consoles: "OAuth consent screen"): app name "Forge", your support email. **Audience:** External. **Data Access:** add the scope `.../auth/drive.file`.
+4. **Clients → Create client → Web application.** Under **Authorised JavaScript origins** add the website's address, for example `https://forge-web-xxxx.onrender.com`, and `http://localhost:5173` for local use. No redirect URIs are needed. Copy the **Client ID** (it ends in `.apps.googleusercontent.com`).
+5. Put it in forge-api's `GOOGLE_CLIENT_ID` on Render (and in `backend/.env` locally), then redeploy or restart.
+
+**Testing vs. published:** while the app's status is "Testing", only the Google accounts you add under **Audience → Test users** can sign in, and Google shows them an "unverified app" notice. To open it to everyone, press **Publish app**; Google may ask you to verify the app's name, home page and privacy policy before the notice goes away. The desktop app uses the no-setup way (Google's sign-in window can't open inside it).
+
 ## Environment variables
 
 | Variable | Where | Meaning |
@@ -343,6 +357,9 @@ Every change to the app goes out to everyone this way, so try it in the browser 
 | `SENTRY_TRACES_RATE` | forge-api | Share of requests to time in Sentry, 0 to 1 (default 0: errors only). |
 | `SEARXNG_URL` | forge-api | Your SearXNG server, for web search in the Agent's Sources tab. Free if you host it. |
 | `TAVILY_API_KEY`, `EXA_API_KEY`, `SERPER_API_KEY` | forge-api | Or one of these search services instead. With no search set up, the Sources tab is hidden. |
+| `TMDB_API_KEY` | forge-api | Films now in cinemas for Agent mode's live apps (free key from themoviedb.org, v3 key or v4 read token). Empty: the agent offers a search on the booking site instead. |
+| `GOOGLE_CLIENT_ID` | forge-api | Agent mode's **Create in Google** for forms and spreadsheets (section 9). Public, not a secret. Empty: the no-setup way. |
+| `OSM_TOOLS`, `NOMINATIM_URL`, `OVERPASS_URL` | forge-api | Real places for Agent mode's live apps, from OpenStreetMap with no key (on by default). The public servers are for light use: point these at your own copies, or set `OSM_TOOLS=false`, for a busy site. |
 | `TEX_URL` | forge-api | forge-tex's address: Paper mode shows and downloads the paper as a PDF in its venue's format. Empty: papers offer Open in Overleaf instead. |
 | `TEX_TOKEN` | forge-api, forge-tex | The same random value on both (render.yaml makes it): only forge-api may ask forge-tex for PDFs. |
 | `TEX_PER_HOUR`, `TEX_TIMEOUT_S` | forge-api | PDFs per person per hour (default 20) and how long to wait for one (default 240 s, as forge-tex may be asleep). |

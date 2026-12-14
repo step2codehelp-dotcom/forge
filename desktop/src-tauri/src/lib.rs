@@ -13,6 +13,7 @@ pub mod importer;
 pub mod keychain;
 pub mod paths;
 pub mod policy;
+pub mod probe;
 pub mod runner;
 pub mod state;
 pub mod tools;
@@ -83,6 +84,7 @@ forge_commands![
     // local AI (task 37)
     ai_local::local_ai_status,
     ai_local::local_ai_chat,
+    probe::app_probe,
     ai_local::local_ai_cancel,
     // keys (task 38)
     commands::secret_set,

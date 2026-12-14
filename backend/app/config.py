@@ -65,9 +65,11 @@ class Settings(BaseSettings):
     # one copy. "auto": the database on Postgres, memory on SQLite.
     shared_state: str = "auto"
     max_output_tokens: int = 16_000
+    long_output_tokens: int = 65_536  # the most for models that can write long answers (registry.long_output)
     max_streams_per_user: int = 2     # answers streaming at the same time per user
     max_input_chars: int = 600_000    # total characters sent to a model in one request
-    ai_timeout_s: int = 120           # longest silence from a provider before giving up
+    ai_timeout_s: int = 300           # longest silence from a provider before giving up (thinking models can take minutes)
+    keepalive_s: float = 15.0         # while the model is silent, the app hears from the server this often
     # Allow "My key" base URLs on private networks (localhost, 10.x, 192.168.x ...).
     # Default: allowed in development, refused in production (set to 1 for self-hosting).
     allow_private_urls: bool | None = None
@@ -101,6 +103,26 @@ class Settings(BaseSettings):
     exa_api_key: str = ""
     serper_api_key: str = ""
     search_timeout_s: float = 12.0
+
+    # ---------------------------------------------------------------- Agent mode live apps (A2UI)
+    # Real places come from OpenStreetMap (no key). Its public servers ask for light use and an identifying
+    # User-Agent; a busy deployment should point these at its own copies or a paid provider.
+    osm_tools: bool = True
+    nominatim_url: str = "https://nominatim.openstreetmap.org"
+    # Overpass servers to try in turn (comma-separated); when none answers, Nominatim's own search is used.
+    overpass_url: str = "https://overpass-api.de/api/interpreter,https://overpass.private.coffee/api/interpreter"
+    tools_user_agent: str = "Forge/1.0 (+https://github.com/step2codehelp-dotcom/forge)"
+    tools_timeout_s: float = 20.0
+    # Films now in cinemas come from TMDB with a free key (v3 key or v4 read token).
+    tmdb_api_key: str = ""
+    tmdb_url: str = "https://api.themoviedb.org"
+
+    # ---------------------------------------------------------------- Agent mode: Google Forms and Sheets
+    # A Google Cloud "OAuth client ID" (Web application). With it, Agent mode's forms and spreadsheets get
+    # "Create in Google": the person signs in with Google in their browser and the file is made in their own
+    # Drive (scope drive.file: only files Forge makes). The ID is public, not a secret. Empty: Forge offers
+    # the no-setup way instead (an Apps Script for forms, an Excel file to import for sheets).
+    google_client_id: str = ""
 
     # ---------------------------------------------------------------- Paper mode references
     # References come from Semantic Scholar (free; a key raises its rate limit) with OpenAlex as the fallback.

@@ -22,7 +22,7 @@ test('the format the person asked for wins', () => {
 });
 
 test('nothing asked: the model chooses, as before', () => {
-  assert.deepEqual(askedFormat('what is the capital of france?'), { kind: null, file: null, pages: null, words: null, slides: null, short: false });
+  assert.deepEqual(askedFormat('what is the capital of france?'), { kind: null, file: null, pages: null, words: null, slides: null, short: false, google: false });
   assert.equal(askedFormat('hello').kind, null);
 });
 

@@ -6,7 +6,10 @@
 // - FORGE.md (task 44): a first draft for opened folders, saved when the user confirms it.
 // - Run-fix loop (task 46): after a change, run the project's tests with the user's OK, fix what
 //   fails and run again, at most 3 fix rounds.
+// - Run-the-app loop: after a build or a change, install what the app needs, start it, check that
+//   its page and API routes answer, read its output for errors, fix and run again (3 fix rounds).
 import { parseBlocks, cleanPath } from './engine/blocks.js';
+import { startPlan } from './engine/starter.js';
 
 const FIND_RE = /<<<FIND>>>([\s\S]*?)<<<END FIND>>>/g;
 const READ_RE = /<<<READ\s+path\s*=\s*"([^"\n]+)"(?:\s+lines\s*=\s*"\s*(\d+)\s*-\s*(\d+)\s*")?\s*>>>/g;
@@ -48,6 +51,19 @@ const FORGE_SYSTEM = [
   '<<<END FILE>>>',
   'then one short sentence.'
 ].join('\n');
+
+// Run-the-app loop
+const APP_FIX_ROUNDS = 3;
+const APP_START_MS = 120000;     // the app has this long to answer after it starts
+const APP_ROUTES = 5;            // API routes checked
+const APP_ERROR_WAIT = 8000;     // a watcher (uvicorn --reload, node --watch) keeps running after a crash
+const APP_API_WAIT = 30000;      // the page (Vite) can answer before the API server behind it is up
+// The dev server could not reach the API behind it (yet).
+const PROXY_FAIL = /proxy error|ECONNREFUSED|socket hang up/gi;
+// Lines in an app's output that mean something broke (not warnings).
+const APP_ERROR = /Traceback \(most recent call last\)|\b(?:SyntaxError|ReferenceError|TypeError|RangeError|ModuleNotFoundError|ImportError|NameError|AttributeError|KeyError|IndentationError|sqlite3\.\w+Error)\b|Unhandled(?:PromiseRejection| exception| error)|\bERR_[A-Z_]{4,}\b|\[vite\] (?:Internal server error|Pre-transform error)|Failed to (?:compile|resolve import|load)|Error: Cannot find module|\berror TS\d+|Internal Server Error|Failed running '|Error loading ASGI app|Application startup failed/i;
+const PORT_BUSY = /EADDRINUSE|address already in use|Only one usage of each socket address|port \d+ is (?:already )?in use/i;
+const NETWORK = /\b(?:ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED)\b|getaddrinfo|Could not fetch URL|Failed to establish a new connection|network is unreachable/i;
 
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : (many || one + 's'));
 const stripAnsi = s => String(s || '').replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r(?!\n)/g, '\n');
@@ -268,6 +284,261 @@ export function createAgent(core) {
     }
   }
 
+  // ---------------------------------------------------------------- run the app and check it
+  // The app's GET routes under /api that take no parameters, from its backend code (Express and FastAPI).
+  function apiRoutes(files) {
+    const out = [];
+    const add = r => { r = r.replace(/\/+$/, '') || '/'; if (/^\/api\//.test(r) && !/[:{*(]/.test(r) && !out.includes(r)) out.push(r); };
+    Object.keys(files).filter(p => /\.(?:m?js|cjs|ts|py)$/.test(p) && !/node_modules|(^|\/)(?:tests?|dist|frontend|public)\//.test(p)).forEach(p => {
+      const t = String(files[p] || '');
+      let m;
+      const js = /\b(?:app|router|api|server)\.get\(\s*['"`](\/[^'"`]*)['"`]/g, py = /@(?:app|router|api)\.get\(\s*['"](\/[^'"]*)['"]/g;
+      while ((m = js.exec(t))) add(m[1]);
+      while ((m = py.exec(t))) add(m[1]);
+    });
+    // The health route last: it answers even when the rest is broken.
+    return out.sort((a, b) => (/health/.test(a) ? 1 : 0) - (/health/.test(b) ? 1 : 0)).slice(0, APP_ROUTES);
+  }
+  function portFrom(env, fallback) {
+    const m = /^\s*PORT\s*=\s*["']?(\d{2,5})/m.exec(env || '');
+    return m ? +m[1] : fallback;
+  }
+  async function readDisk(pid, path) {
+    try { return (await D.fs.readText(pid, path)).content; } catch (e) { return null; }
+  }
+  // Only "no such file": any other error (too large, no access) means the file is there.
+  async function missing(pid, path) {
+    try { await D.fs.readText(pid, path); return false; } catch (e) { return e.code === 'not_found'; }
+  }
+  const windows = () => (core.windows != null ? core.windows : typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent || ''));
+  const venvPy = () => (windows() ? '.venv\\Scripts\\python' : '.venv/bin/python');
+  const sleep = (ms, signal) => new Promise(r => { const t = setTimeout(r, ms); if (signal) signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true }); });
+  // What the app needs installed: when this changes, install again.
+  const depsKey = (files, plan) => plan.kind === 'node' ? String(files['package.json'] || '') : String(files[plan.req] || '');
+  // Stack frames inside packages, Node and Python themselves say nothing about the project's code.
+  const LIB_FRAME = /node_modules[\\/]|\(?node:internal|site-packages[\\/]|[\\/]lib[\\/]python\d|[\\/]Python\d+[\\/]Lib[\\/]|<frozen /i;
+  function trimStacks(lines) {
+    const out = [];
+    let skipping = false;
+    for (const l of lines) {
+      const py = /^\s*File "(.*)", line \d+/.exec(l);
+      if (py) { skipping = LIB_FRAME.test(py[1]); if (!skipping) out.push(l); continue; }
+      if (skipping && /^\s{4,}\S/.test(l)) continue;   // the code line under a skipped frame
+      skipping = false;
+      if (/^\s*[~^]+\s*$/.test(l)) continue;           // Python's underline marks
+      if (/^\W*(?:\[\w+\]\s*)?at\s/.test(l) && LIB_FRAME.test(l)) continue;
+      out.push(l);
+    }
+    return out;
+  }
+  // The end of an output, with the lines that look like errors kept even when they are older.
+  function errorTail(out) {
+    const lines = trimStacks(stripAnsi(out).split('\n'));
+    const hits = lines.map((l, i) => (APP_ERROR.test(l) ? i : -1)).filter(i => i >= 0);
+    if (!hits.length) return tail(lines.join('\n').trim(), 3000);
+    const from = Math.max(0, hits[0] - 3);
+    return tail(lines.slice(from).join('\n').trim(), OUTPUT_TAIL);
+  }
+
+  // The command that starts the app, on its port. Python runs from the project's .venv, without --reload.
+  function appCommand(plan, port) {
+    if (plan.kind === 'node') return 'npm run ' + plan.script;
+    return venvPy() + ' ' + plan.run.filter(a => a !== '--reload').map(a => (a === '{PORT}' ? String(port) : a)).join(' ');
+  }
+  // Addresses the app printed: Vite's "Local:" line first, then any other local address.
+  function printedUrls(out) {
+    const text = stripAnsi(out), local = [], other = [];
+    text.split('\n').forEach(line => {
+      const m = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{2,5})/.exec(line);
+      if (!m) return;
+      const u = 'http://localhost:' + m[1];
+      (/\bLocal:/.test(line) ? local : other).push(u);
+    });
+    return { local: local, other: other };
+  }
+  // Where to look for the app now: its own port, the address Vite printed (it moves when the port is
+  // taken), and for apps without a known port, any address they printed.
+  function appCandidates(base, plan, out) {
+    const u = printedUrls(out), list = [];
+    const add = x => { if (x && !list.includes(x)) list.push(x); };
+    u.local.slice(-1).forEach(add);
+    add(base);
+    if (!plan.port) u.other.forEach(add);
+    return list;
+  }
+
+  // Start the app, wait until it answers, check its page and API routes, and stop it.
+  // Returns { problems, output, checked, runCmd, url } or { stop } when it can't go on.
+  async function checkApp(chat, pid, plan, h, approvals) {
+    const port = plan.port || portFrom(await readDisk(pid, '.env'), plan.defaultPort);
+    const runCmd = appCommand(plan, port);
+    const busy = () => 'Port ' + port + ' is in use by another program, so the app couldn\'t start there. Close that program (or the app, if it is already running) and ask Forge to check again.';
+    // Something else already answers on the app's port: Vite moves to the next port and says so;
+    // other servers fail, and a check would test the wrong program.
+    let base = 'http://localhost:' + port, answered = null;
+    const before = await D.probe.get(base + '/', 3000).catch(() => ({ status: null }));
+    const taken = before.status != null;
+    if (taken && !plan.port) return { stop: busy() };
+    // On a taken port, only an answer that isn't the other program's, after the app says it serves there
+    // (it can share the number on another address: IPv6 ::1 beside 127.0.0.1).
+    const theirs = p => taken && p.status === before.status && String(p.body || '').slice(0, 500) === String(before.body || '').slice(0, 500);
+    const st = h.step('Starting the app', runCmd);
+    const res = await core.serve(chat, runCmd, '', {
+      signal: h.signal, approval: approvals.get(runCmd) || null,
+      onAsk: () => { st.detail = 'Waiting for your OK to run ' + runCmd; h.render(); },
+      onStart: () => { st.detail = runCmd + ' · output in the Run tab'; h.render(); }
+    });
+    if (res.cancelled) { h.end(st, 'stopped', 'Stopped'); h.check(); return { stop: 'You stopped the app.' }; }
+    if (res.approval) approvals.set(runCmd, 'once');
+    if (res.refused) { const why = res.stored === 'deny' ? 'You chose Deny for this command in this project' : res.reason; h.end(st, 'stopped', why); return { stop: 'Forge didn\'t run `' + runCmd + '`: ' + why + '.' }; }
+    if (res.denied) { h.end(st, 'stopped', 'You chose Deny'); return { stop: 'You chose not to run `' + runCmd + '`, so Forge didn\'t check the app.' }; }
+    if (res.error || !res.run) { h.end(st, 'error', res.error || 'It didn\'t start'); return { stop: 'Couldn\'t start the app: ' + (res.error || 'unknown error') + '.' }; }
+    const run = res.run, problems = [];
+    try {
+      const t0 = Date.now();
+      let errAt = 0;
+      st.detail = 'Waiting for it to answer on ' + base; h.render();
+      while (Date.now() - t0 < (core.appStartMs || APP_START_MS)) {
+        h.check();
+        const said = printedUrls(run.out).local;
+        for (const u of appCandidates(base, plan, run.out).filter(u => !(taken && u === base && !said.includes(u)))) {
+          const p = await D.probe.get(u + '/', 3000).catch(e => ({ status: null, error: e.message }));
+          if (p.status != null && !(u === base && theirs(p))) { answered = p; base = u; break; }
+        }
+        if (answered || !run.running) break;
+        if (!errAt && APP_ERROR.test(stripAnsi(run.out))) errAt = Date.now();
+        if (errAt && Date.now() - errAt > APP_ERROR_WAIT) break;
+        await sleep(1000, h.signal);
+      }
+      h.check();
+      const seconds = Math.round((core.appStartMs || APP_START_MS) / 1000);
+      if (!answered) {
+        const out = String(run.out || '');
+        if (PORT_BUSY.test(out)) { h.end(st, 'stopped', 'Port ' + port + ' is in use'); return { stop: busy() }; }
+        h.end(st, 'error', !run.running ? 'It stopped (exit code ' + run.code + ')' : errAt ? 'It printed an error and doesn\'t answer' : 'No answer after ' + seconds + ' seconds');
+        problems.push(!run.running ? 'The app stopped before it answered (exit code ' + run.code + ').'
+          : errAt ? 'The app printed an error as it started, and nothing answers on ' + base + '.'
+          : 'The app is running but nothing answered on ' + base + ' within ' + seconds + ' seconds.');
+        return { problems: problems, output: errorTail(out), runCmd: runCmd, silent: run.running && !errAt };
+      }
+      h.end(st, 'done', 'Answering on ' + base);
+      const ck = h.step('Checking the app', base);
+      const routes = apiRoutes(chat.ws.files);
+      // Wait for the API: until a route answers without the dev server failing to reach it.
+      if (routes.length) {
+        const probe = routes[routes.length - 1], t1 = Date.now();
+        const proxyFails = () => (stripAnsi(run.out).match(PROXY_FAIL) || []).length;
+        ck.detail = 'Waiting for the API'; h.render();
+        while (Date.now() - t1 < APP_API_WAIT && run.running) {
+          h.check();
+          const before = proxyFails();
+          const p = await D.probe.get(base + probe, 5000).catch(e => ({ status: null, error: e.message }));
+          await sleep(300, h.signal);
+          if (p.status != null && !(p.status >= 500 && proxyFails() > before)) break;
+          await sleep(1000, h.signal);
+        }
+        ck.detail = base; h.render();
+      }
+      if (answered.status >= 400) problems.push('The page ' + base + '/ answered ' + answered.status + (answered.body ? ': ' + answered.body.slice(0, 300) : '') + '.');
+      const ok = [];
+      for (const r of routes) {
+        h.check();
+        const p = await D.probe.get(base + r, 8000).catch(e => ({ status: null, error: e.message }));
+        if (p.status == null) problems.push('GET ' + r + ' got no answer' + (p.error ? ' (' + p.error.slice(0, 120) + ')' : '') + '.');
+        else if (p.status >= 500) problems.push('GET ' + r + ' answered ' + p.status + (p.body ? ': ' + p.body.slice(0, 300) : '') + '.');
+        else ok.push(r);
+      }
+      await sleep(800, h.signal);   // errors the requests caused reach the output
+      h.check();
+      const out = String(run.out || '');
+      const errs = stripAnsi(out).split('\n').filter(l => APP_ERROR.test(l));
+      if (errs.length && !problems.length) problems.push('The app answered, but its output shows errors: ' + errs.slice(0, 3).map(l => l.trim().slice(0, 160)).join(' | '));
+      if (!run.running) problems.push('The app stopped while it was being checked (exit code ' + run.code + ').');
+      if (problems.length && PORT_BUSY.test(out)) { h.end(ck, 'stopped', 'A port the app needs is in use'); return { stop: 'A port the app needs is in use by another program (its output says so). Close that program and ask Forge to check again.' }; }
+      h.end(ck, problems.length ? 'error' : 'done', problems.length ? plural(problems.length, 'problem') : 'The page' + (ok.length ? ' and ' + plural(ok.length, 'API route') : '') + ' answered');
+      return { problems: problems, output: errorTail(out), checked: { routes: ok }, runCmd: runCmd, url: base };
+    } finally {
+      if (run.running && run.id) { run.stopped = true; await D.run.stop(run.id).catch(() => {}); }
+    }
+  }
+
+  // Run install-type commands in order. Returns null when all passed, else { stop } or { problems, output, runCmd }.
+  async function runSetup(chat, cmds, h, approvals) {
+    for (const c of cmds) {
+      let r = await runOne(chat, c, h, approvals);
+      // Windows: "python" may be missing while the py launcher is there.
+      if (!r.stop && !r.ok && c === 'python -m venv .venv' && /not recognized|was not found|No such file|9009/.test(r.output + ' ' + r.code)) r = await runOne(chat, 'py -m venv .venv', h, approvals);
+      if (r.stop) return { stop: r.note };
+      if (r.ok) continue;
+      const out = r.output || '';
+      if (/^docker/.test(c)) return { stop: 'The database didn\'t start (`' + c + '`). Start Docker Desktop and ask Forge to check again.' };
+      if (/venv/.test(c)) return { stop: 'Python couldn\'t make the app\'s .venv folder. Install Python 3.11 or newer from python.org, then ask Forge to check again.' };
+      if (NETWORK.test(out)) return { stop: 'The packages couldn\'t be downloaded (`' + c + '`). Check the internet connection, then ask Forge to check again.' };
+      return { problems: ['`' + c + '` failed (exit code ' + r.code + '), so the app\'s packages are not installed.'], output: tail(stripAnsi(out).trim(), OUTPUT_TAIL), runCmd: c };
+    }
+    return null;
+  }
+  // What was installed for each project, so a later check installs again only when the packages change.
+  const installedFor = new Map();
+  async function installedNow(pid, plan) {
+    const key = installedFor.get(pid);
+    if (!key) return null;
+    const marker = plan.kind === 'node' ? 'node_modules/.package-lock.json' : '.venv/pyvenv.cfg';
+    return (await missing(pid, marker)) ? null : key;
+  }
+
+  /**
+   * After a build or a change: install what the app needs, start it, check that its page and API routes
+   * answer and that its output has no errors, stop it; fix what failed and run again (APP_FIX_ROUNDS).
+   * h adds fix(request, label). Returns { ok, text } for the chat, or null when there is no app to run.
+   */
+  async function appLoop(chat, h) {
+    const pid = core.linked(chat);
+    if (!pid || !core.serve || !D.probe) return null;
+    let plan = startPlan(chat.ws.files);
+    if (!plan || plan.kind === 'static') return null;
+    const approvals = new Map();
+    let fixes = 0, db = false;
+    for (;;) {
+      h.check();
+      // .env from .env.example, once: the app reads its port and database from it.
+      if (chat.ws.files['.env.example'] != null && await missing(pid, '.env')) {
+        try { await D.fs.writeText(pid, '.env', chat.ws.files['.env.example']); } catch (e) { /* the app may still start */ }
+      }
+      const cmds = [];
+      if (plan.kind === 'node' && plan.docker && !db) cmds.push('docker compose up -d --wait');
+      const want = depsKey(chat.ws.files, plan);
+      if (await installedNow(pid, plan) !== want) {
+        if (plan.kind === 'node') cmds.push('npm install');
+        else {
+          if (await missing(pid, '.venv/pyvenv.cfg')) cmds.push('python -m venv .venv');
+          cmds.push(venvPy() + ' -m pip install -r ' + plan.req);
+        }
+      }
+      let r = await runSetup(chat, cmds, h, approvals);
+      if (!r) {
+        db = true;
+        if (cmds.length) installedFor.set(pid, want);
+        r = await checkApp(chat, pid, plan, h, approvals);
+      }
+      if (r.stop) return { ok: false, text: r.stop };
+      if (!r.problems.length) {
+        const n = (r.checked.routes || []).length;
+        return { ok: true, text: 'Forge ran the app (`' + r.runCmd + '`): the page' + (n ? ' and ' + plural(n, 'API route') : '') + ' answered without errors' + (fixes ? ', after ' + plural(fixes, 'fix round') : '') + '.' };
+      }
+      // Nothing answered and nothing went wrong in the output: one fix round, not three.
+      if (r.silent && fixes >= 1) return { ok: false, text: 'The app runs but nothing answers on its port, and its output shows no error. Check the port in .env and in the code. The output is in the Run tab.' };
+      if (fixes >= APP_FIX_ROUNDS) return { ok: false, text: 'The app still has problems after ' + plural(APP_FIX_ROUNDS, 'fix round') + ': ' + r.problems.join(' ') + ' The output is in the Run tab.' };
+      fixes++;
+      const request = 'Forge ran the app in the project folder with `' + r.runCmd + '` and checked it. These problems came up:\n' +
+        r.problems.map(p => '- ' + p).join('\n') + (r.output ? '\n\nThe end of its output:\n\n```\n' + r.output + '\n```' : '') +
+        '\n\nFind the cause and fix the code with FILE or EDIT blocks; look up the files you need first. Keep the port and the start command unless they are the cause.';
+      await h.fix(request, 'Fixing what running the app found · round ' + fixes + ' of ' + APP_FIX_ROUNDS);
+      plan = startPlan(chat.ws.files) || plan;
+      await core.sync(chat);
+    }
+  }
+
   // ---------------------------------------------------------------- FORGE.md for opened folders
   async function forgeMdPrompt(chat) {
     const pid = core.linked(chat);
@@ -282,7 +553,7 @@ export function createAgent(core) {
   }
 
   return {
-    prepare: prepare, lookupRounds: lookupRounds, testLoop: testLoop,
+    prepare: prepare, lookupRounds: lookupRounds, testLoop: testLoop, appLoop: appLoop, apiRoutes: apiRoutes,
     forgeSystem: FORGE_SYSTEM, forgeMdPrompt: forgeMdPrompt, forgeDraftFrom: forgeDraftFrom
   };
 }

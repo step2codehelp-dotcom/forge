@@ -11,6 +11,13 @@ import { inlinePackages, inlinedPackage, prefetchPackages } from './engine/vendo
 import { getPdf, putPdf } from './engine/pdfstore.js';
 import { TEMPLATE_INFO, TEMPLATE_IDS, planSystem, planPrompt, stepSystem, editSystem, fixSystem, designSystem, designPrompt, reviewSystem, reviewPrompt, lookSystem, lookPrompt, parseLook, handoff, editRetryPrompt, checksPrompt, previewPrompt, pastedErrorPrompt, staticForgeMd, staticReadme } from './engine/prompts.js';
 import { THEMES, kitFiles, kitPaths, hasKit, ensureKit, defaultDesign, parseDesign, designMd, themeCss } from './engine/kit.js';
+import { designBrief, briefFonts, researchPrompt, withResearch } from './engine/research.js';
+import { client as ghClient, parseRepo, repoName, repoUrl, importRepo, planPush, applyPush, commitMessage } from './engine/github.js';
+import { filesFromZip, skippedNote, firstFile } from './engine/importer.js';
+import { makeRef, refLabel, addRef, relocate } from './engine/refs.js';
+import { taskState, groupTasks } from './engine/agents.js';
+import { getShot, putShot, describePin, pinsPrompt } from './engine/shots.js';
+import { canTest, parseTests, screenCode, testerPrompt, testerSystem, testFixPrompt, testSummary, TEST_FIX_ROUNDS } from './engine/tester.js';
 import { modelTier, canSee } from './engine/tier.js';
 import { styleFindings, sameTopic } from './engine/look.js';
 import { safeName, downloadZip, exportPptx, exportDocx, exportXlsx, longDate, XLSX_FIRST_ROW } from './engine/exports.js';
@@ -18,6 +25,10 @@ import { layoutAt, isDark, kickerOf, figuresOf, labelOf, density, twoCols, cardB
 import { createDesktopUI } from './desktop-ui.js';
 import { toLocalChat } from './sync.js';
 import * as PA from './engine/paper.js';
+import * as A2 from './engine/a2ui.js';
+import * as LA from './engine/liveapps.js';
+import * as GF from './engine/gforms.js';
+import { makeGoogle } from './engine/google.js';
 import * as FG from './engine/figures.js';
 import * as IG from './engine/integrity.js';
 import * as VN from './engine/venues.js';
@@ -27,6 +38,8 @@ export function startApp(hooks) {
 hooks.ensureChat = hooks.ensureChat || (async () => null);
 hooks.checkpoint = hooks.checkpoint || (async () => false);
 let DK = { enabled: false };   // Forge for Windows (desktop-ui.js); set in init()
+// "Create in Google" (engine/google.js): tests pass hooks.googleFetch and hooks.googleOAuth instead of Google.
+const GG = makeGoogle({ fetch: (u, o) => (hooks.googleFetch || window.fetch.bind(window))(u, o), oauth2: hooks.googleOAuth ? () => hooks.googleOAuth : null });
 
 
 // ---------------------------------------------------------------- helpers
@@ -56,6 +69,8 @@ const ICONS = {
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
   home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+  github: '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
@@ -84,6 +99,7 @@ const ICONS = {
   panelL: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
   key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M15 8l2 2"/>',
   pen: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  note: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   chart: '<path d="M3 3v18h18M7 16v-5M12 16V8M17 16v-8"/>',
   table: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>',
   slides: '<path d="M2 3h20M4 3v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V3M12 16v5M8 21h8"/>',
@@ -113,20 +129,57 @@ const ic = (n, cls) => '<svg class="i ' + (cls || '') + '" viewBox="0 0 24 24" a
 // The sample chats ("Try a sample") are played back without AI and are labelled Sample.
 const SOURCE_COLORS = { forge: '#FF6B3D', key: '#56B6C2', local: '#A7B86F', demo: '#B59A7A' };
 const GROUPS = ['Forge Cloud', 'My key', 'Local'];
-const DEFAULTS = { ollamaUrl: 'http://localhost:11434', ollamaModel: 'qwen2.5-coder:7b', byokModels: {} };
+const DEFAULTS = { ollamaUrl: 'http://localhost:11434', ollamaModel: 'qwen2.5-coder:7b', byokModels: {}, myModels: [] };
 const settings = Object.assign({}, DEFAULTS, readJSON('forge.settings', {}));
 settings.byokModels = Object.assign({}, settings.byokModels);
+settings.myModels = Array.isArray(settings.myModels) ? settings.myModels.filter(x => x && typeof x.p === 'string' && typeof x.m === 'string') : [];
 try { localStorage.removeItem('forge.keys'); } catch (e) { /* the old demo kept provider keys in the browser: never again */ }
 let catalog = { loaded: false, platform: { available: false, models: [], notice: '', quota: null }, mock: !!hooks.mockAI, providers: [] };
 
 function saveSettings() {
-  writeJSON('forge.settings', { ollamaUrl: settings.ollamaUrl, ollamaModel: settings.ollamaModel, byokModels: settings.byokModels });
+  writeJSON('forge.settings', { ollamaUrl: settings.ollamaUrl, ollamaModel: settings.ollamaModel, byokModels: settings.byokModels, myModels: settings.myModels });
 }
 // My keys form: the Forge server's provider list, or (desktop app, no account or offline) the
 // providers whose keys can stay on this PC.
 const keyProviders = () => (catalog.providers.length || !DK.enabled ? catalog.providers : DK.pcProviders());
 const providerInfo = id => keyProviders().find(p => p.id === id);
-function byokModelFor(p) { return settings.byokModels[p.id] || ((p.models.find(m => m.code) || p.models[0] || {}).id) || ''; }
+function byokModelFor(p) {
+  const mine = settings.myModels.find(x => x.p === p.id);
+  return (mine && mine.m) || settings.byokModels[p.id] || ((p.models.find(m => m.code) || p.models[0] || {}).id) || '';
+}
+// My keys: the models the person added, in their order, like Forge Cloud's list: the first is the primary and the
+// others are fallbacks. When the chosen one is out of quota or not answering, the server tries the others in order.
+function myModels() {
+  const saved = new Set(allowKeys() ? catalog.providers.filter(p => p.saved).map(p => p.id) : []);
+  // A key saved before Forge kept a list brings its one model, and the key model in use joins the list too.
+  const join = [];
+  Object.keys(settings.byokModels).forEach(pid => { if (!settings.myModels.some(y => y.p === pid)) join.push({ p: pid, m: settings.byokModels[pid] }); });
+  const chosen = /^key:([^:]+):(.+)$/.exec(S.modelId || '');
+  if (chosen) join.push({ p: chosen[1], m: chosen[2] });
+  let added = false;
+  join.forEach(x => {
+    if (x.m && saved.has(x.p) && !settings.myModels.some(y => y.p === x.p && y.m === x.m)) { settings.myModels.push(x); added = true; }
+  });
+  if (added) saveMyModels();
+  return settings.myModels.filter(x => saved.has(x.p));
+}
+function saveMyModels() {
+  // The old one-model-per-key setting follows the list (the first of each key), so it never brings back a removed model.
+  settings.byokModels = {};
+  settings.myModels.forEach(x => { if (!settings.byokModels[x.p]) settings.byokModels[x.p] = x.m; });
+  saveSettings();
+}
+function addMyModel(pid, id) {
+  if (!pid || !id) return false;
+  if (settings.myModels.some(x => x.p === pid && x.m === id)) return false;
+  settings.myModels.push({ p: pid, m: id }); saveMyModels();
+  return true;
+}
+/** The person's other models, sent with a My key request: the server tries them in order when this one fails. */
+function keyFallbacks(m) {
+  if (!m || m.mode !== 'byok' || m.onPc) return [];
+  return myModels().filter(x => !(x.p === m.provider && x.m === m.model)).slice(0, 8).map(x => ({ provider: x.p, model: x.m }));
+}
 const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, '') + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : String(n);
 // The admin's daily cost limit (an estimate in US dollars): a warning from 80%, and Forge Cloud stops at 97%
 // (the server's COST_WARN_AT and COST_STOP_AT, sent with the quota).
@@ -181,13 +234,13 @@ function modelList() {
   fb.forEach((x, i) => out.push({ id: 'forge:' + x.id, mode: 'platform', provider: 'forge', group: 'Forge Cloud', name: x.name, model: x.id,
     tag: x.resting ? 'Resting' : 'Fallback', color: SOURCE_COLORS.forge, speed: 1.4, live: true, desc: restingText(x) || 'Fallback ' + (i + 1) + (x.provider ? ' · ' + x.provider : '') }));
   if (catalog.mock) out.push({ id: 'forge:mock', mode: 'mock', provider: 'forge', group: 'Forge Cloud', name: 'Forge test model', tag: 'Test', color: SOURCE_COLORS.forge, speed: 1.6, live: true, desc: 'Instant test answers. Uses no quota.' });
-  if (allowKeys()) catalog.providers.filter(p => p.saved).forEach(p => {
-    const ids = [...new Set([byokModelFor(p)].concat(p.models.map(m => m.id)))].filter(Boolean).slice(0, 4);
-    ids.forEach(mid => {
-      const info = p.models.find(m => m.id === mid);
-      out.push({ id: 'key:' + p.id + ':' + mid, mode: 'byok', provider: p.id, providerName: p.name, model: mid, group: 'My key', name: (info && info.name) || mid, tag: p.name,
-        color: SOURCE_COLORS.key, speed: 1.3, live: true, desc: (info && info.code ? 'Good for code · ' : '') + (p.last4 ? 'Your key ••' + p.last4 : 'Your key') });
-    });
+  const mine = myModels();
+  mine.forEach((x, i) => {
+    const p = catalog.providers.find(q => q.id === x.p), info = p.models.find(m => m.id === x.m), rest = mine.length - 1;
+    const key = p.name + (p.last4 ? ' · your key ••' + p.last4 : ' · your key');
+    out.push({ id: 'key:' + p.id + ':' + x.m, mode: 'byok', provider: p.id, providerName: p.name, model: x.m, group: 'My key', name: (info && info.name) || x.m,
+      tag: rest ? (i ? 'Fallback' : 'Primary') : p.name, primary: !i, color: SOURCE_COLORS.key, speed: 1.3, live: true,
+      desc: i ? 'Fallback ' + i + ' · ' + key : (rest ? 'Then ' + (rest === 1 ? mine[1].m : rest + ' fallbacks') + ' if busy · ' : '') + key });
   });
   // Desktop app: keys kept on this PC, called from this computer (no Forge server, no account).
   if (DK.enabled) DK.pcModels().forEach(x => out.push(Object.assign({ mode: 'byok', onPc: true, group: 'My key', color: SOURCE_COLORS.key, speed: 1.3, live: true }, x, { tag: x.tag || x.providerName })));
@@ -569,7 +622,8 @@ const SUGS = {
   agent: [
     { i: 'slides', t: 'Make a pitch deck on the EV market in India' },
     { i: 'doc', t: 'Write a research report on remote work trends' },
-    { i: 'table', t: 'Create a monthly budget spreadsheet' }
+    { i: 'table', t: 'Create a monthly budget spreadsheet' },
+    { i: 'globe', t: 'Find cinemas near T Nagar, Chennai and get 2 tickets ready for Saturday' }
   ],
   paper: [
     { i: 'book', t: 'A survey of retrieval-augmented generation for small language models' },
@@ -918,7 +972,18 @@ function agentSystem(ask, long, sources) {
     out.push('THIS REQUEST: the user asked for slides' + (file ? ' (they will download ' + file + ')' : '') + '. Use the slide format above' +
       (ask.slides ? ', with exactly ' + ask.slides + ' slides' : '') + ': "## " titles and a line containing only --- between slides.' + noFiles);
   } else if (ask && ask.kind === 'sheet') {
-    out.push('THIS REQUEST: the user asked for a spreadsheet' + (file ? ' (they will download ' + file + ')' : '') + '. Give one Markdown table with a header row, as described above, then at most a short note.' + noFiles);
+    out.push('THIS REQUEST: the user asked for a spreadsheet' + (file ? ' (they will download ' + file + ')' : '') + '. Give one Markdown table with a header row, as described above, then at most a short note.' + noFiles +
+      (ask.google ? ' They want it in Google Sheets: Forge makes it into a real Google Sheet with a button under your answer, so never say you cannot create Google Sheets.' : ''));
+  } else if (ask && ask.kind === 'form' && ask.followForm) {
+    out.push('THIS CHAT made a form earlier (the ```form block in an earlier answer), which Forge turns into a Google Form. If the user asks to change the form, write the whole changed form again as ONE ```form block in the same JSON format, ' +
+      'with one short sentence before it. Otherwise answer normally, without a form block.');
+  } else if (ask && ask.kind === 'form') {
+    out.push('THIS REQUEST: the user asked for a form' + (ask.google ? ' (a Google Form)' : '') + '. Forge turns it into a real Google Form with a button under your answer, so never say you cannot create Google Forms or that the user must build it by hand. ' +
+      'Write one short sentence, then the whole form as ONE ```form block of JSON: {"title": "...", "description": "one or two sentences", "questions": [{"title": "...", "type": "short", "required": true}, ...]}. ' +
+      'Types: short (one line), paragraph (a long answer), choice (pick one, with "options": [...]), checkboxes (pick any, with "options"), dropdown (with "options"), ' +
+      'scale ("low": 1, "high": 5, "lowLabel": "...", "highLabel": "..."), date, time. A question may have "help": one line shown under it. ' +
+      'Ask only what the form needs (usually 5 to 15 questions), in a sensible order, with clear options. Never ask for passwords, card or bank details, or ID numbers. ' +
+      'After the block, at most one short line. When the user asks to change the form, write the whole changed form again as one ```form block.');
   }
   return out.join('\n');
 }
@@ -931,6 +996,8 @@ function askFor(chat, msg) {
     const prev = earlier.filter(m => m.ask && m.ask.kind === 'document').pop(), w = prev && targetWords(prev.ask);
     if (w) a.words = w;
   }
+  // After a form ("add a question about age"): the model may write the changed form again.
+  if (!a.kind) { const prev = earlier.filter(m => m.role === 'ai' && !m.error).pop(); if (prev && prev.form) { a.kind = 'form'; a.followForm = true; } }
   return a;
 }
 const SYS_NO_SEARCH = 'You cannot search the web here, so say clearly when figures are estimates and where to check them.';
@@ -947,7 +1014,9 @@ function apiHistory(chat, upto) {
     // A message the guardrails stopped is never sent again (it would stop the next message too).
     const next = chat.messages[i + 1];
     if (m.role === 'user' && next && next !== upto && next.paused && next.paused.code === 'guardrail' && !(next.text || '').trim()) continue;
-    const content = m.role === 'user' ? m.text : (m.text || '');
+    // A press on a live-app card goes to the model as the A2UI action; a live-app answer carries a note of its lookups.
+    const content = m.role === 'user' ? (m.action ? m.text + '\n\n' + A2.actionMessage(m.action) : m.text)
+      : m.liveApp ? [LA.liveContext(m), A2.visibleText(m.text || '')].filter(Boolean).join('\n\n') : (m.text || '');
     if (!content.trim()) continue;
     const role = m.role === 'user' ? 'user' : 'assistant';
     if (out.length && out[out.length - 1].role === role) out[out.length - 1].content += '\n\n' + content;
@@ -1043,6 +1112,7 @@ async function* gatewayStream(o) {
       const dropped = e instanceof Paused && e.code === 'network' && !e.connect;
       if (!dropped || got || i >= STREAM_RECONNECTS.length || (o.signal && o.signal.aborted)) throw e;
       o.onInfo('Reconnecting to the Forge server', 'it may be restarting · trying again in ' + STREAM_RECONNECTS[i] / 1000 + 's');
+      st.again = true;   // the next start says so again, so "Reconnecting" doesn't stay on screen
       if (st.opened && o.onNotice) o.onNotice('The connection dropped before the answer started, so Forge asked again.');
       await new Promise((resolve, reject) => {
         const t = setTimeout(resolve, STREAM_RECONNECTS[i]);
@@ -1055,7 +1125,7 @@ async function* gatewayOnce(o, st) {
   const m = o.model;
   const body = { mode: m.mode, model: m.mode === 'byok' || (m.mode === 'platform' && m.model) ? m.model : 'auto', purpose: o.purpose || 'agent',
     messages: [{ role: 'system', content: o.system }].concat(o.messages) };
-  if (m.mode === 'byok') body.provider = m.provider;
+  if (m.mode === 'byok') { body.provider = m.provider; const fb = keyFallbacks(m); if (fb.length) body.fallbacks = fb; }
   if (o.runId) { body.run_id = o.runId; if (o.step != null) body.step = o.step; }
   if (o.docId) body.doc_id = o.docId;   // the parts of one long document count as one Forge Cloud prompt
   if (o.chat && isTeamChat(o.chat)) body.chat_id = o.chat.id;   // counts for the team too (numbers only)
@@ -1073,7 +1143,7 @@ async function* gatewayOnce(o, st) {
     if (d.type === 'delta') yield d.text;
     else if (d.type === 'queue') o.onInfo('Waiting in line', 'Forge Cloud is busy · you are number ' + d.position + ' · about ' + Math.max(1, d.eta_s) + 's');
     else if (d.type === 'status') o.onInfo(d.text, '');
-    else if (d.type === 'start') { if (!st.opened) { st.opened = true; o.onOpen(); } o.onModel(d.label); }
+    else if (d.type === 'start') { if (!st.opened || st.again) { st.opened = true; st.again = false; o.onOpen(); } o.onModel(d.label); }
     else if (d.type === 'notice') { noteResting(d); o.onNotice(d.text); }
     else if (d.type === 'done') {
       finished = true;
@@ -1204,6 +1274,18 @@ async function runLive(ctx) {
   if (ctx.stopReason === 'refusal') msg.note = 'The model declined this request.';
   else if (ctx.stopReason === 'max_tokens' || ctx.stopReason === 'length') msg.note = 'The answer hit the length limit and was cut off.';
   if (!msg.text.trim()) { if (!msg.note) msg.note = 'The model returned an empty answer.'; renderMsg(chat, msg); return; }
+  // A form: a card with Create Google Form and a preview to try (A2UI).
+  const form = ask.kind === 'form' || GF.writesForm(msg.text) ? GF.parseForm(msg.text) : null;
+  if (form) {
+    await step(ctx, { label: 'Building the form', detail: plural(form.questions.length, 'question') }, 250, () => {});
+    msg.form = form;
+    msg.a2ui = A2.applyMessages(null, A2.checkMessages(GF.toA2ui(form)).messages).state;
+    if (chat.autoTitle === 'first') { chat.title = shorten(form.title, 60); chat.autoTitle = 'done'; renderHistory(); }
+    renderMsg(chat, msg);
+    scheduleSave();
+    return;
+  }
+  if (ask.kind === 'form' && !ask.followForm) msg.note = 'The model didn\'t write the form in the format Forge can make into a Google Form. Ask again, or pick another model.';
   // What it made: the kind the person asked for; when they named none, worked out from the answer.
   const footer = '', text = msg.text;
   let slides = null, table = null, isDoc = false;
@@ -1228,6 +1310,7 @@ async function runLive(ctx) {
   }
   if (msg.output) {
     msg.output.file = ask.file || null;
+    if (ask.google && msg.output.kind === 'sheet') msg.output.google = true;
     // The chat takes the name of the first thing it made.
     if (chat.autoTitle === 'first' && msg.output.title) { chat.title = shorten(msg.output.title, 60); chat.autoTitle = 'done'; renderHistory(); }
   }
@@ -1236,6 +1319,137 @@ async function runLive(ctx) {
   renderMsg(chat, msg);
   scheduleSave();
 }
+// ---------------------------------------------------------------- live apps (A2UI)
+// A request to find and book something real (a film, a bus, food): the agent looks things up with the server's
+// tools, Forge shows the results as A2UI cards, the agent asks for the rest with a form, and a last card links to
+// the provider's own site. Forge never books or takes payments.
+function liveRequest(chat, text, replacing) {
+  const a = askedFormat(text);
+  if (a.kind) return false;   // a document, slides or a spreadsheet about it
+  if (LA.wantsLiveApp(text)) return true;
+  const before = replacing ? chat.messages.slice(0, chat.messages.indexOf(replacing) - 1) : chat.messages;
+  return text.length <= 240 && LA.inLiveApp(before);   // "2 seats, tomorrow" in the middle of one
+}
+const TOOL_STEP = {
+  places: a => ({ label: 'Finding ' + (String(a.kind || 'places').replace(/_/g, ' ')) + (a.cuisine ? ' (' + a.cuisine + ')' : '') + ' near ' + String(a.near || '').slice(0, 60), detail: 'OpenStreetMap' }),
+  movies: a => ({ label: 'Finding films in cinemas now', detail: 'TMDB · ' + String(a.region || 'IN').toUpperCase() }),
+  web_search: a => ({ label: 'Searching the web', detail: String(a.query || '').slice(0, 100) })
+};
+function toolArgs(name, a) {
+  if (name === 'places') {
+    const kind = String(a.kind || '').toLowerCase().replace(/\s+/g, '_'), near = String(a.near || a.location || a.city || a.area || '').trim();
+    if (!LA.PLACE_KINDS.includes(kind)) return { error: 'places needs kind, one of: ' + LA.PLACE_KINDS.join(', ') + '.' };
+    if (near.length < 2) return { error: 'places needs near: the area and city, like "T Nagar, Chennai".' };
+    const r = Math.round(+a.radius_m || 0);
+    return Object.assign({ kind: kind, near: near.slice(0, 160) }, a.cuisine ? { cuisine: String(a.cuisine).slice(0, 40) } : {}, r ? { radius_m: Math.min(8000, Math.max(300, r)) } : {});
+  }
+  if (name === 'movies') return { region: /^[A-Za-z]{2}$/.test(a.region || '') ? a.region.toUpperCase() : 'IN' };
+  const query = String(a.query || a.q || '').trim();
+  return query.length < 2 ? { error: 'web_search needs a query.' } : { query: query.slice(0, 400) };
+}
+async function liveTool(ctx, tool) {
+  const chat = ctx.chat, msg = ctx.msg, name = tool.name, args = tool.args || {}, n = msg.liveTools.length + 1;
+  const brief = JSON.parse(JSON.stringify(args, (k, v) => typeof v === 'string' ? v.slice(0, 80) : v));
+  if (name === 'handoff') {
+    const h = LA.handoffCard('forge_handoff_' + n, args, LA.findItem(chat.messages, args.place_id));
+    msg.a2ui = A2.applyMessages(msg.a2ui, [h.message], 'forge').state;
+    endStep(ctx, addStep(ctx, { label: 'Making links to book on their site', detail: h.links.map(l => l.host).filter((x, i, all) => all.indexOf(x) === i).join(', ') }));
+    msg.liveTools.push({ name: name, args: brief, summary: 'a "Not booked yet" card with ' + plural(h.links.length, 'link'), urls: h.links.map(l => l.url) });
+    renderMsg(chat, msg); scheduleSave();
+    return 'Tool result for handoff: the person now sees a "Not booked yet: finish on their site" card: ' + h.facts.join(' | ') + '. Links: ' + h.links.map(l => l.label + ' (' + l.host + ')').join(', ') +
+      '. Nothing is booked. Now say in one sentence that they book and pay on the provider\'s site with those buttons. Call no more tools.';
+  }
+  const tools = catalog.tools || {};
+  if (!TOOL_STEP[name] || !tools[name]) {
+    endStep(ctx, addStep(ctx, { label: 'Asked for a tool this server doesn\'t have', detail: name }), 'error');
+    msg.liveTools.push({ name: name, args: brief, summary: 'not available' });
+    return 'Tool error: "' + name + '" is not available here. Available: ' + ['places', 'movies', 'web_search'].filter(t => tools[t]).concat('handoff').join(', ') + '.';
+  }
+  const clean = toolArgs(name, args);
+  if (clean.error) { msg.liveTools.push({ name: name, args: brief, summary: 'bad arguments' }); return 'Tool error for ' + name + ': ' + clean.error + ' Call it again with that fixed.'; }
+  const s = addStep(ctx, TOOL_STEP[name](clean));
+  try {
+    const res = await hooks.api.tool(name, clean);
+    ctx.check();
+    const list = res.results || [];
+    if (list.length) msg.a2ui = A2.applyMessages(msg.a2ui, [LA.toolCard(name, 'forge_' + name + '_' + n, Object.assign({}, args, clean), res)], 'forge').state;
+    s.detail = (list.length ? plural(list.length, 'result') : 'nothing found') + ' · ' + s.detail;
+    endStep(ctx, s);
+    msg.liveTools.push({ name: name, args: brief, summary: list.length ? plural(list.length, 'result') + ': ' + list.slice(0, 5).map(x => x.name || x.title).join(', ') : 'nothing found' });
+    renderMsg(chat, msg); scheduleSave();
+    return LA.toolResultText(name, clean, res);
+  } catch (e) {
+    if (e === CANCEL || ctx.cancelled) throw CANCEL;
+    s.detail = (e && e.message) || String(e);
+    endStep(ctx, s, 'error');
+    msg.liveTools.push({ name: name, args: brief, summary: 'failed' });
+    return 'Tool error for ' + name + ': ' + s.detail + ' Tell the person in a sentence and go on without it: a form and handoff still work.';
+  }
+}
+async function runLiveApp(ctx) {
+  const chat = ctx.chat, msg = ctx.msg, model = ctx.model;
+  const apiId = model.mode === 'local' && model.provider !== 'openai' ? settings.ollamaModel : (model.model || model.mode);
+  msg.liveApp = true; msg.text = ''; msg.a2ui = null; msg.liveTools = []; msg.liveDone = false;
+  const d = new Date(), today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const system = LA.liveSystem({ tools: catalog.tools || {}, today: today });
+  const history = apiHistory(chat, msg);
+  for (let round = 0; ; round++) {
+    ctx.check();
+    const base = msg.text;
+    await streamAnswer(ctx, { system: system, messages: history, apiId: apiId, join: true, compact: round > 0, label: round ? 'Reading the results' : 'Writing the answer' });
+    const raw = msg.text.slice(base.length), got = A2.splitAnswer(raw);
+    msg.text = [base.trim(), got.text].filter(Boolean).join('\n\n');
+    if (got.messages.length) {
+      const r = A2.applyMessages(msg.a2ui, got.messages, 'model');
+      msg.a2ui = r.state;
+      if (r.errors.length) endStep(ctx, addStep(ctx, { label: 'The model\'s card had problems', detail: r.errors.slice(0, 2).join(' ') }), 'error');
+    }
+    renderMsg(chat, msg); scheduleSave();
+    if (!got.tool) break;
+    if (round >= LA.MAX_ROUNDS - 1) { msg.note = 'Stopped after ' + LA.MAX_ROUNDS + ' lookups in one answer. Say what to do next.'; break; }
+    const result = await liveTool(ctx, got.tool);
+    history.push({ role: 'assistant', content: raw.trim() }, { role: 'user', content: result });
+  }
+  if (msg.liveTools.some(t => t.name === 'handoff')) msg.liveDone = true;
+  if (!msg.text.trim() && !(msg.a2ui && msg.a2ui.order.length) && !msg.note) msg.note = 'The model returned an empty answer.';
+  renderMsg(chat, msg); scheduleSave();
+}
+const A2_ICONS = { star: '★', check: '✓', calendar: '📅', event: '📅', clock: '🕒', time: '🕒', location: '📍', place: '📍', map: '📍', phone: '📞', call: '📞', movie: '🎬', film: '🎬', bus: '🚌', train: '🚆', food: '🍽', restaurant: '🍽', ticket: '🎟', person: '👤', people: '👥', info: 'ℹ', warning: '⚠' };
+function a2uiHTML(chat, m) {
+  if (!m.a2ui || !m.a2ui.order || !m.a2ui.order.length) return '';
+  const trusted = LA.trustedUrls(chat.messages);
+  return '<div class="a2-wrap">' + A2.renderAll(m.a2ui, { mid: m.id, esc: esc, inline: inlineMd, icon: n => esc(A2_ICONS[String(n).toLowerCase()] || ''), trusted: u => trusted.has(u), disabled: !!chat.readOnly || !mineChat(chat) }) + '</div>';
+}
+function a2Find(chat, el) {
+  const box = el.closest('.a2-surface'), m = box && chat.messages.find(x => x.id === box.dataset.a2M);
+  return m && m.a2ui ? { box: box, m: m, sid: box.dataset.a2S } : null;
+}
+function a2Note(box, text) {
+  let n = box.querySelector(':scope > .a2-err');
+  if (!text) { if (n) n.remove(); return; }
+  if (!n) { n = document.createElement('div'); n.className = 'a2-err'; n.setAttribute('role', 'alert'); box.appendChild(n); }
+  n.textContent = text;
+}
+// A button on a card: its action goes to the agent as the next message.
+function a2Act(chat, el) {
+  const f = a2Find(chat, el);
+  if (!f) return;
+  if (chat.running) { a2Note(f.box, 'Wait for the answer to finish, or stop it first.'); return; }
+  const r = A2.actionFor(f.m.a2ui, f.sid, el.dataset.a2C, el.dataset.a2Scope || '');
+  if (r.error) { a2Note(f.box, r.error); return; }
+  a2Note(f.box, '');
+  sendNow(r.label, { action: r.action, quiet: true }, chat);
+}
+function a2Field(chat, el) {
+  const f = a2Find(chat, el);
+  if (!f) return;
+  const v = el.type === 'checkbox' ? el.checked : el.dataset.a2Num ? (el.value === '' ? null : +el.value) : el.value;
+  if (!A2.setField(f.m.a2ui, f.sid, el.dataset.a2Bind, v)) return;
+  if (el.type === 'range') { const o = el.parentElement.querySelector('output'); if (o) o.textContent = el.value; }
+  a2Note(f.box, '');
+  scheduleSave();
+}
+
 // One request to the model, streamed onto the end of the answer. `compact` shows a single step (later parts).
 async function streamAnswer(ctx, o) {
   const chat = ctx.chat, msg = ctx.msg, model = ctx.model;
@@ -1246,7 +1460,7 @@ async function streamAnswer(ctx, o) {
   const opts = {
     model: model, apiId: o.apiId, system: o.system, purpose: 'agent', messages: o.messages, signal: ctx.ac.signal, docId: o.docId, guardMsg: msg, chat: chat,
     onStop: r => { ctx.stopReason = r; },
-    onOpen: () => { if (o.compact) return; endStep(ctx, s1); sThink = addStep(ctx, { label: 'Thinking', detail: model.name }); },
+    onOpen: () => { if (o.compact || sThink) return; endStep(ctx, s1); sThink = addStep(ctx, { label: 'Thinking', detail: model.name }); },
     onInfo: (label, detail) => { if (!o.compact && s1.status === 'running') { s1.label = label; s1.detail = detail; renderMsg(chat, msg); } },
     onModel: label => { msg.modelLabel = label; if (sThink && sThink.status === 'running') sThink.detail = label; renderMsg(chat, msg); },
     onNotice: text => { const n = addStep(ctx, { label: 'Switched model', detail: text }); endStep(ctx, n); }
@@ -1349,14 +1563,115 @@ function outputCardHTML(m) {
   const meta = o.kind === 'slides' ? plural(o.n, 'slide') : o.kind === 'sheet' ? plural(o.n, 'row') + ' × ' + plural(o.cols, 'column')
     : (o.pages > 1 ? 'about ' + o.pages + ' pages · ' : '') + o.words.toLocaleString() + ' words';
   const dl = (fmt, label, main) => '<button class="mini' + (main ? ' primary' : '') + '" data-act="out-dl" data-id="' + m.id + '" data-fmt="' + fmt + '">' + ic('download') + ' ' + label + '</button>';
-  const f = ASKED_FILE[o.file];
+  const f = ASKED_FILE[o.file], gmain = o.kind === 'sheet' && o.google && !f;
+  // A spreadsheet can also become a Google Sheet; when that's what they asked for, it's the main button.
+  const gs = o.kind === 'sheet' ? '<button class="mini' + (gmain ? ' primary' : '') + '" data-act="g-sheet" data-id="' + m.id + '">' + ic('table') + ' Google Sheets</button>' : '';
+  if (gs && googleOn()) GG.preload();
   // Asked for one file (a PDF, say): that download is the main button and the only one.
-  const buttons = f ? dl(f[0], f[1], true) + '<button class="mini" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>'
-    : '<button class="mini primary" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>' + dl('office', k[2]) + (o.kind === 'sheet' ? dl('csv', 'CSV') : dl('pdf', 'PDF')) +
-      (m.paper && m.paper.outline ? dl('latex', 'LaTeX') : '');
+  const buttons = f ? dl(f[0], f[1], true) + '<button class="mini" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>' + gs
+    : (gmain ? gs : '') + '<button class="mini' + (gmain ? '' : ' primary') + '" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open</button>' + dl('office', k[2]) + (o.kind === 'sheet' ? dl('csv', 'CSV') : dl('pdf', 'PDF')) +
+      (m.paper && m.paper.outline ? dl('latex', 'LaTeX') : '') + (gmain ? '' : gs);
   const kindName = m.paper ? 'Paper' : f && !(o.kind === 'slides' && o.file === 'pdf') ? f[2] : f ? 'Slides · PDF' : k[1];
   return '<div class="outcard"><span class="oc-ic">' + ic(k[0]) + '</span><div class="oc-t"><b>' + esc(o.title) + '</b><small>' + esc(kindName) + ' · ' + esc(meta) + '</small></div>' +
-    '<div class="oc-act">' + buttons + '</div></div>';
+    '<div class="oc-act">' + buttons + '</div></div>' + (m.google && m.google.sheet ? googleMadeHTML([['Open the Google Sheet', m.google.sheet.url]]) : '');
+}
+// ---- Google Forms and Sheets (engine/google.js, engine/gforms.js). With the server's GOOGLE_CLIENT_ID the person
+// signs in with Google and the file is made in their own Drive; without it (or in the desktop app, where Google's
+// sign-in window can't open) Forge gives the no-setup way: an Apps Script for forms, an Excel file for sheets.
+const googleOn = () => !!catalog.google_client_id && !DK.enabled;
+let gDlg = {};   // what the Google dialog on screen is about: {script, sheet, fallback}
+function formCardHTML(m) {
+  const f = m.form, on = googleOn();
+  if (on) GG.preload();
+  const buttons = (on ? '<button class="mini primary" data-act="g-form" data-id="' + m.id + '">' + ic('list') + ' Create Google Form</button>' : '') +
+    '<button class="mini' + (on ? '' : ' primary') + '" data-act="g-script" data-id="' + m.id + '">' + ic(on ? 'code' : 'list') + (on ? ' Apps Script' : ' Make it in Google Forms') + '</button>' +
+    '<button class="mini ghost" data-act="g-copy-form" data-id="' + m.id + '">' + ic('copy') + ' Copy</button>';
+  return '<div class="outcard"><span class="oc-ic">' + ic('list') + '</span><div class="oc-t"><b>' + esc(f.title) + '</b><small>Form · ' + esc(plural(f.questions.length, 'question')) + '</small></div>' +
+    '<div class="oc-act">' + buttons + '</div></div>' +
+    (m.google && m.google.form ? googleMadeHTML([['Open the form to share', m.google.form.url], ['Edit in Google Forms', m.google.form.editUrl]]) : '');
+}
+function googleMadeHTML(links) {
+  return '<div class="g-made">' + ic('check') + '<span>Made in your Google Drive:</span>' +
+    links.map(l => '<a href="' + esc(l[1]) + '" target="_blank" rel="noopener">' + esc(l[0]) + ' ' + ic('external') + '</a>').join('') + '</div>';
+}
+function googleDialog(title, sub, body, state) {
+  modalKind = 'google'; gDlg = state || {};
+  $('#shareTitle').textContent = title;
+  $('#shareSub').textContent = sub || '';
+  $('#shareBody').innerHTML = '<div class="g-dlg">' + body + '</div>';
+  $('#shareModal').classList.add('open');
+  const b = $('#shareBody .btn.primary'); if (b) b.focus();
+}
+const gLink = (url, label, primary) => '<a class="btn' + (primary ? ' primary' : '') + '" href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(label) + ' ' + ic('external') + '</a>';
+// The button shows it's working; a failure says why, with the no-setup way one click away. While Google's sign-in
+// window is open the button stays pressable: pressing it again starts a fresh sign-in (the window may have been
+// closed without the page being told).
+const gRuns = {};
+async function googleRun(btn, label, work, fallback) {
+  if (btn.disabled) return;
+  const key = btn.dataset.act + ':' + (btn.dataset.id || ''), run = gRuns[key] = (gRuns[key] || 0) + 1;
+  const cur = () => $('[data-act="' + btn.dataset.act + '"]' + (btn.dataset.id ? '[data-id="' + btn.dataset.id + '"]' : '')) || btn;
+  const show = (html, off) => { const b = cur(); b.innerHTML = html; b.disabled = !!off; };
+  const before = btn.innerHTML;
+  try {
+    if (!GG.signedIn(catalog.google_client_id)) {
+      show('<span class="spin"></span> Waiting for Google sign-in…');
+      await GG.signIn(catalog.google_client_id);
+      if (run !== gRuns[key]) return;
+    }
+    show('<span class="spin"></span> ' + esc(label), true);
+    await work();
+  } catch (e) {
+    if (e && e.kind === 'superseded') return;   // pressed again: the newer run carries on
+    const msg = (e && e.message) || String(e);
+    if (e && e.kind === 'signin' && /cancelled|closed|didn't finish/.test(msg)) toast(msg, 3500);
+    else googleDialog('Couldn\'t make it in Google', '', '<p class="g-err">' + ic('alert') + '<span>' + esc(msg) + '</span></p>' +
+      '<p>You can still make it the no-setup way, by hand in your own Google account.</p>' +
+      '<div class="g-act"><button class="btn primary" data-act="g-fallback">Use the no-setup way</button><button class="btn" data-act="close-share">Close</button></div>', { fallback: fallback });
+  } finally {
+    if (run === gRuns[key]) show(before, false);
+  }
+}
+function googleSheet(chat, sheet, btn, m) {
+  if (!sheet) return;
+  if (!googleOn()) { sheetImportDialog(sheet); return; }
+  googleRun(btn, 'Making the Google Sheet…', async () => {
+    const r = await GG.createSheet(catalog.google_client_id, sheetForExport(sheet, 2));
+    if (m) { m.google = Object.assign({}, m.google, { sheet: { url: r.url, at: Date.now() } }); renderMsg(chat, m); }
+    else { sheet.google = r.url; if (isCur(chat)) renderWorkspace(); }
+    scheduleSave();
+    googleDialog('Your Google Sheet is ready', '', '<p><b>' + esc(sheet.title || 'Spreadsheet') + '</b> is now a Google Sheet in your Google Drive. Only you can see it until you share it from Google Sheets.</p>' +
+      '<div class="g-act">' + gLink(r.url, 'Open the Google Sheet', true) + '</div>');
+  }, () => sheetImportDialog(sheet));
+}
+function googleForm(chat, m, btn) {
+  if (!googleOn()) { formScriptDialog(m.form); return; }
+  googleRun(btn, 'Making the Google Form…', async () => {
+    const r = await GG.createForm(catalog.google_client_id, m.form);
+    m.google = Object.assign({}, m.google, { form: { url: r.url, editUrl: r.editUrl, at: Date.now() } });
+    renderMsg(chat, m); scheduleSave();
+    googleDialog('Your Google Form is ready', '', '<p><b>' + esc(m.form.title) + '</b> is now a Google Form in your Google Drive, with ' + esc(plural(m.form.questions.length, 'question')) + '. ' +
+      'Send the share link to the people who should fill it in. Their answers collect in Google Forms (the Responses tab), where you can also link a Google Sheet.</p>' +
+      '<div class="g-act">' + gLink(r.url, 'Open the form to share', true) + gLink(r.editUrl, 'Edit in Google Forms') + '</div>');
+  }, () => formScriptDialog(m.form));
+}
+function formScriptDialog(form) {
+  const script = GF.appsScript(form);
+  googleDialog('Make “' + shorten(form.title, 40) + '” in Google Forms', 'No setup needed: a short script makes the form in your own Google account.',
+    '<ol class="g-steps"><li>Press <b>Copy the script</b>.</li>' +
+    '<li>Press <b>Open Apps Script</b> (sign in to Google if asked). Delete what\'s in the editor and paste.</li>' +
+    '<li>Press <b>Run</b>. Google asks to let the script make forms in your account: allow it. Google may say it hasn\'t verified the app: it\'s your own script, so choose <b>Advanced</b>, then <b>Go to</b> the project.</li>' +
+    '<li>Open the <b>Execution log</b> at the bottom: it has the link to share and the link to edit.</li></ol>' +
+    '<pre class="g-script">' + esc(script) + '</pre>' +
+    '<div class="g-act"><button class="btn primary" data-act="g-copy-script">' + ic('copy') + ' Copy the script</button>' + gLink('https://script.new', 'Open Apps Script') + '</div>' +
+    '<p class="g-note">The script runs in your Google account, not in Forge, and only makes this one form.</p>', { script: script });
+}
+function sheetImportDialog(sheet) {
+  googleDialog('Open “' + shorten(sheet.title || 'Spreadsheet', 40) + '” in Google Sheets', 'Google sign-in isn\'t set up on this Forge, so it goes as a file.',
+    '<ol class="g-steps"><li>Press <b>Download the Excel file</b>.</li>' +
+    '<li>Press <b>Open Google Sheets</b>, then the folder icon (<b>Open a file</b>), <b>Upload</b>, and pick the file.</li>' +
+    '<li>In Google Sheets, <b>File → Save as Google Sheets</b> makes it a real Google Sheet.</li></ol>' +
+    '<div class="g-act"><button class="btn primary" data-act="g-dl-xlsx">' + ic('download') + ' Download the Excel file</button>' + gLink('https://docs.google.com/spreadsheets/', 'Open Google Sheets') + '</div>', { sheet: sheet });
 }
 function outputOf(chat, m) {
   const ws = chat.ws, o = m.output;
@@ -1452,7 +1767,7 @@ function docDocument(doc) {
 // FILE drafts show live in the editor and are saved when their block closes.
 const TEMPLATE_NAMES = { static: 'HTML, CSS and JavaScript', 'react-express-sqlite': 'React + Express + SQLite', 'html-fastapi-sqlite': 'HTML + FastAPI + SQLite', 'react-express-postgres': 'React + Express + Postgres' };
 const MAX_FIX = 3;   // automatic fix rounds per step (section 8.3)
-const PV = { ready: false, building: false, bundled: false, started: false };
+const PV = { ready: false, building: false, bundled: false, started: false, testing: false };
 let templatesP = null;
 let interruptedRuns = [];
 const loadTemplates = () => templatesP || (templatesP = import('./engine/templates.gen.js').then(m => m.default));
@@ -1591,7 +1906,7 @@ async function agentTurn(ctx, o) {
     failures.push({ path: p || 'the files you meant to change', reason: 'no_blocks' });
     endStep(ctx, addStep(ctx, { label: 'The answer was code with no file around it', detail: 'Nothing saved' + (p ? ' · it belongs in ' + p : '') + ' · asking again' }), 'error');
   }
-  if (wait.status === 'running') { wait.detail = Object.keys(segSteps).length ? '' : 'No file changes in this answer'; endStep(ctx, wait); }
+  if (wait.status === 'running') { wait.detail = Object.keys(segSteps).length || o.expectChange === false ? '' : 'No file changes in this answer'; endStep(ctx, wait); }
   ws.drafts = {};
   return { text: res.text, prose: parsed ? parsed.prose : '', changed: changed, failures: failures, usage: res.usage, waitStep: wait };
 }
@@ -1743,10 +2058,17 @@ async function runBuild(ctx) {
   const make = (req, recent) => handoff({ goal: r.goal, brief: true, template: r.template, files: ws.files, plan: planFor(r), request: req, recent: recent });
   keepKit(ws, r.design);
   const fin = await finalChecks(ctx, { system: fixSystem(kitOpts(ctx)), make: make, runId: r.server ? r.id : undefined });
+  if (fin.previewErrors && !fin.previewErrors.length) {
+    const tried = await testInPreview(ctx, { system: fixSystem(kitOpts(ctx)), make: make, runId: r.server ? r.id : undefined, goal: r.goal });
+    if (tried) fin.tested = tried.text;
+  }
   const tests = await deskTests(ctx, { system: fixSystem(kitOpts(ctx)), make: make, runId: r.server ? r.id : undefined });
   if (tests) fin.note = tests.text + (fin.note ? ' ' + fin.note : '');
+  const ran = await deskApp(ctx, { system: fixSystem(kitOpts(ctx)), make: make, runId: r.server ? r.id : undefined });
+  if (ran) fin.note = ran.text + (fin.note ? ' ' + fin.note : '');
   fin.look = await reviewLook(ctx, { make: make, runId: r.server ? r.id : undefined });
   if (fin.look && fin.look.note) fin.note = (fin.note ? fin.note + ' ' : '') + fin.look.note;
+  if (fin.previewErrors && !fin.previewErrors.length && !(fin.look && fin.look.reverted)) await keepResultShot(ctx);
   r.status = 'done';
   serverRun(r, () => hooks.api.patchRun(r.id, { status: 'done', current_step: r.steps.length }));
   m.summary = runSummary(r, fin, hasKit(ws.files), ctx);
@@ -1787,7 +2109,9 @@ async function runStepAt(ctx, r, i, resumed) {
   r.current = i; st.status = 'running'; st.error = null; st.note = null; ws.drafts = {};
   renderMsg(chat, m); scheduleSave();
   serverRun(r, () => hooks.api.patchRun(r.id, { status: 'running', current_step: i }).then(() => hooks.api.patchStep(r.id, i, { status: 'running' })));
+  if (st.comment && !st.noteSent) { st.noteUsed = true; st.noteLater = false; }   // later notes on it are changes for after the build
   const extra = [resumed ? 'Resumed after a pause. Unfinished work on this step was thrown away, so do the whole step.' : '',
+    st.comment && !st.noteSent ? 'The person added a note to this step. Follow it: ' + st.comment : '',
     st.parts ? 'This is the whole site in one answer: write every file complete (index.html, style.css and app.js), so every class, id and script matches. It covers:\n' + st.parts.map(x => '- ' + x).join('\n') : ''].filter(Boolean).join('\n');
   const res = await turnWithRetries(ctx, {
     system: stepSystem(Object.assign({ preview: r.template !== 'static' }, kitOpts(ctx))),
@@ -1821,15 +2145,19 @@ function keepKit(ws, design) {
 async function designLook(ctx, r) {
   const chat = ctx.chat, ws = chat.ws, tier = tierOf(ctx);
   const st = addStep(ctx, { label: 'Designer · Picking the look', detail: 'Theme, fonts and layout' });
+  // Design research (UI UX Pro Max data): what fits this kind of app, for the designer to use.
+  const brief = await designBrief(r.goal);
+  if (brief) { st.detail = 'Theme, fonts and layout · researched as ' + brief.product; renderMsg(chat, ctx.msg); }
   let design = defaultDesign(r.goal);
   try {
-    const res = await streamModel(ctx, { system: designSystem({ tier: tier }), prompt: designPrompt(r.goal, r.steps), runId: r.server ? r.id : undefined,
+    const res = await streamModel(ctx, { system: designSystem({ tier: tier, fonts: briefFonts(brief) }), prompt: designPrompt(r.goal, r.steps, researchPrompt(brief, tier)), runId: r.server ? r.id : undefined,
       onInfo: (label, detail) => { st.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, ctx.msg); }, onDelta: () => {} });
     design = parseDesign(res.text, r.goal);
   } catch (e) {
     if (e === CANCEL || ctx.cancelled) throw e;
     // A failed designer answer is not worth stopping for: the steps meet the same error if it lasts.
   }
+  design = withResearch(design, brief, !design.fromModel);
   ctx.check();
   const k = kitPaths(ws.files);
   if (k) ws.files[k.theme] = themeCss(design);
@@ -1838,7 +2166,7 @@ async function designLook(ctx, r) {
   keepKit(ws, design);
   r.design = design; r.designed = true;
   const t = THEMES[design.theme];
-  st.detail = t.name + ' theme · ' + design.heading + (design.body !== design.heading ? ' and ' + design.body : '') + (design.fromModel ? '' : ' · picked by Forge');
+  st.detail = t.name + ' theme · ' + design.heading + (design.body !== design.heading ? ' and ' + design.body : '') + (design.fromModel ? '' : ' · picked by Forge') + (brief ? ' · researched as ' + brief.product : '');
   endStep(ctx, st);
   scheduleSave();
 }
@@ -1848,7 +2176,8 @@ function lookFiles(files) {
 }
 async function collectAudit(ctx) {
   const chat = ctx.chat, ws = chat.ws;
-  if (!isCur(chat)) return null;
+  if (!isCur(chat)) { const b = await bgOpen(ctx, true); return b ? b.audit : null; }
+  ctx.pvBg = false;
   ws.pvAudit = null;
   ws.previewKey++;
   setTab(chat, 'preview');
@@ -1875,8 +2204,8 @@ function canLook(ctx) {
 }
 /** A screenshot of the preview as a JPEG data URL ({ url, width, height }), or null. */
 function takeShot(ctx) {
-  const chat = ctx.chat, ws = chat.ws, f = $('#pv');
-  if (!isCur(chat) || ws.tab !== 'preview' || !f || !f.contentWindow) return Promise.resolve(null);
+  const f = checkFrame(ctx);
+  if (!f) return Promise.resolve(null);
   const id = 'shot-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   return new Promise(resolve => {
     let timer = null;
@@ -1884,7 +2213,7 @@ function takeShot(ctx) {
       const d = e.data;
       if (!d || d.forgePreview !== 1 || d.type !== 'shot' || d.id !== id || e.source !== f.contentWindow) return;
       const ok = typeof d.url === 'string' && /^data:image\/(jpeg|png|webp);base64,/.test(d.url) && d.url.length < 2700000;
-      done(ok ? { url: d.url, width: +d.width || 0, height: +d.height || 0 } : null);
+      done(ok ? { url: d.url, width: +d.width || 0, height: +d.height || 0, map: Array.isArray(d.map) ? d.map.slice(0, 700) : [] } : null);
     };
     const done = v => { window.removeEventListener('message', on); clearTimeout(timer); resolve(v); };
     window.addEventListener('message', on);
@@ -1944,7 +2273,8 @@ async function reviewLook(ctx, o) {
     const before = { files: Object.assign({}, ws.files), order: ws.order.slice() };
     const checksBefore = runChecks(ws.files).length, errsBefore = previewErrorTexts(ws).length;
     const res = await turnWithRetries(ctx, { system: reviewSystem({ tier: tier }), label: 'Reviewer · Polishing the look', runId: o.runId, polish: true,
-      prompt: o.make(reviewPrompt(findings, { tier: tier }), lookFiles(ws.files)), retry: o.make, request: reviewPrompt(findings, { tier: tier }) });
+      // It has findings to fix: an answer that only says it polished is asked for the files again.
+      prompt: o.make(reviewPrompt(findings, { tier: tier }), lookFiles(ws.files)), retry: o.make, request: reviewPrompt(findings, { tier: tier }), expectChange: true });
     keepKit(ws, ctx.msg.run && ctx.msg.run.design);
     if (!res.changed.length) return { findings: findings, looked: !!seen };
     const errs = await collectPreviewErrors(ctx);
@@ -1957,7 +2287,8 @@ async function reviewLook(ctx, o) {
     return { findings: findings, polished: true, looked: !!seen };
   } catch (e) {
     ws.drafts = {};
-    if (st.status === 'running') endStep(ctx, st, 'stopped');
+    ctx.msg.steps.forEach(x => { if (x.status === 'running') x.status = 'stopped'; });   // its fix steps too
+    renderMsg(ctx.chat, ctx.msg);
     if (e === CANCEL || ctx.cancelled) return { note: 'You stopped the look review.' };
     const p = pauseFrom(e, { text: '' });
     if (!p) throw e;
@@ -1985,17 +2316,25 @@ function failStep(ctx, r, i, e) {
 }
 // Checks before handover, then the browser preview. Each gets up to MAX_FIX fix rounds.
 async function finalChecks(ctx, o) {
-  const ws = ctx.chat.ws, out = { problems: [], previewErrors: null, note: '' };
-  try {
-    out.problems = await checkAndFix(ctx, o);
-    out.previewErrors = await previewAndFix(ctx, o);
-  } catch (e) {
+  const ws = ctx.chat.ws, out = { problems: [], previewErrors: null, note: '', stopped: false, checked: false };
+  // A stop ends the checks. A model that stops answering in a fix round doesn't: the preview check still runs, so the
+  // summary says what is wrong instead of skipping it. Nothing is left spinning either way.
+  const early = e => {
     ws.drafts = {};
-    if (e === CANCEL || ctx.cancelled) { out.note = 'You stopped the final checks.'; return out; }
+    ctx.msg.steps.forEach(s => { if (s.status === 'running') s.status = 'stopped'; });
+    renderMsg(ctx.chat, ctx.msg);
+    out.stopped = true;
+    if (e === CANCEL || ctx.cancelled) { out.note = 'You stopped the final checks.'; return true; }
     const p = pauseFrom(e, { text: '' });
     if (!p) throw e;
-    out.note = 'The final checks stopped early: ' + p.message;
+    if (!out.note) out.note = 'The final checks stopped early: ' + p.message;
+    return false;
+  };
+  try { out.problems = await checkAndFix(ctx, o); out.checked = true; } catch (e) {
+    if (ws.checks) { out.problems = ws.checks.problems; out.checked = true; }   // checkAndFix ran the checks again before stopping
+    if (early(e)) return out;
   }
+  try { out.previewErrors = await previewAndFix(ctx, o); } catch (e) { if (early(e)) return out; }
   return out;
 }
 // Desktop app (plan 9.4): run the project's tests with the user's OK, fix what fails and run
@@ -2016,23 +2355,154 @@ async function deskTests(ctx, o) {
     return { ok: false, text: 'The tests stopped early: ' + p.message };
   }
 }
+// Desktop app: install what the app needs, start it, check its page and API routes and its output,
+// fix what fails and run it again (3 rounds). Returns { ok, text } or null when there is no app to run.
+async function deskApp(ctx, o) {
+  if (!DK.enabled || ctx.cancelled || !DK.agent.appLoop) return null;
+  try {
+    return await DK.agent.appLoop(ctx.chat, deskHelpers(ctx, {
+      fix: (req, label) => turnWithRetries(ctx, { system: o.system, label: label, runId: o.runId, prompt: o.make(req, []), retry: o.make, request: req, mustChange: true })
+    }));
+  } catch (e) {
+    ctx.chat.ws.drafts = {};
+    ctx.msg.steps.forEach(s => { if (s.status === 'running') s.status = 'stopped'; });
+    if (e === CANCEL || ctx.cancelled) return { ok: false, text: 'You stopped the app check.' };
+    const p = pauseFrom(e, { text: '' });
+    if (!p) throw e;
+    return { ok: false, text: 'The app check stopped early: ' + p.message };
+  }
+}
+// Did this change touch code the app runs (not only docs)?
+const RUNS_CODE = p => !/\.(?:md|txt)$/i.test(p) && !/^(?:FORGE|DESIGN)\.md$/.test(p) && !/(^|\/)\.env\.example$/.test(p);
 async function checkAndFix(ctx, o) {
   const ws = ctx.chat.ws;
   const st = addStep(ctx, { label: 'Checking the project', detail: 'imports, packages, ports, .env.example and README' });
   let problems = runChecks(ws.files);
   const found = problems.length;
-  for (let round = 1; problems.length && round <= MAX_FIX; round++) {
-    st.detail = plural(problems.length, 'problem') + ' found · fix round ' + round + ' of ' + MAX_FIX;
-    renderMsg(ctx.chat, ctx.msg);
-    await turnWithRetries(ctx, { system: o.system, label: 'Fixing what the checks found', runId: o.runId,
-      prompt: o.make(checksPrompt(problems), problems.map(p => p.file).filter(Boolean)), retry: o.make, request: checksPrompt(problems), mustChange: true });
+  try {
+    for (let round = 1; problems.length && round <= MAX_FIX; round++) {
+      st.detail = plural(problems.length, 'problem') + ' found · fix round ' + round + ' of ' + MAX_FIX;
+      renderMsg(ctx.chat, ctx.msg);
+      await turnWithRetries(ctx, { system: o.system, label: 'Fixing what the checks found', runId: o.runId,
+        prompt: o.make(checksPrompt(problems), problems.map(p => p.file).filter(Boolean)), retry: o.make, request: checksPrompt(problems), mustChange: true });
+      problems = runChecks(ws.files);
+    }
+  } catch (e) {
+    // The fix stopped (a stop, or the model stopped answering): say how things stand, then let the caller decide.
     problems = runChecks(ws.files);
+    ws.checks = { at: Date.now(), problems: problems };
+    st.detail = (problems.length ? plural(problems.length, 'problem') + ' left' : 'All checks pass') + ' · the fixing stopped early';
+    endStep(ctx, st, problems.length ? 'error' : 'stopped');
+    throw e;
   }
   ws.checks = { at: Date.now(), problems: problems };
   // The fixes show as steps under this one, so say what happened, not just "passed".
   st.detail = problems.length ? plural(problems.length, 'problem') + ' left · see the Run tab' : found ? plural(found, 'problem') + ' found and fixed · all checks pass now' : 'All checks passed';
   endStep(ctx, st, problems.length ? 'error' : 'done');
   return problems;
+}
+// ---------------------------------------------------------------- Tester: tries the app in the preview
+/** Ask the preview's test runner (engine/runner.js) something: its answer, or null after `ms` or a stop. */
+function askPreview(ctx, ask, type, ms) {
+  const f = checkFrame(ctx);
+  if (!f) return Promise.resolve(null);
+  const id = type + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  return new Promise(resolve => {
+    let timer = null;
+    const on = e => {
+      const d = e.data;
+      if (!d || d.forgePreview !== 1 || d.type !== type || d.id !== id || e.source !== f.contentWindow) return;
+      done(d);
+    };
+    const done = v => { window.removeEventListener('message', on); ctx.ac.signal.removeEventListener('abort', stop); clearTimeout(timer); resolve(v); };
+    const stop = () => done(null);
+    window.addEventListener('message', on);
+    ctx.ac.signal.addEventListener('abort', stop);
+    timer = setTimeout(stop, ms);
+    f.contentWindow.postMessage(Object.assign({ [type === 'outline' ? 'forgeOutline' : 'forgeTest']: id }, ask), '*');
+  });
+}
+/** Run the checks in a fresh preview: the results, or null when the preview did not answer. */
+async function runChecksInPreview(ctx, tests) {
+  const errors = await collectPreviewErrors(ctx);   // a reload: every round starts from the same data
+  ctx.check();
+  if (errors == null) return { skip: 'the preview was not on screen' };
+  if (errors.length) return { skip: 'the preview shows ' + plural(errors.length, 'error') };
+  const steps = tests.reduce((n, t) => n + t.steps.length, 0);
+  const ans = await askPreview(ctx, { tests: tests }, 'test', 15000 + steps * 5000);
+  ctx.check();
+  if (!ans || !Array.isArray(ans.results) || ans.results.length !== tests.length) return { skip: 'the preview did not answer' + (ans && ans.error ? ': ' + ans.error : '') };
+  return { results: ans.results.map(r => ({ ok: !!(r && r.ok), steps: Array.isArray(r && r.steps) ? r.steps.map(x => ({ ok: !!(x && x.ok), why: String((x && x.why) || '').slice(0, 400) })) : [],
+    errors: Array.isArray(r && r.errors) ? r.errors.map(x => String(x).slice(0, 300)) : [], page: String((r && r.page) || '').slice(0, 700) })) };
+}
+// The tester (like Antigravity's browser agent): a model writes a few checks of the main features as a person
+// would do them, Forge does them in the preview, and what fails is fixed and tried again (2 rounds). What the
+// checks add to the app is never kept. Returns { ok, text } or null when there was nothing to try.
+async function testInPreview(ctx, o) {
+  const chat = ctx.chat, ws = chat.ws, msg = ctx.msg;
+  if (ctx.cancelled || !findEntry(ws.files)) return null;
+  const st = addStep(ctx, { label: 'Tester · Trying the app in the preview', detail: 'Reading the page' });
+  const skip = why => { st.detail = 'Skipped: ' + why; endStep(ctx, st); return null; };
+  PV.testing = true;
+  try {
+    const errors = await collectPreviewErrors(ctx);
+    ctx.check();
+    if (errors == null) return skip('the preview was not on screen');
+    if (errors.length) return skip('the preview shows errors');
+    const ans = await askPreview(ctx, {}, 'outline', 6000);
+    ctx.check();
+    const outline = ans && ans.outline;
+    if (!canTest(outline)) return skip(outline ? 'nothing on the page to try' : 'the preview did not answer');
+    st.detail = 'Writing the checks'; renderMsg(chat, msg);
+    let text = '';
+    try {
+      const res = await streamModel(ctx, { system: testerSystem(), runId: o.runId,
+        prompt: testerPrompt({ goal: o.goal, focus: o.focus, outline: outline, code: screenCode(ws.files, tierOf(ctx) === 'small' ? 5000 : 9000) }),
+        onInfo: (label, detail) => { st.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, msg); }, onDelta: () => {} });
+      text = res.text;
+    } catch (e) {
+      if (e === CANCEL || ctx.cancelled) throw e;
+      return skip('the model could not write checks (' + String((e && e.message) || e).slice(0, 120) + ')');
+    }
+    const tests = parseTests(text);
+    if (!tests.length) return skip('the tester wrote no checks Forge could run');
+    let fixes = 0, step = st, results = null, note = '';
+    for (let round = 0; ; round++) {
+      step.detail = 'Running ' + plural(tests.length, 'check') + ': ' + tests.map(t => t.name).join('; ');
+      renderMsg(chat, msg);
+      const ran = await runChecksInPreview(ctx, tests);
+      if (ran.skip) { if (!results) return skip(ran.skip); note = ' The last run stopped: ' + ran.skip + '.'; endStep(ctx, step, 'error'); break; }
+      results = ran.results;
+      const passed = results.filter(r => r.ok).length;
+      step.detail = passed + ' of ' + plural(tests.length, 'check') + ' passed' + (passed < tests.length ? ': ' + tests.filter((t, i) => !results[i].ok).map(t => t.name).join('; ') + ' failed' : '');
+      endStep(ctx, step, passed < tests.length ? 'error' : undefined);
+      if (passed === tests.length || round >= TEST_FIX_ROUNDS) break;
+      const req = testFixPrompt(tests, results);
+      const fx = await turnWithRetries(ctx, { system: o.system, label: 'Fixing what the tester found · round ' + (round + 1) + ' of ' + TEST_FIX_ROUNDS, runId: o.runId,
+        prompt: o.make(req, lookFiles(ws.files)), retry: o.make, request: req, expectChange: null });
+      ctx.check();
+      if (!fx.changed.length) { note = ' The builder found nothing to fix: it says the failing check expected something the app does differently.'; break; }
+      fixes++;
+      // The fix can break the page: its errors are fixed first, like after any change.
+      const errs = await previewAndFix(ctx, o);
+      if (errs == null) { note = ' The checks were not run again: the preview was not on screen.'; break; }
+      if (errs.length) { note = ' The fix left ' + plural(errs.length, 'error') + ' in the preview, so the checks were not run again.'; break; }
+      step = addStep(ctx, { label: 'Tester · Trying the app again', detail: 'Reloading the preview' });
+    }
+    const ok = results.every(r => r.ok);
+    return { ok: ok, text: testSummary(tests, results, { fixes: fixes }) + note };
+  } catch (e) {
+    ws.drafts = {};
+    msg.steps.forEach(x => { if (x.status === 'running') x.status = 'stopped'; });
+    if (e === CANCEL || ctx.cancelled) return { ok: false, text: 'You stopped the tester.' };
+    const p = pauseFrom(e, { text: '' });
+    if (!p) throw e;
+    return { ok: false, text: 'The tester stopped early: ' + p.message };
+  } finally {
+    PV.testing = false;
+    // Show the app again with the person's own data, not what the checks added.
+    if (isCur(chat) && ws.tab === 'preview') { ws.previewKey++; renderWorkspace(); }
+  }
 }
 async function previewAndFix(ctx, o) {
   const chat = ctx.chat, ws = chat.ws;
@@ -2052,7 +2522,8 @@ async function previewAndFix(ctx, o) {
 }
 async function collectPreviewErrors(ctx) {
   const chat = ctx.chat, ws = chat.ws;
-  if (!isCur(chat)) return null;
+  if (!isCur(chat)) return bgErrors(ctx);
+  ctx.pvBg = false;
   ws.previewKey++;
   setTab(chat, 'preview');
   const t0 = Date.now();
@@ -2061,7 +2532,7 @@ async function collectPreviewErrors(ctx) {
   // React preview can take a while: Forge downloads React (up to 20 s), then the app starts (the watcher waits 40 s).
   for (;;) {
     await ctx.wait(150);
-    if (!isCur(chat) || ws.tab !== 'preview') return null;
+    if (!isCur(chat) || ws.tab !== 'preview') return bgErrors(ctx);   // the person looked elsewhere: check out of sight
     if (ws.pvWatched) { await ctx.wait(150); break; }
     const el = Date.now() - t0;
     if (PV.building) { if (el > 60000) break; continue; }
@@ -2081,8 +2552,10 @@ function runSummary(r, fin, kit, ctx) {
   if (!files.size) return out.concat('', 'The model didn\'t write any project files that Forge could read, so there is nothing new to preview. ' +
     'Try again, or pick a stronger coding model in the model menu (for example a larger Qwen Coder, DeepSeek or Llama model).').join('\n');
   if (fin.problems && fin.problems.length) out.push('', plural(fin.problems.length, 'check') + ' still ' + (fin.problems.length === 1 ? 'fails' : 'fail') + ': ' + fin.problems.slice(0, 3).map(p => (p.file ? '`' + p.file + '` ' : '') + p.message).join(' · ') + ' See the **Run** tab.');
-  else out.push('', 'All checks passed: imports, packages, ports, `.env.example`, README commands' + (kit ? ' and CSS class names.' : '.'));
+  else if (fin.checked === false) out.push('', 'The checks did not finish, so nothing is confirmed yet. Press **Run checks** in the **Run** tab to run them again.');
+  else out.push('', 'All checks passed: imports, packages, ports, `.env.example`, README commands, element IDs' + (kit ? ' and CSS class names.' : '.'));
   if (fin.previewErrors && fin.previewErrors.length) out.push('', 'The preview still shows ' + plural(fin.previewErrors.length, 'error') + '. Open the **Preview** tab to see ' + (fin.previewErrors.length === 1 ? 'it' : 'them') + '.');
+  if (fin.tested) out.push('', fin.tested);
   if (r.design && THEMES[r.design.theme]) {
     const lk = fin.look || {};
     out.push('', 'Look: the **' + THEMES[r.design.theme].name + '** theme with ' + r.design.heading + '. ' +
@@ -2095,6 +2568,9 @@ function runSummary(r, fin, kit, ctx) {
   const small = ctx && ctx.model && ctx.model.mode === 'platform' ? [...(ctx.usedModels || [])].filter(l => modelTier({}, l) === 'small') : [];
   if (small.length && !isSmallForCode(ctx.model)) out.push('', 'Some of it was written by ' + small.join(' and ') + ', a small model, because the bigger Forge Cloud models were busy. ' +
     'If it looks plain, ask for a polish later, or pick a bigger model in the menu.');
+  // My key: the chosen model was busy or out of quota for part of it, so the person's next models took over.
+  const mine = ctx && ctx.model && ctx.model.mode === 'byok' ? [...(ctx.usedModels || [])] : [];
+  if (mine.length > 1) out.push('', 'Your first model was busy or out of quota for part of it, so your ' + (mine.length > 2 ? 'fallbacks ' : 'fallback ') + mine.slice(1).join(' and ') + ' wrote some of it.');
   out.push('', r.template === 'static' ? 'Try it in the **Preview** tab. **Download ZIP** gives you the files.'
     : 'The **Preview** tab shows the frontend only. To run the whole app, open the **Run** tab: download the ZIP and run the commands shown there.');
   return out.join('\n');
@@ -2109,9 +2585,11 @@ async function runEdit(ctx) {
   if (DK.enabled) { await DK.beforeChange(chat, (m.fix ? 'Fix: ' : 'Change: ') + String(m.request || '').split(/\r?\n/)[0].slice(0, 80)); ctx.check(); }
   const snapshot = { files: Object.assign({}, ws.files), order: ws.order.slice() };
   const goal = (chat.messages.find(x => x.role === 'user') || {}).text || m.request;
-  const make = (req, recent) => handoff({ goal: goal, files: ws.files, request: req, recent: recent });
+  const refs = m.refs || [], refPaths = refs.map(r => r.path).filter(p => ws.files[p] != null);
+  const question = !m.fix && asksForChange(m.request) === false;   // "what does this do?": an answer, no files
+  const make = (req, recent) => handoff({ goal: goal, files: ws.files, request: req, recent: Array.from(new Set((recent || []).concat(refPaths))), refs: refs });
   try {
-    const res = await turnWithRetries(ctx, { system: m.fix ? fixSystem(kitOpts(ctx)) : editSystem(kitOpts(ctx)), label: m.fix ? 'Fixing it' : 'Making the change', prompt: make(m.request, ws.active ? [ws.active] : []), retry: make, request: m.request, mustChange: !!m.fix, expectChange: m.fix ? undefined : asksForChange(m.request),
+    const res = await turnWithRetries(ctx, { system: m.fix ? fixSystem(kitOpts(ctx)) : editSystem(kitOpts(ctx)), label: m.fix ? 'Fixing it' : question ? 'Answering' : 'Making the change', prompt: make(m.request, ws.active ? [ws.active] : []), retry: make, request: m.request, mustChange: !!m.fix, expectChange: m.fix ? undefined : asksForChange(m.request),
       onText: t => { m.text = t; m.streaming = true; } });
     m.streaming = false; m.text = res.text;
     // Blocks in the answer that never reached the files, not even after asking again.
@@ -2119,7 +2597,7 @@ async function runEdit(ctx) {
     if (!res.changed.length) {
       m.note = res.failures.some(f => f.reason === 'said_done') ? 'Nothing was changed: the answer says the change is made, but the model wrote no files, even after being asked again. Try again, or pick another model.'
         : res.failures.some(f => f.reason === 'no_change' || f.reason === 'not_done') ? 'The model wrote no files, even after being asked again. Try again, or pick another model.'
-        : res.failures.length ? 'The change could not be applied to the files.' : 'No files were changed.';
+        : res.failures.length ? 'The change could not be applied to the files.' : question ? null : 'No files were changed.';
       renderMsg(chat, m); return;
     }
     if (res.failures.length) m.note = failureNote(res.failures);
@@ -2127,9 +2605,18 @@ async function runEdit(ctx) {
     const fin = await finalChecks(ctx, { system: fixSystem(kitOpts(ctx)), make: make });
     if (fin.problems.length) m.note = plural(fin.problems.length, 'check') + ' still ' + (fin.problems.length === 1 ? 'fails' : 'fail') + '. See the Run tab.';
     if (fin.note) m.note = (m.note ? m.note + ' ' : '') + fin.note;
+    // A change to what the app shows or does: the tester tries it in the preview, the change first.
+    if (fin.previewErrors && !fin.previewErrors.length && res.changed.some(p => !/^backend\//.test(p) && /\.(html|jsx?|tsx?|vue|svelte)$/.test(p))) {
+      const tried = await testInPreview(ctx, { system: fixSystem(kitOpts(ctx)), make: make, goal: goal, focus: m.request });
+      if (tried && tried.ok) m.checked = tried.text;
+      else if (tried) m.note = (m.note ? m.note + ' ' : '') + tried.text;
+    }
     const tests = await deskTests(ctx, { system: fixSystem(kitOpts(ctx)), make: make });
     if (tests && tests.ok) m.checked = tests.text;
     else if (tests) m.note = (m.note ? m.note + ' ' : '') + tests.text.replace(/`/g, '');
+    const ran = res.changed.some(RUNS_CODE) ? await deskApp(ctx, { system: fixSystem(kitOpts(ctx)), make: make }) : null;
+    if (ran && ran.ok) m.checked = (m.checked ? m.checked + ' ' : '') + ran.text;
+    else if (ran) m.note = (m.note ? m.note + ' ' : '') + ran.text.replace(/`/g, '');
     // A change to what the app shows gets the same look check as a build: the preview's audit, the code's
     // style checks and, with a model that can see, the art director. Only what they find is fixed.
     if (!m.fix && res.changed.some(p => !/^backend\//.test(p) && /\.(html|css|jsx?|tsx?|vue|svelte)$/.test(p))) {
@@ -2138,6 +2625,7 @@ async function runEdit(ctx) {
       else if (look && look.reverted) m.note = (m.note ? m.note + ' ' : '') + 'The reviewer\'s fix broke something, so it was undone.';
       else if (look && look.note) m.note = (m.note ? m.note + ' ' : '') + look.note;
     }
+    if (fin.previewErrors && !fin.previewErrors.length && res.changed.some(p => !/^backend\//.test(p) && /\.(html|css|jsx?|tsx?|vue|svelte)$/.test(p))) await keepResultShot(ctx);
   } catch (e) {
     m.streaming = false;
     ws.files = snapshot.files; ws.order = snapshot.order; ws.drafts = {};
@@ -2556,6 +3044,9 @@ function wakeTex() {
 function paperWarnings(P) {
   const V = VN.venueFor(P), found = IG.gateFindings(gateInput(P));
   const list = found.filter(f => f.level === 'suspected').concat(found.filter(f => f.level === 'confirmed'));
+  // Phrases still repeated across sections after the revisions: worth rewording by hand.
+  PA.repeatedPhrases(P.sections, P).slice(0, 3).forEach(r => list.push({ section: r.sections.slice(0, 2).join(', ') + (r.sections.length > 2 ? ' and ' + (r.sections.length - 2) + ' more' : ''),
+    problem: '"' + r.phrase + '" is repeated in ' + plural(r.paras, 'paragraph') + '. Reword it so the point is made once.' }));
   const pages = PA.pageEstimate(P, V, { ratio: pageRatio(V.id) });
   return { findings: list, pages: pages, total: PA.pageEstimate(P, V, { total: true, ratio: pageRatio(V.id) }), over: !!(V.pages && pages && pages > V.pages) };
 }
@@ -2589,6 +3080,8 @@ function paperInfoHTML(m) {
   if ((P.figures || []).length) bits.push(ic('chart') + '<span>' + plural(P.figures.length, 'figure') + ' drawn from your notes</span>');
   if (P.dropped) bits.push(ic('x') + '<span>Removed ' + plural(P.dropped, 'citation') + ' to papers not in the references</span>');
   let h = '<div class="paper-info">' + bits.map((b, i) => '<span class="pi' + (i === 0 && over ? ' warn' : '') + '">' + b + '</span>').join('') + '</div>';
+  // The test model writes the same placeholder sentences in every section; say so, so it isn't taken for a real paper.
+  if (m.model === 'forge:mock' || /Forge test model/.test(m.modelLabel || '')) h += '<div class="note">Written by the <b>Forge test model</b>: placeholder text that shows how Paper mode works, with the same sentences in every section. No AI wrote it. Pick a real model at the top and ask again for a real paper.</div>';
   if (over) h += '<div class="note">This is probably longer than ' + esc(V.name) + '\'s ' + V.pages + '-page limit. Ask for a shorter version, for example "Shorten the Related Work".</div>';
   const found = P.findings || [];
   if (found.length) {
@@ -2847,14 +3340,70 @@ function runCardHTML(chat, m) {
     const live = running && x.status === 'running';
     const icon = live ? '<span class="spin"></span>' : x.status === 'done' ? ic('check') : x.status === 'failed' ? ic('x') : '<span class="rc-num">' + (i + 1) + '</span>';
     return '<li class="rc-step ' + (live ? 'running' : x.status) + '"><span class="rc-ic">' + icon + '</span><div class="rc-body"><div class="rc-t">' + esc(x.title) + '</div>' +
+      noteHTML(chat, m, x, i) +
       (x.summary ? '<div class="rc-d">' + inlineMd(x.summary.replace(/<<<[^>\n]*>>>/g, '').trim()) + '</div>' : '') +
       (x.files && x.files.length ? '<div class="rc-files">' + x.files.slice(0, 6).map(p => '<button class="fchip sm" data-act="open-file" data-f="' + esc(p) + '" title="' + esc(p) + '">' + esc(p.split('/').pop()) + '</button>').join('') + (x.files.length > 6 ? '<span class="rc-more">+' + (x.files.length - 6) + '</span>' : '') + '</div>' : '') +
       (x.note ? '<div class="rc-d warn">' + esc(x.note) + '</div>' : '') + '</div></li>';
   }).join('') + '</ol>';
-  if (r.status === 'planning' && !running) h += '<div class="rc-actions"><button class="mini primary" data-act="run-approve" data-id="' + m.id + '">' + ic('play') + ' Approve and build</button><button class="mini" data-act="run-edit" data-id="' + m.id + '">' + ic('pen') + ' Edit plan</button><span class="rc-hint">Or type what to change and send it.</span></div>';
+  const noted = r.steps.filter(x => x.comment).length;
+  if (r.status === 'planning' && !running) h += '<div class="rc-actions"><button class="mini primary" data-act="run-approve" data-id="' + m.id + '">' + ic('play') + ' Approve and build</button>' +
+    (noted ? '<button class="mini" data-act="run-revise" data-id="' + m.id + '" title="Make a new plan that follows your notes">' + ic('refresh') + ' Revise the plan (' + plural(noted, 'note') + ')</button>' : '') +
+    '<button class="mini" data-act="run-edit" data-id="' + m.id + '">' + ic('pen') + ' Edit plan</button><span class="rc-hint">' +
+    (noted ? 'Notes go with their steps when you approve. Revise the plan to change the steps first.' : 'Add a note to any step, or type what to change and send it.') + '</span></div>';
   else if (!running && ['paused', 'stopped', 'failed'].includes(r.status)) h += runPauseHTML(m);
   else if (!running && r.status === 'done') h += '<div class="rc-actions"><button class="mini" data-act="open-tab" data-tab="preview">' + ic('eye') + ' Preview</button><button class="mini" data-act="open-tab" data-tab="run">' + ic('terminal') + ' Run on my computer</button><button class="mini" data-act="dl-zip">' + ic('download') + ' Download ZIP</button></div>';
   return h + '</div>';
+}
+// Notes on plan steps. Before a step is built its note goes into that step's prompt; a note on a step that is
+// already built (or being built) is a change, sent by itself when the build finishes.
+let NOTING = null;   // { msg, i } while a note is being written
+function noteAfter(r, x) { return r.status !== 'planning' && (x.status === 'done' || x.status === 'running' || x.noteUsed); }
+function noteHTML(chat, m, x, i) {
+  const r = m.run, can = !chat.readOnly && mineChat(chat) && ['planning', 'running', 'paused', 'stopped', 'failed'].includes(r.status) && !r.editing;
+  if (NOTING && NOTING.msg === m.id && NOTING.i === i && can) {
+    const after = noteAfter(r, x);
+    return '<form class="rc-note-form" id="rcNoteForm" data-id="' + m.id + '" data-i="' + i + '"><input class="input" id="rcNoteText" maxlength="1000" value="' + esc(x.comment || '') + '" placeholder="' +
+      (after ? 'What to change in this step after the build' : 'What Forge should know or do in this step') + '" aria-label="Note on step ' + (i + 1) + '">' +
+      '<button class="mini primary" type="submit">' + ic('check') + ' Save</button><button class="mini" type="button" data-act="rc-note-cancel">Cancel</button></form>';
+  }
+  if (x.comment) {
+    const tag = x.noteSent ? 'sent as a change' : x.noteLater ? 'sent as a change when the build finishes' : x.noteUsed ? 'used in this step' : '';
+    const btn = (act, icon, title) => '<button class="rc-note-x" data-act="' + act + '" data-id="' + m.id + '" data-i="' + i + '" title="' + title + '" aria-label="' + title + '">' + ic(icon) + '</button>';
+    return '<div class="rc-note">' + ic('note') + '<span>' + esc(x.comment) + (tag ? '<small> · ' + tag + '</small>' : '') + '</span>' +
+      (can && !x.noteSent ? btn('rc-note', 'pen', 'Change the note') + (x.noteUsed && !x.noteLater ? '' : btn('rc-note-x', 'x', 'Remove the note')) : '') + '</div>';
+  }
+  return can ? '<button class="rc-note-add" data-act="rc-note" data-id="' + m.id + '" data-i="' + i + '">' + ic('note') + ' Note</button>' : '';
+}
+function saveNote(chat, id, i, text) {
+  const m = chat.messages.find(x => x.id === id), x = m && m.run && m.run.steps[i];
+  NOTING = null;
+  if (!x) return;
+  text = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
+  if (!text) { delete x.comment; delete x.noteLater; }
+  else if (text !== x.comment) {
+    // A step already built, or being built: the note waits and is sent as a change when the build ends.
+    if (noteAfter(m.run, x)) x.noteLater = true;
+    x.comment = text;
+  }
+  renderMsg(chat, m); scheduleSave();
+}
+// Notes left on built steps: one change request, sent once the build has finished.
+function notesAfterBuild(chat, m) {
+  const r = m.run;
+  if (!r || r.status !== 'done' || chat.running) return;
+  const list = r.steps.map((x, i) => [x, i]).filter(p => p[0].comment && p[0].noteLater && !p[0].noteSent);
+  if (!list.length) return;
+  list.forEach(p => { p[0].noteSent = true; });
+  const text = 'Changes from my notes on the plan:\n' + list.map(p => '- Step ' + (p[1] + 1) + ' (' + p[0].title + '): ' + p[0].comment).join('\n');
+  scheduleSave();
+  setTimeout(() => { if (!chat.running) send(text, { quiet: true }, chat); }, 0);
+}
+function revisePlan(chat, id) {
+  const m = chat.messages.find(x => x.id === id);
+  if (!m || !m.run || m.run.status !== 'planning' || chat.running) return;
+  const notes = m.run.steps.map((x, i) => [x, i]).filter(p => p[0].comment);
+  if (!notes.length) return;
+  send('Notes on the plan:\n' + notes.map(p => '- Step ' + (p[1] + 1) + ' (' + p[0].title + '): ' + p[0].comment).join('\n'), { quiet: true }, chat);
 }
 function runPauseHTML(m) {
   const r = m.run, p = r.paused || {}, n = r.steps.length, at = Math.min(r.current, n - 1) + 1;
@@ -2900,16 +3449,17 @@ function savePlanEdit(chat, id) {
   if (!m || !m.run || !ta) return;
   const titles = ta.value.split('\n').map(t => t.replace(/^\s*(?:[-*]\s*(?:\[[ xX]\]\s*)?)?(?:\d+[.)]\s*)?/, '').trim()).filter(Boolean).slice(0, 12);
   if (!titles.length) { toast('Add at least one step'); return; }
-  const r = m.run;
-  r.steps = titles.map(t => ({ title: t.slice(0, 300), status: 'todo' }));
+  const r = m.run, notes = new Map(r.steps.filter(x => x.comment).map(x => [x.title, x.comment]));
+  r.steps = titles.map(t => Object.assign({ title: t.slice(0, 300), status: 'todo' }, notes.has(t.slice(0, 300)) ? { comment: notes.get(t.slice(0, 300)) } : {}));
   r.editing = false;
   serverRun(r, () => hooks.api.patchRun(r.id, { plan: titles.map(t => t.slice(0, 300)) }));
   renderMsg(chat, m); scheduleSave(); toast('Plan saved');
 }
 
 // ---------------------------------------------------------------- sending
-function send(text, opts) {
-  const chat = cur();
+// opts.quiet: sent by Forge itself (the Agents view, notes on the plan), so the composer and its code chips stay.
+function send(text, opts, target) {
+  const chat = target || cur();
   // A team's chat: one AI change at a time, so take its lock first (Send waits while someone else works).
   if (isTeamChat(chat) && !chat.readOnly && !chat.running && String(text || '').trim()) return teamSend(chat, text, opts);
   return sendNow(text, opts, chat);
@@ -2919,25 +3469,103 @@ function sendNow(text, opts, target) {
   text = (text || '').trim();
   if (chat.running || chat.readOnly) return;
   if (!text) { showCompErr('Type a message first.'); $('#input').focus(); return; }
-  showCompErr('');
+  if (!o.quiet) showCompErr('');
   const model = getModel();
-  const planning = chat.mode === 'code' ? chat.messages.find(m => m.kind === 'run' && m.run && m.run.status === 'planning') : null;
-  chat.messages.push({ id: uid(), role: 'user', text: text });
-  if (chat.title === 'New chat') { chat.title = chatTitle(text); chat.autoTitle = 'first'; }
-  const am = { id: uid(), role: 'ai', model: model.id, modelLabel: modelLabel(model), live: true, steps: [], text: '', time: '' };
+  // An edited message runs again (o.redo): the same message with the new text, and a new answer in place of the old one.
+  const redo = o.redo, old = redo && redo.old;
+  const planning = chat.mode === 'code' ? chat.messages.find(m => m !== old && m.kind === 'run' && m.run && m.run.status === 'planning') : null;
+  // Code selected in the editor goes with this message (and with every prompt of the change it starts).
+  const own = !o.request && !o.quiet && !redo;
+  const refs = redo ? (redo.um.refs || []) : own && chat.mode === 'code' && chat.ws.order.length ? (REFS.get(chat.id) || []).map(r => relocate(r, chat.ws.files[r.path])) : [];
+  if (own) REFS.delete(chat.id);
+  let um;
+  if (redo) {
+    um = redo.um; um.text = text; um.edited = true;
+    if (chat.autoTitle === 'first' && chat.messages.find(m => m.role === 'user') === um) chat.title = chatTitle(text);
+  } else {
+    um = Object.assign({ id: uid(), role: 'user', text: text }, refs.length ? { refs: refs } : {}, o.action ? { action: o.action } : {});
+    if (o.shot) { um.shot = { w: o.shot.width, h: o.shot.height, pins: o.shot.pins }; SHOT.url.set(um.id, o.shot.url); SHOT.data.set(um.id, o.shot); putShot(um.id, o.shot); }
+    chat.messages.push(um);
+    if (chat.title === 'New chat') { chat.title = chatTitle(text); chat.autoTitle = 'first'; }
+  }
+  const am = { id: old ? old.id : uid(), role: 'ai', model: model.id, modelLabel: modelLabel(model), live: true, steps: [], text: '', time: '' };
   let run = runLive;
   if (isPaper(chat)) { am.kind = 'paper'; run = runPaper; }
+  else if (chat.mode === 'agent' && (o.action || (redo && redo.um.action) || liveRequest(chat, text, redo ? old : null))) { am.liveApp = true; run = runLiveApp; }
   else if (chat.mode === 'code') {
-    if (o.request || chat.ws.order.length) { am.kind = 'edit'; am.request = o.request || text; am.fix = !!o.request; run = runEdit; }
+    const fix = redo ? old.fix && old.request : o.request;
+    if (fix || chat.ws.order.length) { am.kind = 'edit'; am.request = redo ? text : (o.request || text); am.fix = !!fix; if (refs.length) am.refs = refs; run = runEdit; }
     else {
       am.kind = 'run'; run = runPlan;
-      am.request = planning ? planning.run.goal + '\n\nChanges to the plan: ' + text : text;
+      // An edited change to a plan keeps the plan's goal.
+      const goal = planning ? planning.run.goal : old && old.kind === 'run' && /\n\nChanges to the plan: /.test(old.request || '') ? old.request.split('\n\nChanges to the plan: ')[0] : '';
+      am.request = goal ? goal + '\n\nChanges to the plan: ' + text : text;
       if (planning) { planning.run.status = 'replaced'; serverRun(planning.run, () => hooks.api.patchRun(planning.run.id, { status: 'cancelled' })); renderMsg(chat, planning); }
     }
   }
-  chat.messages.push(am);
-  if (!o.request && isCur(chat)) { const input = $('#input'); input.value = ''; autosize(); }
+  if (o.autoBuild) am.autoBuild = true;
+  // Code: how the files were before this message, so an edit of it can start again from there.
+  if (chat.mode === 'code' && !redo) BEFORE.set(chat.id, { am: am.id, files: Object.assign({}, chat.ws.files), order: chat.ws.order.slice(), template: chat.ws.template, active: chat.ws.active });
+  if (redo) chat.messages[chat.messages.indexOf(old)] = am;
+  else chat.messages.push(am);
+  if (own && isCur(chat)) { const input = $('#input'); input.value = ''; autosize(); renderRefs(chat); }
   launch(chat, am, new Ctx(chat, am, model, false), run);
+}
+// Stop, change the message, run it again. Only the last message can be edited, once its answer is not running.
+// In Code its files go back to how they were before it, so the new run starts from the same place.
+const BEFORE = new Map();   // chat id -> { am, files, order, template, active }: kept for this session only
+let EDITING = null;         // { chat, id, text } while a sent message is being edited
+function canEditMsg(chat, m) {
+  if (!chat || !m || m.role !== 'user' || chat.running || chat.readOnly || !mineChat(chat)) return false;
+  const i = chat.messages.indexOf(m), am = chat.messages[i + 1];
+  if (i < 0 || !am || am.role !== 'ai' || i + 2 !== chat.messages.length || am.kind === 'forgemd' || !am.live) return false;
+  if (chat.mode !== 'code') return true;
+  const b = BEFORE.get(chat.id);
+  if (b && b.am === am.id) return true;   // its files can go back to how they were
+  // After a reload: only when the answer left no files behind (a stopped change puts its files back itself).
+  const ended = !!(am.paused || am.error || am.steps.some(s => s.status === 'stopped'));
+  if (am.kind === 'run') { const r = am.run; return !r || r.status === 'planning' || (['stopped', 'paused', 'failed'].includes(r.status) && !r.applied && !r.steps.some(s => s.status === 'done')); }
+  return ended;
+}
+function startEditMsg(chat, id) {
+  const m = chat.messages.find(x => x.id === id);
+  if (!canEditMsg(chat, m)) return;
+  const was = EDITING && chat.messages.find(x => x.id === EDITING.id);
+  EDITING = { chat: chat.id, id: id, text: m.text };
+  if (was && was !== m) renderMsg(chat, was);
+  renderMsg(chat, m);
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const ta = $('#uEditText');
+    if (!ta) return;
+    ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 320) + 'px';
+  }));
+}
+function cancelEditMsg(chat) {
+  const m = EDITING && chat && chat.messages.find(x => x.id === EDITING.id);
+  EDITING = null;
+  if (m) renderMsg(chat, m);
+}
+function rerunEdited(chat, id, text) {
+  const um = chat && chat.messages.find(x => x.id === id);
+  text = (text || '').trim();
+  if (!canEditMsg(chat, um)) { cancelEditMsg(chat); toast('This message can\'t be edited now.'); return; }
+  if (!text) { toast('Type a message first.'); return; }
+  const old = chat.messages[chat.messages.indexOf(um) + 1];
+  EDITING = null;
+  // Its plan or build on the server is cancelled: the edited message makes a new one.
+  const r = old.run;
+  if (r && r.server && !['done', 'cancelled', 'replaced'].includes(r.status)) { r.status = 'replaced'; serverRun(r, () => hooks.api.patchRun(r.id, { status: 'cancelled' })); }
+  const b = BEFORE.get(chat.id);
+  if (chat.mode === 'code' && b && b.am === old.id) {
+    const ws = chat.ws;
+    ws.files = Object.assign({}, b.files); ws.order = b.order.slice(); ws.template = b.template; ws.drafts = {}; ws.changed = [];
+    ws.active = b.active && ws.files[b.active] != null ? b.active : ws.order[0] || null;
+    ws.previewKey = (ws.previewKey || 0) + 1;
+    if (isCur(chat)) renderWorkspace();
+  }
+  sendNow(text, { redo: { um: um, old: old }, quiet: true }, chat);
+  renderMessages();
 }
 function modelLabel(m) { return m.mode === 'byok' ? m.providerName + ' · ' + m.name : m.mode === 'local' ? sourceName(m) + ' · ' + m.model : m.name; }
 function launch(chat, am, ctx, run) {
@@ -2951,15 +3579,16 @@ function launch(chat, am, ctx, run) {
     };
   }
   chat.running = ctx;
+  const t0 = ctx.startedAt = Date.now();
   renderHistory(); renderMessages(); renderTabs(); updateComposer();
-  const t0 = Date.now();
+  agentsChanged();
   run(ctx).catch(e => {
     am.streaming = false;
     // A build that stopped shows its own pause box in the plan card.
     const runHandled = am.kind === 'run' && am.run && ['paused', 'stopped', 'failed'].includes(am.run.status);
     if (e === CANCEL || ctx.cancelled) {
       am.steps.forEach(s => { if (s.status === 'running') s.status = 'stopped'; });
-      if (!runHandled && am.kind !== 'paper') am.note = 'Stopped. You can send a new message any time.';   // a paper shows Continue
+      if (!runHandled && am.kind !== 'paper') am.note = 'Stopped. Edit your message to change it and run it again, or send a new one.';   // a paper shows Continue
       return;
     }
     am.steps.forEach(s => { if (s.status === 'running') s.status = 'error'; });
@@ -2969,8 +3598,15 @@ function launch(chat, am, ctx, run) {
     else { am.error = (e && e.message) || String(e); if (typeof console !== 'undefined') console.error(e); }
   }).finally(() => {
     am.time = fmtDur(Date.now() - t0);
-    chat.running = null; chat.ws.docWriting = false;
+    chat.running = null; chat.ws.docWriting = false; chat.updated = Date.now();
+    dropBg(chat.id);
+    // Started from the Agents view with "Build right away": the plan is approved without asking.
+    if (run === runPlan && am.autoBuild && am.run && am.run.status === 'planning' && !ctx.cancelled) setTimeout(() => approveRun(chat, am.id), 0);
+    else agentsDone(chat);
+    if (am.kind === 'run') notesAfterBuild(chat, am);
     renderMsg(chat, am); renderHistory();
+    const um = chat.messages[chat.messages.indexOf(am) - 1];
+    if (um && um.role === 'user') renderMsg(chat, um);   // its Edit button
     if (isCur(chat)) { updateComposer(); renderTabs(); if (['editor', 'run', 'document'].includes(chat.ws.tab)) renderWorkspace(); }
     scheduleSave();
     if (team) dropLock(chat);
@@ -2994,8 +3630,8 @@ function autoResume(chat, am) {
   }, 3000);
 }
 // Continue a paused answer or build with whichever model is selected now.
-function resume(id) {
-  const chat = cur();
+function resume(id, target) {
+  const chat = target || cur();
   if (chat.running) return;
   const am = chat.messages.find(m => m.id === id);
   if (!am) return;
@@ -3015,6 +3651,7 @@ function resume(id) {
   if (am.kind === 'forgemd') { am.steps = []; am.text = ''; am.forge = null; launch(chat, am, ctx, runForgeMd); return; }
   if (am.kind === 'paper') { launch(chat, am, ctx, runPaper); return; }   // carries on where the paper stopped
   if (am.kind === 'run') { am.steps = []; am.text = ''; launch(chat, am, ctx, runPlan); return; }
+  if (am.liveApp) { am.steps = []; launch(chat, am, ctx, runLiveApp); return; }   // the lookups run again from the start
   if (am.kind === 'edit' || chat.mode === 'code') {
     if (!am.request) { const u = chat.messages.slice(0, chat.messages.indexOf(am)).reverse().find(x => x.role === 'user'); am.request = u ? u.text : ''; }
     am.kind = 'edit'; am.steps = []; am.text = '';
@@ -3049,7 +3686,7 @@ const HISTORY_GROUPS = [
 // opens only for those people, after they sign in with that email; it also shows under "Shared with me".
 // Agent chats can be read and their documents, slides and sheets opened and downloaded; Code projects show
 // their files and preview only. A shared chat on screen is `sharedOpen`: never in S.chats, never saved.
-const RO_BLOCKED = new Set(['send', 'sug', 'resume', 'rate', 'rate-why', 'run-approve', 'run-edit', 'run-save-plan', 'run-cancel-edit',
+const RO_BLOCKED = new Set(['send', 'sug', 'resume', 'u-edit', 'a2-act', 'a2-choice', 'rate', 'rate-why', 'run-approve', 'run-edit', 'run-save-plan', 'run-cancel-edit', 'run-revise', 'rc-note', 'rc-note-x', 'pv-comment', 'sv-send',
   'run-checks', 'fix-checks', 'fix-pasted', 'pv-fix', 'add-row', 'keep-chat', 'del-chat', 'share', 'row-menu', 'row-rename', 'row-share', 'row-delete']);
 const RO_CODE_BLOCKED = new Set(['dl-zip', 'copy-file', 'pv-open']);
 const canShare = () => catalog.allow_share !== false && !!(hooks.api && hooks.api.sharePeople) && !hooks.user.local;
@@ -3070,6 +3707,7 @@ function renderShareState(chat) {
   }
   const btn = $('#shareBtn');
   if (btn) btn.hidden = ro || !mineChat(chat) || !(canShare() || canTeams()) || !chat.messages.length;
+  renderGhBtn(chat);
   renderTeamBar(chat);
   // Leaving a shared chat: the address bar goes back to the app (on start-up, the link waits for the catalog).
   if (!ro && sharedOpen && /^#share\//.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
@@ -3305,7 +3943,7 @@ function teamSend(chat, text, opts) {
   const t = tstate(chat);
   if (t.waiting || t.held) return;
   t.waiting = { text: String(text), opts: opts || {} };
-  if (!(opts && opts.request)) { $('#input').value = ''; autosize(); }
+  if (!(opts && (opts.request || opts.quiet)) && isCur(chat)) { $('#input').value = ''; autosize(); }
   renderTeamBar(chat);
   tryTeamSend(chat);
 }
@@ -3560,11 +4198,12 @@ async function keepChat(id) {
   } catch (e) { toast(e && e.offline ? 'You\'re offline. Try again when you\'re back online.' : 'Couldn\'t keep it: ' + ((e && e.message) || e)); }
 }
 function renderHistory() {
+  agentsChanged();
   if (renaming && document.contains(renaming)) return;   // redrawn when the rename ends
   const item = c => {
     const title = c.title === 'New chat' && c.mode === 'code' ? 'New project' : c.title === 'New chat' && isPaper(c) ? 'New paper' : c.title, mine = mineChat(c);
     return '<div class="hitem ' + (c.id === S.cur ? 'on' : '') + (mine ? '' : ' shared') + '" data-act="chat" data-id="' + c.id + '" title="' + esc(title + (mine ? '' : ' · ' + c.owner)) + '">' +
-      (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : isPaper(c) ? 'book' : 'sparkles')) +
+      (c.running ? '<span class="spin"></span>' : ic(c.mode === 'code' ? 'code' : isPaper(c) ? 'book' : 'sparkles')) + (AG.unseen.has(c.id) ? '<span class="ag-dot" title="Finished while you were elsewhere"></span>' : '') +
       '<span class="t">' + esc(title) + (mine ? '' : '<small>' + esc(c.owner || '') + (c.readOnly ? ' · view only' : '') + '</small>') + '</span>' + (mine ? soonHTML(c) +
       '<button class="hmore" data-act="row-menu" data-id="' + c.id + '" title="Rename, share or delete" aria-label="More for ' + esc(title) + '" aria-haspopup="menu" aria-expanded="false">' + ic('more') + '</button>' : '') + '</div>';
   };
@@ -3588,6 +4227,7 @@ function renderHistory() {
     (autoDelete() ? '<p class="hg-note">' + ic('clock') + '<span>' + g.label + ' nobody changes for ' + autoDelete() + ' days are deleted.</span></p>' : '') + '</section>';
   const nb = $('.newchat'); if (nb) nb.innerHTML = ic('plus') + g.add;
   const of = $('.side-folder'); if (of) of.hidden = !code;   // Windows app: Open folder is for Code projects only
+  const im = $('#sideImport'); if (im) im.hidden = !code;
 }
 function renderTop() {
   const chat = cur(), m = getModel();
@@ -3959,17 +4599,20 @@ function renderMenuList() {
   const groups = GROUPS.filter(g => (g !== 'My key' || allowKeys() || list.some(x => x.group === g)) && (g !== 'Local' || allowLocal()));
   const html = groups.map(g => {
     const items = list.filter(x => x.group === g);
-    let rows = items.map(x =>
+    let extra = '';
+    const rows = items.map(x =>
       '<button class="menu-item ' + (x.id === m.id ? 'on' : '') + '" data-act="pick-model" data-id="' + esc(x.id) + '"><span class="dot" style="background:' + x.color + '"></span>' +
       '<span class="mi-main"><span class="n">' + esc(x.menuName || x.name) + '</span>' + (x.desc ? '<span class="d">' + esc(x.desc) + '</span>' : '') + '</span>' +
       (x.tag ? '<span class="mi-tag">' + esc(x.tag) + '</span>' : '') + (x.id === m.id ? ic('check', 'mi-check') : '') + '</button>').join('');
     if (g === 'My key' && allowKeys() && !q) {
-      const unset = catalog.providers.filter(p => p.saved && !byokModelFor(p));
-      rows += unset.map(p => '<button class="menu-item" data-act="open-settings" data-provider="' + esc(p.id) + '"><span class="dot" style="background:' + SOURCE_COLORS.key + '"></span>' +
+      const unset = catalog.providers.filter(p => p.saved && !items.some(x => x.provider === p.id));
+      extra += unset.map(p => '<button class="menu-item" data-act="open-settings" data-provider="' + esc(p.id) + '"><span class="dot" style="background:' + SOURCE_COLORS.key + '"></span>' +
         '<span class="mi-main"><span class="n">' + esc(p.name) + '</span><span class="d">Key saved · choose a model to use it</span></span></button>').join('');
-      rows += '<button class="menu-item add" data-act="open-settings" data-tab="keys">' + ic('key') + '<span>' + (items.length || unset.length ? 'Manage keys…' : 'Add your own key…') + '</span></button>';
+      extra += '<button class="menu-item add" data-act="open-settings" data-tab="keys">' + ic('key') + '<span>' + (items.length || unset.length ? 'Add models or keys…' : 'Add your own key…') + '</span></button>';
     }
-    return rows ? '<div class="menu-group">' + g + '</div>' + rows : '';
+    // Each list shows five models, then scrolls on its own, so the other lists stay in sight.
+    return rows || extra ? '<div class="menu-group">' + g + (items.length > 5 ? '<span class="mg-n">' + items.length + '</span>' : '') + '</div>' +
+      (rows ? '<div class="menu-sec' + (items.length > 5 ? ' more' : '') + '">' + rows + '</div>' : '') + extra : '';
   }).join('');
   $('#menuList').innerHTML = html || '<div class="menu-empty">No model matches “' + esc(q) + '”.</div>';
 }
@@ -3986,6 +4629,7 @@ function renderMaintenance() {
 }
 function updateComposer() {
   const chat = cur(), m = getModel(), btn = $('#sendBtn');
+  renderGhBtn(chat); renderRefs(chat);
   const running = !!chat.running;
   btn.classList.toggle('stop', running);
   btn.innerHTML = running ? ic('stop') : ic('up');
@@ -3994,7 +4638,7 @@ function updateComposer() {
   const planning = chat.mode === 'code' && chat.messages.some(x => x.kind === 'run' && x.run && x.run.status === 'planning');
   $('#input').placeholder = isPaper(chat) ? (chat.messages.some(x => x.kind === 'paper' && x.output) ? 'Ask for a change to the paper, or add notes and results…' : 'Describe the paper: the idea, and paste your notes or results…')
     : chat.mode !== 'code' ? 'Ask for slides, a report, a spreadsheet…'
-    : planning ? 'Approve the plan above, or say what to change in it…' : chat.ws.order.length ? 'Describe a change to make…' : 'Describe an app to build…';
+    : planning ? 'Approve the plan above, or say what to change in it…' : (REFS.get(chat.id) || []).length ? 'Ask about the selected code, or say what to change in it…' : chat.ws.order.length ? 'Describe a change to make…' : 'Describe an app to build…';
   let hint;
   const cs = m.mode === 'platform' ? costState() : null;
   if (cs && cs.level) hint = ic('alert') + '<span class="hint-' + cs.level + '" title="' + esc(costText(cs)) + '">' + esc(costText(cs)) + '</span>';
@@ -4017,7 +4661,8 @@ function updateComposer() {
   else if (m.mode === 'mock') hint = ic('globe') + '<span>Forge test model · test answers, no quota</span>';
   else if (m.mode === 'byok') {
     const used = m.onPc ? '' : useShort(m.provider, m.model);
-    hint = ic('key') + '<span>' + (m.onPc ? 'My key on this PC · ' : 'My key · ') + esc(m.providerName) + ' · ' + esc(m.model) + (used ? ' · ' + esc(used) : '') + '</span>';
+    const fb = keyFallbacks(m).length;
+    hint = ic('key') + '<span>' + (m.onPc ? 'My key on this PC · ' : 'My key · ') + esc(m.providerName) + ' · ' + esc(m.model) + (fb ? ' · then ' + plural(fb, 'fallback') : '') + (used ? ' · ' + esc(used) : '') + '</span>';
   }
   else hint = ic('monitor') + '<span>Local · ' + esc(sourceName(m)) + ' · ' + esc(m.model) + '</span>';
   $('#compHint').innerHTML = (isPaper(chat) ? venuePickerHTML(chat) : '') + hint;
@@ -4027,6 +4672,20 @@ function isSmallForCode(m) { return !!m && m.mode !== 'mock' && modelTier(m) ===
 isSmallForCode.mode = () => { const c = S.cur ? cur() : null; return !!c && c.mode === 'code'; };
 function showCompErr(t) { $('#compErr').textContent = t; }
 
+// A Code project that already has files (imported, or a folder opened in the Windows app) and no chat yet.
+const SUGS_HAVE = [
+  { i: 'book', t: 'Explain how this project is put together' },
+  { i: 'wrench', t: 'Find bugs in this project and fix them' },
+  { i: 'phone', t: 'Make it work well on phones' }
+];
+function haveHTML(chat) {
+  const ws = chat.ws, n = ws.order.length, git = ws.git;
+  return '<div class="empty"><div class="big">' + markSVG() + '</div>' +
+    '<h1>What should we <em>change</em>?</h1>' +
+    '<p>' + esc(plural(n, 'file')) + (git ? ' from ' + esc(git.owner + '/' + git.repo) : '') + ' ' + (n === 1 ? 'is' : 'are') + ' in the workspace. Ask for a change: Forge reads the files it needs first, then shows you a live preview.' +
+      (git ? ' Push your changes back with the GitHub button at the top.' : '') + '</p>' +
+    '<div class="sugs">' + SUGS_HAVE.map(s => '<div class="sug" data-act="sug" data-text="' + esc(s.t) + '" role="button" tabindex="0"><span class="s-i">' + ic(s.i) + '</span><span class="s-t">' + esc(s.t) + '</span></div>').join('') + '</div></div>';
+}
 function emptyHTML(mode) {
   const paper = mode === 'paper';
   return '<div class="empty"><div class="big">' + markSVG() + '</div>' +
@@ -4046,7 +4705,17 @@ function stepHTML(s) {
   return '<div class="step ' + s.status + '"><span class="ic">' + icon + '</span><div><div class="lbl">' + esc(s.label) + '</div>' + (s.detail ? '<div class="det">' + esc(s.detail) + '</div>' : '') + '</div></div>';
 }
 function msgHTML(chat, m) {
-  if (m.role === 'user') return '<div class="msg user" id="m-' + m.id + '"><div class="bubble">' + esc(m.text) + '</div></div>';
+  if (m.role === 'user') {
+    const editing = EDITING && EDITING.chat === chat.id && EDITING.id === m.id && canEditMsg(chat, m);
+    const head = '<div class="msg user" id="m-' + m.id + '">' + (m.refs && m.refs.length ? '<div class="u-refs">' + m.refs.map(r => refChip(r, 'open-ref')).join('') + '</div>' : '') + (m.shot ? shotHTML(chat, m, true) : '');
+    if (editing) {
+      return head + '<form class="u-edit" id="uEditForm" data-id="' + m.id + '"><textarea id="uEditText" rows="2" maxlength="20000" aria-label="Edit your message">' + esc(EDITING.text) + '</textarea>' +
+        '<div class="u-edit-bar"><span class="u-edit-hint">' + (chat.mode === 'code' ? 'The answer starts again, from the files as they were before this message.' : 'The answer starts again.') + '</span>' +
+        '<button type="button" class="mini ghost" data-act="u-edit-cancel">Cancel</button><button type="submit" class="mini primary">' + ic('refresh') + ' Run again</button></div></form></div>';
+    }
+    return head + '<div class="bubble">' + esc(m.text) + '</div>' +
+      (canEditMsg(chat, m) ? '<div class="u-actions"><button class="mini ghost" data-act="u-edit" data-id="' + m.id + '" title="Change this message and run it again">' + ic('pen') + ' Edit</button></div>' : '') + '</div>';
+  }
   const running = !!(chat.running && chat.running.msg === m);
   let h = '<div class="msg ai" id="m-' + m.id + '"><div class="meta"><span class="avatar">' + markSVG() + '</span><b>Forge</b><span>· ' + esc(m.live ? (m.modelLabel || getModel(m.model).name) : 'Sample') + '</span><span class="pill ' + (m.live ? 'live' : 'sim') + '">' + (m.live ? 'Live' : 'Sample') + '</span>' + (m.time ? '<span>· ' + m.time + '</span>' : '') + '</div>';
   if (m.steps.length || running) {
@@ -4079,6 +4748,15 @@ function msgHTML(chat, m) {
     if (m.checked) h += '<div class="dk-checks">' + ic('check') + '<span>' + inlineMd(m.checked) + '</span></div>';
   } else if (m.kind === 'forgemd') {
     h += DK.enabled ? DK.forgeHTML(chat, m) : (m.text ? '<div class="md">' + answerHTML(m.text) + '</div>' : '');
+  } else if (m.liveApp) {
+    const t = A2.visibleText(m.text || '');
+    if (t || m.streaming) h += '<div class="md">' + withCursor(md(t + (m.streaming ? CUR : ''))) + '</div>';
+    h += a2uiHTML(chat, m);
+  } else if (m.form || (m.streaming && GF.writesForm(m.text))) {
+    const t = GF.visibleText(m.text || '');
+    if (t || m.streaming) h += '<div class="md">' + withCursor(md(t + (m.streaming ? CUR : ''))) + '</div>';
+    h += m.form ? formCardHTML(m) + '<div class="gf-prev">' + ic('eye') + ' Preview: try it here. Answers typed here stay in this chat and aren\'t sent anywhere.</div>' + a2uiHTML(chat, m)
+      : '<div class="gf-prev">' + ic('list') + ' Writing the form…</div>';
   } else if (m.kind === 'paper' && !running && m.output) {
     h += paperInfoHTML(m) + paperCardHTML(m) + '<details class="out-text"><summary>Show the full text</summary><div class="md">' + md(m.text) + '</div></details>';
   } else if (!running && !m.streaming && (guessOutput(chat, m), m.output)) {
@@ -4088,6 +4766,7 @@ function msgHTML(chat, m) {
   if (m.error) h += '<div class="errbox">' + ic('alert') + '<span>' + esc(m.error) + '</span></div>';
   if (m.paused && !running && !(m.kind === 'run' && m.run)) h += pausedHTML(m);
   if (m.guard && !running) h += guardNoteHTML(m.guard);
+  if (m.shot && !running) h += shotHTML(chat, m, false);
   const rate = !running && !chat.readOnly && mineChat(chat) && canRate(m);
   if (!running && m.text) h += '<div class="msg-actions"><button class="mini ghost" data-act="copy-msg" data-id="' + m.id + '">' + ic('copy') + ' Copy</button>' +
     (m.output ? '' : '<button class="mini ghost only-narrow" data-act="open-ws">' + ic(chat.mode === 'code' ? 'eye' : 'panelR') + (chat.mode === 'code' ? ' Open preview' : ' Open workspace') + '</button>') +
@@ -4155,12 +4834,13 @@ function rateWhy(chat, id, why) {
 }
 function renderMessages() {
   const chat = cur(), box = $('#messages');
-  box.innerHTML = chat.messages.length ? chat.messages.map(m => msgHTML(chat, m)).join('') : emptyHTML(chatKind(chat));
+  box.innerHTML = chat.messages.length ? chat.messages.map(m => msgHTML(chat, m)).join('') : chat.mode === 'code' && chat.ws.order.length && !chat.readOnly ? haveHTML(chat) : emptyHTML(chatKind(chat));
   box.scrollTop = box.scrollHeight;
 }
 const pendingMsgs = new Map();
 let msgRaf = false;
 function renderMsg(chat, m) {
+  if (AG.open) agentsSoon();
   if (!isCur(chat)) return;
   pendingMsgs.set(m.id, [chat, m]);
   if (msgRaf) return;
@@ -4171,9 +4851,12 @@ function renderMsg(chat, m) {
     const near = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
     pendingMsgs.forEach(([c, mm]) => {
       if (!isCur(c)) return;
-      const el = document.getElementById('m-' + mm.id);
+      const el = document.getElementById('m-' + mm.id), typing = el && el.querySelector('#rcNoteText');
+      const keep = typing && { v: typing.value, f: document.activeElement === typing, a: typing.selectionStart, b: typing.selectionEnd };
       if (el) el.outerHTML = msgHTML(c, mm);
       else { if ($('.empty', box)) box.innerHTML = ''; box.insertAdjacentHTML('beforeend', msgHTML(c, mm)); }
+      const again = keep && document.getElementById('rcNoteText');
+      if (again) { again.value = keep.v; if (keep.f) { again.focus(); again.setSelectionRange(keep.a, keep.b); } }
     });
     pendingMsgs.clear();
     if (near) box.scrollTop = box.scrollHeight;
@@ -4278,7 +4961,8 @@ function renderEditor(body, chat) {
   body.innerHTML = '<div class="toolbar"><span class="ed-path" title="' + esc(path) + '">' + edPathHTML(ws) + '</span>' +
     '<select class="ft-select" data-change="file" aria-label="File">' + paths.map(p => '<option' + (p === path ? ' selected' : '') + '>' + esc(p) + '</option>').join('') + '</select>' +
     '<span class="spacer"></span>' + (chat.readOnly ? '<span class="ro-tag">' + ic('eye') + ' View only</span>' : '<button class="mini" data-act="copy-file" title="Copy this file" aria-label="Copy this file">' + ic('copy') + '</button>' +
-    '<button class="mini" data-act="dl-zip" title="Download the project as a ZIP">' + ic('download') + ' ZIP</button>') +
+    '<button class="mini" data-act="dl-zip" title="Download the project as a ZIP">' + ic('download') + ' ZIP</button>' +
+    (mineChat(chat) ? '<button class="mini gh-mini" data-act="github" title="Push to GitHub" aria-label="Push to GitHub">' + ic('github') + '</button>' : '')) +
     '<button class="mini primary" data-act="run" title="Show it in the preview (Ctrl+Enter)">' + ic('play') + ' Run</button></div>' +
     '<div class="code-split"><nav class="ftree" id="ftree" aria-label="Files">' + treeHTML(ws, paths, closedOf(chat), projectName(chat)) + '</nav><div class="cm-host" id="cmHost"><div class="cm-loading">Loading the editor…</div></div></div>';
   const host = $('#cmHost');
@@ -4289,7 +4973,8 @@ function renderEditor(body, chat) {
       doc: fileText(ws, path), path: path, readOnly: !!chat.running || !!chat.readOnly || lockedByOther(chat) || ws.drafts[path] != null,
       onChange: t => { if (ws.drafts[path] != null || chat.running || chat.readOnly || lockedByOther(chat)) return; ws.files[path] = t; scheduleSave(); },
       onRun: () => runPreview(chat),
-      onSave: () => { saveState(); toast('Saved'); }
+      onSave: () => { saveState(); toast('Saved'); },
+      ask: { icon: ic('sparkles'), can: () => chat.mode === 'code' && !chat.readOnly && ws.drafts[path] == null, onAsk: s => askAbout(chat, path, s) }
     });
     ED = { api: api, chatId: chat.id, path: path, host: host };
     if (ws.drafts[path] != null) api.setDoc(fileText(ws, path), true);
@@ -4361,6 +5046,7 @@ function renderPreview(body, chat) {
     '<div class="url">' + ic('lock') + '<span>' + esc(entry) + '</span><span class="pv-kind" id="pvKind"></span></div>' +
     '<button class="icon-btn sm ' + (ws.device !== 'mobile' ? 'on' : '') + '" data-act="pv-device" data-d="desktop" title="Desktop view" aria-label="Desktop view">' + ic('monitor') + '</button>' +
     '<button class="icon-btn sm ' + (ws.device === 'mobile' ? 'on' : '') + '" data-act="pv-device" data-d="mobile" title="Phone view" aria-label="Phone view">' + ic('phone') + '</button>' +
+    '<button class="icon-btn sm" data-act="pv-comment" title="Comment on the page: take a screenshot and pin what to change" aria-label="Comment on the page">' + ic('note') + '</button>' +
     '<button class="icon-btn sm" data-act="pv-open" title="Open in a new tab" aria-label="Open in a new tab">' + ic('external') + '</button>' +
     '<button class="icon-btn sm" data-act="pv-clear" id="pvClear" title="Clear the data the app saved here, so it starts fresh" aria-label="Clear the app\'s saved data"' + (hasPvData(ws) ? '' : ' hidden') + '>' + ic('trash') + '</button>' +
     '<button class="icon-btn sm" data-act="dl-zip" title="Download the project as a ZIP" aria-label="Download ZIP">' + ic('download') + '</button></div>' +
@@ -4388,22 +5074,34 @@ function renderPreview(body, chat) {
 }
 function onPreviewMessage(e) {
   const d = e.data, f = $('#pv');
-  if (!d || d.forgePreview !== 1 || !f || e.source !== f.contentWindow) return;
+  if (!d || d.forgePreview !== 1) return;
+  for (const [id, b] of BGPV) if (e.source === b.frame.contentWindow) { onBgMessage(id, b, d); return; }
+  if (!f || e.source !== f.contentWindow) return;
   const chat = cur(), ws = chat.ws;
   if (d.type === 'ready') { PV.ready = true; return; }
   if (d.type === 'started') { PV.started = true; return; }
   if (d.type === 'watched') { ws.pvWatched = true; return; }
   // The app drew after the watcher took it for blank (a slow start): that error was wrong.
   if (d.type === 'recovered') { PV.started = true; ws.pvErrors = ws.pvErrors.filter(x => !/^The page is blank/.test(x.text)); updatePvBar(chat); return; }
+  // What the tester's checks add to the app is not kept: the next reload starts from the person's own data.
+  if ((d.type === 'store' || d.type === 'mockdb') && PV.testing) return;
   if (d.type === 'store') { if (d.area === 'local' || d.area === 'session') keepPvData(chat, d.area, d.data && typeof d.data === 'object' ? d.data : {}); return; }
   if (d.type === 'mockdb') { if (d.db && typeof d.db === 'object') keepPvData(chat, 'mock', { db: d.db, seq: +d.seq || 1 }); return; }
   if (d.type === 'shot') return;   // takeShot() listens for its own answer
   if (d.type === 'audit') { ws.pvAudit = Array.isArray(d.issues) ? d.issues.slice(0, 12).map(x => String(x).slice(0, 500)) : []; return; }
   if (d.type === 'mock') { ws.pvMock = true; updatePvBar(chat); return; }
+  const item = previewItem(d, ws.pvErrors);
+  if (!item) return;
+  ws.pvErrors.push(item);
+  if (ws.pvErrors.length > 60) ws.pvErrors.shift();
+  updatePvBar(chat);
+}
+/** An error or a failed request the preview reported, as { kind, text }, or null. */
+function previewItem(d, have) {
   let item = null;
   if (d.type === 'nodata') {
     const key = String(d.key || '').slice(0, 120), text = 'The preview has no sample answer for GET ' + String(d.path || '').slice(0, 200) + ', so the app shows an error or zeros there. Add that answer to backend/sample-data.json under the key "' + key + '" (the preview serves it as it is), or work it out in the frontend from lists the app already loads.';
-    if (!ws.pvErrors.some(x => x.text === text)) item = { kind: 'error', text: text };
+    if (!have.some(x => x.text === text)) item = { kind: 'error', text: text };
   }
   if (d.type === 'error') item = { kind: 'error', text: String(d.message || 'Error').slice(0, 600) + (d.line ? ' (line ' + d.line + ')' : '') };
   else if (d.type === 'console') item = { kind: 'error', text: 'console.error: ' + String(d.message || '').slice(0, 600) };
@@ -4412,10 +5110,63 @@ function onPreviewMessage(e) {
     if (isBackendRequest(url)) item = { kind: 'backend', text: url };
     else if (!/^https?:\/\/esm\.sh\//.test(url)) item = { kind: 'error', text: 'Could not load ' + url.slice(0, 300) + (d.status ? ' (HTTP ' + d.status + ')' : '') };
   }
-  if (!item) return;
-  ws.pvErrors.push(item);
-  if (ws.pvErrors.length > 60) ws.pvErrors.shift();
-  updatePvBar(chat);
+  return item;
+}
+
+// A project's checks while it is not on screen (the Agents view runs several at once): the same page in a
+// hidden frame of its own, without pop-ups or alert boxes, and nothing it saves is kept.
+const BGPV = new Map();   // chat id -> { frame, ready, started, bundled, watched, audit, errors }
+function checkFrame(ctx) {
+  const chat = ctx.chat;
+  if (ctx.pvBg) { const b = BGPV.get(chat.id); return b && b.frame.isConnected && b.frame.contentWindow ? b.frame : null; }
+  const f = $('#pv');
+  return isCur(chat) && chat.ws.tab === 'preview' && f && f.contentWindow ? f : null;
+}
+function dropBg(id) { const b = BGPV.get(id); if (b) { b.frame.remove(); BGPV.delete(id); } }
+function onBgMessage(id, b, d) {
+  if (d.type === 'ready') b.ready = true;
+  else if (d.type === 'started') b.started = true;
+  else if (d.type === 'watched') b.watched = true;
+  else if (d.type === 'recovered') { b.started = true; b.errors = b.errors.filter(x => !/^The page is blank/.test(x.text)); }
+  else if (d.type === 'audit') b.audit = Array.isArray(d.issues) ? d.issues.slice(0, 12).map(x => String(x).slice(0, 500)) : [];
+  else if (!['store', 'mockdb', 'shot', 'mock', 'outline', 'test'].includes(d.type)) {
+    const item = previewItem(d, b.errors);
+    if (item && b.errors.length < 60) b.errors.push(item);
+  }
+}
+/** Load the project in its hidden frame and wait until the page has been looked at (or for its audit). */
+async function bgOpen(ctx, audit) {
+  const chat = ctx.chat, ws = chat.ws;
+  if (!findEntry(ws.files)) return null;
+  dropBg(chat.id);
+  ctx.pvBg = true;
+  const b = { frame: document.createElement('iframe'), ready: false, started: false, bundled: false, watched: false, audit: null, errors: [] };
+  b.frame.className = 'bg-preview';
+  b.frame.title = 'Checking ' + chat.title + ' out of sight';
+  b.frame.setAttribute('sandbox', 'allow-scripts allow-forms');
+  b.frame.setAttribute('aria-hidden', 'true');
+  b.frame.tabIndex = -1;
+  BGPV.set(chat.id, b);
+  const r = await bundlePreview(ws.files, previewOpts(ws)).catch(e => ({ kind: 'error', html: loadingPage('The preview could not be built: ' + ((e && e.message) || e)) }));
+  if (BGPV.get(chat.id) !== b || ctx.cancelled) return null;
+  b.bundled = r.kind === 'bundled';
+  b.frame.srcdoc = r.html;
+  document.body.appendChild(b.frame);
+  const t0 = Date.now();
+  let readyAt = 0;
+  for (;;) {
+    await ctx.wait(150);
+    if (BGPV.get(chat.id) !== b) return null;
+    if (audit ? b.audit : b.watched) { await ctx.wait(150); break; }
+    if (b.ready && !readyAt) readyAt = Date.now();
+    if (readyAt && Date.now() - readyAt > (b.bundled && !b.started ? 46000 : audit ? 12000 : 9000)) break;
+    if (!readyAt && Date.now() - t0 > 30000) break;
+  }
+  return b;
+}
+async function bgErrors(ctx) {
+  const b = await bgOpen(ctx, false);
+  return b ? Array.from(new Set(b.errors.filter(e => e.kind === 'error').map(e => e.text))).slice(0, 8) : null;
 }
 function updatePvBar(chat) {
   const bar = $('#pvBar');
@@ -4534,7 +5285,9 @@ function renderSheet(body, chat) {
   if (!sh) { body.innerHTML = emptyPane('table', 'No spreadsheet yet', 'Ask for a budget, a tracker or any table and you can edit it here.'); return; }
   const letters = i => String.fromCharCode(65 + i);
   let h = '<div class="toolbar"><span class="tb-title">' + esc(sh.title) + '</span><span class="spacer"></span>' +
-    '<button class="mini" data-act="add-row">' + ic('plus') + ' Add row</button><button class="mini" data-act="dl-xlsx">' + ic('download') + ' Excel</button><button class="mini ghost" data-act="dl-csv">CSV</button></div>' +
+    '<button class="mini" data-act="add-row">' + ic('plus') + ' Add row</button><button class="mini" data-act="g-sheet-ws">' + ic('table') + ' Google Sheets</button>' +
+    (sh.google ? '<a class="mini ghost" href="' + esc(sh.google) + '" target="_blank" rel="noopener">' + ic('external') + ' Open in Google</a>' : '') +
+    '<button class="mini" data-act="dl-xlsx">' + ic('download') + ' Excel</button><button class="mini ghost" data-act="dl-csv">CSV</button></div>' +
     '<div class="sheet-view"><div class="sheet-wrap"><table class="sheet"><thead><tr><th class="rowh"></th>' +
     sh.cols.map((c, ci) => '<th>' + letters(ci) + ' · ' + esc(c.name) + '</th>').join('') + '</tr></thead><tbody>';
   sh.rows.forEach((row, r) => {
@@ -4576,10 +5329,12 @@ function sheetChart(sh) {
     (hasRef ? '<div class="legend"><span><i class="lg-fill"></i>' + esc(vcol.name) + '</span><span><i class="lg-line"></i>' + esc(sh.cols[ch.ref].name) + '</span><span><i class="lg-over"></i>Over budget</span></div>' : '');
 }
 // For the .xlsx download: calculated columns become real Excel formulas.
-function sheetForExport(sh) {
+// The sheet with its worked-out columns as formulas; `first` is the row of the first data row (Excel: below a
+// title block; Google Sheets: 2, under the header).
+function sheetForExport(sh, first) {
   const formula = (c, r) => (c.f === 'left' ? 'B' + r + '-C' + r : c.f === 'status' ? 'IF(C' + r + '>B' + r + ',"Over budget","On track")' : null);
   return { title: sh.title, cols: sh.cols, chart: sh.chart,
-    rows: sh.rows.map((row, r) => sh.cols.map((c, ci) => (c.type === 'calc' ? { v: calcVal(sh, r, ci), f: formula(c, r + XLSX_FIRST_ROW) } : row[ci]))) };
+    rows: sh.rows.map((row, r) => sh.cols.map((c, ci) => (c.type === 'calc' ? { v: calcVal(sh, r, ci), f: formula(c, r + (first || XLSX_FIRST_ROW)) } : row[ci]))) };
 }
 function sheetCSV(sh) {
   const q = v => { const s = String(v == null ? '' : v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -4629,7 +5384,7 @@ function fallbackCopy(t, done) {
   try { document.execCommand('copy'); done(); } catch (e) { toast('Copy failed'); }
   ta.remove();
 }
-function switchChat(id) { if (S.cur === id) return; S.cur = id; renderAll(); scheduleSave(); if (isTeamChat(cur())) liveTick(); }
+function switchChat(id) { seen(id); if (AG.open) closeAgents(); if (S.cur === id) return; S.cur = id; renderAll(); scheduleSave(); if (isTeamChat(cur())) liveTick(); }
 function newChat(mode) {
   const c = cur();
   if (c && !c.messages.length && !c.running) { if (mode && chatKind(c) !== mode) { c.mode = modeOf(mode); c.ws = newWS(mode); } renderAll(); $('#input').focus(); return; }
@@ -4725,16 +5480,10 @@ function renderKeys() {
   fillSavedValues();
   const pw = $('#pwForm');
   if (pw) pw.addEventListener('submit', changePassword);
-  $$('[data-byok-model]').forEach(inp => {
-    inp.addEventListener('focus', () => loadKeyModels(inp.dataset.byokModel));
-    inp.addEventListener('change', () => {
-      const p = providerInfo(inp.dataset.byokModel);
-      const id = p ? resolveModel(p, inp.value) : inp.value.trim();
-      inp.value = id;
-      const problem = p && id ? modelProblem(p, id) : null;
-      if (problem) { toast(problem); inp.value = byokModelFor(p); return; }   // back to the model in use
-      settings.byokModels[inp.dataset.byokModel] = id; saveSettings(); renderTop();
-    });
+  $$('[data-key-add]').forEach(inp => {
+    inp.addEventListener('focus', () => loadKeyModels(inp.dataset.keyAdd));
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addKeyModel(inp); } });
+    inp.addEventListener('change', () => { if (inp.value.trim()) addKeyModel(inp); });
   });
   const kq = $('#kmQ');
   if (kq) kq.addEventListener('input', () => { keyForm.kmQ = kq.value; const p = providerInfo($('#kmBox').dataset.pid); if (p) $('#kmList').innerHTML = kmListHTML(p); });
@@ -4799,11 +5548,12 @@ function keysPaneHTML(saved) {
   const pcOnly = provs.length && provs[0].pcOnly;
   let h = '<div><h4>My keys</h4><p>' + (pcOnly ? 'Use your own account with OpenAI, Anthropic, Gemini and more. The key stays on this PC. No Forge limit: you pay your provider directly.'
     : 'Use your own account with OpenAI, Anthropic, Gemini and 40 more, or your own server. No Forge limit: you pay your provider directly.') + '</p></div>';
+  if (saved.length) h += myModelsHTML();
   if (saved.length || pcRows) {
     h += '<div class="kd-sec">Saved keys</div><div class="kd-saved">' + pcRows + saved.map(p => {
       const on = (S.modelId || '').indexOf('key:' + p.id + ':') === 0;
       return '<div class="kd-key' + (on ? ' on' : '') + '"><div class="kk-name"><b>' + esc(p.name) + '</b><code>' + (p.last4 ? 'key ••••' + esc(p.last4) : 'saved') + '</code></div>' +
-        '<input type="text" list="dl-' + esc(p.id) + '" data-byok-model="' + esc(p.id) + '" value="' + esc(byokModelFor(p)) + '" placeholder="' + esc(p.model_placeholder) + '" spellcheck="false" aria-label="' + esc(p.name) + ' model">' +
+        '<input type="text" list="dl-' + esc(p.id) + '" data-key-add="' + esc(p.id) + '" placeholder="Add a model, for example ' + esc(p.model_placeholder || byokModelFor(p)) + '" spellcheck="false" aria-label="Add a ' + esc(p.name) + ' model">' +
         '<datalist id="dl-' + esc(p.id) + '">' + modelOptions(p) + '</datalist>' +
         (canListKey(p) ? '<button class="btn" data-act="test-key" data-id="' + esc(p.id) + '" title="Check the key and the model">Test</button>' : '') +
         '<button class="btn' + (on ? '' : ' primary') + '" data-act="use-key" data-id="' + esc(p.id) + '">' + (on ? 'In use' : 'Use') + '</button>' +
@@ -4845,6 +5595,48 @@ function keysPaneHTML(saved) {
       '<button class="btn primary" data-act="save-key"' + (keyForm.busy ? ' disabled' : '') + '>' + (keyForm.busy ? 'Saving…' : (here ? 'Update key' : 'Save key')) + '</button></div></div>';
   }
   return h;
+}
+// The person's models across their keys: the first is the primary, then the fallbacks, in this order.
+function myModelsHTML() {
+  const mine = myModels();
+  if (!mine.length) return '<div class="kd-sec">Your models</div><div class="kd-card muted">Add a model to one of your keys below. Add more and they become fallbacks: when one is out of quota or not answering, Forge moves to the next on its own.</div>';
+  return '<div class="kd-sec">Your models · the primary, then fallbacks in this order</div><div class="kd-card kd-list kd-mine">' + mine.map((x, i) => {
+    const p = providerInfo(x.p), info = p && p.models.find(m => m.id === x.m), id = 'key:' + x.p + ':' + x.m, on = S.modelId === id;
+    return '<div class="kd-row' + (on ? ' on' : '') + '"><span class="dot" style="background:' + SOURCE_COLORS.key + '"></span>' +
+      '<span class="kd-n" title="' + esc(x.m) + '">' + esc((info && info.name) || x.m) + '</span><span class="spacer"></span><code>' + esc(p ? p.name : x.p) + '</code>' +
+      '<span class="pill' + (i ? '' : ' live') + '">' + (i ? 'Fallback ' + i : 'Primary') + '</span>' +
+      (on ? '<span class="kd-inuse" title="In use">' + ic('check') + '</span>' : '<button class="mini ghost" data-act="use-model" data-id="' + esc(id) + '">Use</button>') +
+      '<button class="mini ghost" data-act="mm-up" data-i="' + i + '" title="' + (i === 1 ? 'Make it the primary' : 'Move up') + '" aria-label="Move ' + esc(x.m) + ' up"' + (i ? '' : ' disabled') + '>' + ic('up') + '</button>' +
+      '<button class="mini ghost" data-act="mm-del" data-i="' + i + '" title="Take it off the list" aria-label="Take ' + esc(x.m) + ' off the list">' + ic('x') + '</button></div>';
+  }).join('') + '</div>' + (mine.length > 1 ? '' : '<p class="kd-hint">Add another model and it becomes a fallback: when this one is out of quota or not answering, Forge moves to it on its own.</p>');
+}
+// Move a model up the list, or take it off (the one in use passes to the next).
+function moveMyModel(i, up) {
+  const mine = myModels(), x = mine[i];
+  if (!x) return;
+  const all = settings.myModels.filter(y => y !== x);
+  if (up) {
+    const prev = mine[i - 1];
+    if (!prev) return;
+    all.splice(all.indexOf(prev), 0, x);
+  } else if (S.modelId === 'key:' + x.p + ':' + x.m) {
+    const next = mine.find(y => y !== x);
+    S.modelId = next ? 'key:' + next.p + ':' + next.m : defaultModelId();
+  }
+  settings.myModels = all;
+  saveMyModels(); fixModelChoice(); renderTop(); scheduleSave(); renderKeys();
+}
+function addKeyModel(inp) {
+  const p = providerInfo(inp.dataset.keyAdd);
+  const id = p ? resolveModel(p, inp.value) : inp.value.trim();
+  if (!p || !id) return;
+  const problem = modelProblem(p, id);
+  if (problem) { toast(problem); return; }
+  const first = !myModels().length;
+  if (!addMyModel(p.id, id)) { toast(id + ' is already in your models'); inp.value = ''; return; }
+  if (first || getModel().mode !== 'byok') S.modelId = 'key:' + p.id + ':' + id;
+  fixModelChoice(); renderTop(); scheduleSave(); renderKeys();
+  toast(id + (first ? ' added and selected' : ' added as fallback ' + (myModels().length - 1)));
 }
 function localPaneHTML() {
   const on = S.modelId === 'local';
@@ -4933,34 +5725,35 @@ function kmBoxHTML(p) {
   return '<div class="km-head"><input type="search" id="kmQ" class="km-q" value="' + esc(keyForm.kmQ || '') + '" placeholder="Search ' + km.models.length + ' models' + (free ? ' (type “free” for the ' + free + ' free ones)' : '') + '" spellcheck="false" aria-label="Search ' + esc(p.name) + ' models">' +
     '<button class="mini" data-act="km-retry" data-id="' + esc(p.id) + '" title="Ask ' + esc(p.name) + ' again">' + ic('refresh') + '</button></div>' +
     '<div class="km-list" id="kmList" role="listbox" aria-label="' + esc(p.name) + ' models">' + kmListHTML(p) + '</div>' +
-    '<small>Click a model to use it. Only chat models are listed.</small>';
+    '<small>Click a model to add it to your models and use it. Add more for fallbacks. Only chat models are listed.</small>';
 }
 function kmListHTML(p) {
   const km = keyModels[p.id];
   const q = (keyForm.kmQ || '').trim().toLowerCase();
-  const sel = ($('#kModel') && $('#kModel').value.trim()) || byokModelFor(p);
+  const mine = new Set(myModels().filter(x => x.p === p.id).map(x => x.m));
   const list = km.models.filter(m => !q || (m.id + ' ' + (m.name || '') + (isFree(m) ? ' free' : '')).toLowerCase().indexOf(q) >= 0);
   if (!list.length) return '<div class="km-msg">No model matches “' + esc(keyForm.kmQ) + '”.</div>';
-  return list.map(m => '<button class="km-item' + (m.id === sel ? ' on' : '') + '" role="option" aria-selected="' + (m.id === sel) + '" data-act="km-pick" data-id="' + esc(p.id) + '" data-model="' + esc(m.id) + '">' +
+  return list.map(m => '<button class="km-item' + (mine.has(m.id) ? ' on' : '') + '" role="option" aria-selected="' + mine.has(m.id) + '" data-act="km-pick" data-id="' + esc(p.id) + '" data-model="' + esc(m.id) + '">' +
     '<span class="km-n">' + esc(m.name || m.id) + '</span>' + (isFree(m) ? '<span class="km-free">Free</span>' : '') + (m.name ? '<code>' + esc(m.id) + '</code>' : '') +
-    (m.id === sel ? ic('check') : '') + '</button>').join('');
+    (mine.has(m.id) ? ic('check') : '') + '</button>').join('');
 }
 function pickKeyModel(pid, id) {
   const p = providerInfo(pid);
   if (!p || !id) return;
   const values = {};
   $$('#keysBody [data-field]').forEach(inp => { const v = inp.value.trim(); if (v) values[inp.dataset.field] = v; });
-  settings.byokModels[pid] = id; saveSettings();
+  const added = addMyModel(pid, id);
   S.modelId = 'key:' + pid + ':' + id; fixModelChoice(); renderTop(); scheduleSave();
-  keyForm.status = { pid: pid, kind: 'ok', text: id + ' is selected. Your answers now use it.' };
+  const n = myModels().length;
+  keyForm.status = { pid: pid, kind: 'ok', text: id + (added ? ' is added to your models and selected.' : ' is selected.') + (n > 1 ? ' Your other ' + plural(n - 1, 'model') + ' are fallbacks.' : ' Your answers now use it.') };
   renderKeysKeepingInput(values, id);
   toast(getModel().name + ' is selected');
 }
 async function testKey(pid) {
   const p = providerInfo(pid);
   if (!p || !hooks.api.testKey) return;
-  const row = document.querySelector('[data-byok-model="' + pid + '"]');
-  const raw = keyForm.provider === pid && $('#kModel') ? $('#kModel').value : row ? row.value : byokModelFor(p);
+  const row = document.querySelector('[data-key-add="' + pid + '"]');
+  const raw = keyForm.provider === pid && $('#kModel') ? $('#kModel').value : (row && row.value.trim()) || byokModelFor(p);
   const model = resolveModel(p, raw);
   if (model && !MODEL_ID_RE.test(model)) { setKeyStatus(pid, 'bad', NAME_NOT_ID(model)); if (keyForm.provider !== pid) toast(NAME_NOT_ID(model)); return; }
   setKeyStatus(pid, '', 'Testing your ' + p.name + ' key…');
@@ -5019,7 +5812,7 @@ async function saveKey() {
       setKeyStatus(prov.id, 'bad', 'Key saved. ' + problem);
       toast(prov.name + ' key saved. Now pick a model');
     } else {
-      settings.byokModels[prov.id] = model; saveSettings();
+      addMyModel(prov.id, model);
       S.modelId = 'key:' + prov.id + ':' + model; fixModelChoice(); renderTop(); scheduleSave();
       setKeyStatus(prov.id, km && km.state === 'error' ? 'bad' : 'ok', 'Key saved. ' + model + ' is selected.' + (km && km.state === 'error' ? ' But ' + prov.name + ' said: ' + km.message : ''));
       toast(prov.name + ' key saved. ' + model + ' is selected');
@@ -5039,7 +5832,10 @@ function renderKeysKeepingInput(values, model) {
 async function deleteKey(id) {
   const prov = providerInfo(id);
   if (!confirm('Remove your ' + (prov ? prov.name : id) + ' key from Forge?')) return;
-  try { await hooks.api.deleteKey(id); toast('Key removed'); } catch (e) { toast(e.message || 'Couldn\'t remove the key'); }
+  try {
+    await hooks.api.deleteKey(id); toast('Key removed');
+    settings.myModels = settings.myModels.filter(x => x.p !== id); saveMyModels();
+  } catch (e) { toast(e.message || 'Couldn\'t remove the key'); }
   await loadCatalog();
 }
 function saveLocalSettings() {
@@ -5088,7 +5884,7 @@ function onClick(e) {
   const t = e.target.closest('[data-act]');
   if (window.innerWidth < 760 && !$('#app').classList.contains('nosb')) {
     const a = t ? t.dataset.act : '';
-    if ((!e.target.closest('.sidebar') && a !== 'sb-toggle' && a !== 'row-rename' && a !== 'row-delete') || a === 'chat' || a === 'new-chat') $('#app').classList.add('nosb');
+    if ((!e.target.closest('.sidebar') && a !== 'sb-toggle' && a !== 'row-rename' && a !== 'row-delete') || a === 'chat' || a === 'new-chat' || a === 'agents' || a === 'import') $('#app').classList.add('nosb');
   }
   if (!t) { if (e.target.id === 'settingsModal') closeSettings(); return; }
   const act = t.dataset.act, chat = cur(), ws = chat.ws;
@@ -5097,12 +5893,31 @@ function onClick(e) {
   switch (act) {
     case 'send': if (chat.running) chat.running.cancel(); else send($('#input').value); break;
     case 'sug': $('#input').value = t.dataset.text; send(t.dataset.text); break;
+    case 'a2-act': a2Act(chat, t); break;
+    case 'a2-choice': { const f = a2Find(chat, t); if (f && A2.toggleChoice(f.m.a2ui, f.sid, t.dataset.bind, t.dataset.v, t.dataset.one === '1')) { renderMsg(chat, f.m); scheduleSave(); } break; }
+    case 'a2-tab': { const f = a2Find(chat, t); if (f) { const s = f.m.a2ui.s[f.sid]; s.ui = s.ui || {}; s.ui.tab = Object.assign({}, s.ui.tab, { [t.dataset.key]: +t.dataset.i }); renderMsg(chat, f.m); scheduleSave(); } break; }
     case 'new-chat': $('#content').classList.remove('wsfocus'); newChat(t.dataset.mode); break;
     case 'chat': $('#content').classList.remove('wsfocus'); switchChat(t.dataset.id); break;
     case 'del-chat': e.stopPropagation(); if (mineChat(S.chats.find(c => c.id === t.dataset.id) || {})) deleteChat(t.dataset.id); break;
     case 'keep-chat': e.stopPropagation(); keepChat(t.dataset.id); break;
     case 'shared': $('#content').classList.remove('wsfocus'); openShared(t.dataset.id); break;
     case 'share': openShare(); break;
+    case 'import': openImport(); break;
+    case 'agents': if (AG.open) closeAgents(); else openAgents(); break;
+    case 'agents-close': closeAgents(); break;
+    case 'ag-open': $('#content').classList.remove('wsfocus'); switchChat(t.dataset.id); closeAgents(); break;
+    case 'ag-stop': { const c = S.chats.find(x => x.id === t.dataset.id); if (c && c.running) c.running.cancel(); break; }
+    case 'ag-continue': { const c = S.chats.find(x => x.id === t.dataset.id); if (c && !c.running && t.dataset.msg) resume(t.dataset.msg, c); break; }
+    case 'ag-approve': { const c = S.chats.find(x => x.id === t.dataset.id); if (c && !c.running && t.dataset.msg) approveRun(c, t.dataset.msg); break; }
+    case 'ref-x': { const list = (REFS.get(chat.id) || []).slice(); list.splice(+t.dataset.i, 1); REFS.set(chat.id, list); renderRefs(chat); updateComposer(); $('#input').focus(); break; }
+    case 'open-ref': showLines(chat, t.dataset.path, +t.dataset.start, +t.dataset.end); break;
+    case 'github': openGitHub(); break;
+    case 'gh-connect': e.preventDefault(); GH.back = modalKind === 'import' ? 'import' : ''; if (modalKind !== 'github') openGitHub('connect'); else { GH.view = 'connect'; renderGitHub(); } break;
+    case 'gh-disconnect': ghForget().then(() => { GH.auth = null; GH.status = ''; renderGitHub(); toast('GitHub is disconnected on this device'); }); break;
+    case 'gh-change': ghReadForm(); GH.change = true; renderGitHub(); break;
+    case 'gh-push': ghPush(false); break;
+    case 'gh-confirm': ghPush(true); break;
+    case 'gh-back': GH.confirm = null; GH.result = null; GH.status = ''; renderGitHub(); break;
     case 'share-team': shareTeamToggle(t.dataset.id); break;
     case 'acct': openAcct(); break;
     case 'search': openPalette(); break;
@@ -5146,6 +5961,17 @@ function onClick(e) {
     case 'run-edit': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.run && m.run.status === 'planning' && !chat.running) { m.run.editing = true; renderMsg(chat, m); } break; }
     case 'run-cancel-edit': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.run) { m.run.editing = false; renderMsg(chat, m); } break; }
     case 'run-save-plan': savePlanEdit(chat, t.dataset.id); break;
+    case 'run-revise': revisePlan(chat, t.dataset.id); break;
+    case 'shot-open': openShot(chat, t.dataset.id); break;
+    case 'pv-comment': commentOnPreview(chat); break;
+    case 'sv-close': closeShot(); break;
+    case 'sv-x': SV.pins.splice(+t.dataset.i, 1); renderShot(); break;
+    case 'sv-send': sendShot(); break;
+    case 'rc-note': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.run) { NOTING = { msg: m.id, i: +t.dataset.i }; renderMsg(chat, m); requestAnimationFrame(() => requestAnimationFrame(() => { const el = $('#rcNoteText'); if (el) { el.focus(); el.select(); } })); } break; }
+    case 'rc-note-x': saveNote(chat, t.dataset.id, +t.dataset.i, ''); break;
+    case 'u-edit': startEditMsg(chat, t.dataset.id); break;
+    case 'u-edit-cancel': cancelEditMsg(chat); break;
+    case 'rc-note-cancel': { const f = $('#rcNoteForm'); NOTING = null; const m = f && chat.messages.find(x => x.id === f.dataset.id); if (m) renderMsg(chat, m); break; }
     case 'open-sample': {
       // The empty chat the link was shown in is replaced by the sample, so it doesn't pile up in the list.
       const empty = chat && !chat.messages.length && !chat.running ? chat.id : null;
@@ -5174,7 +6000,9 @@ function onClick(e) {
     case 'km-pick': pickKeyModel(t.dataset.id, t.dataset.model); break;
     case 'km-retry': loadKeyModels(t.dataset.id, true); break;
     case 'del-key': deleteKey(t.dataset.id); break;
-    case 'use-key': { const p = providerInfo(t.dataset.id); if (p) { S.modelId = 'key:' + p.id + ':' + byokModelFor(p); fixModelChoice(); renderTop(); scheduleSave(); closeSettings(); toast(getModel().name + ' is selected'); } break; }
+    case 'use-key': { const p = providerInfo(t.dataset.id); const mid = p && byokModelFor(p); if (mid) { addMyModel(p.id, mid); S.modelId = 'key:' + p.id + ':' + mid; fixModelChoice(); renderTop(); scheduleSave(); closeSettings(); toast(getModel().name + ' is selected'); } break; }
+    case 'mm-up': moveMyModel(+t.dataset.i, true); break;
+    case 'mm-del': moveMyModel(+t.dataset.i, false); break;
     case 'save-local': saveLocalSettings(); toast('Saved'); break;
     case 'test-ollama': testOllama(); break;
     case 'resume': resume(t.dataset.id); break;
@@ -5219,6 +6047,14 @@ function onClick(e) {
     case 'pdf-slides': if (ws.slides.length) printPdf(slidesDocument(ws.slides, ws.slidesTitle || 'Slides')); break;
     case 'out-open': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.output) openOutput(chat, m); break; }
     case 'out-dl': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.output) downloadOutput(chat, m, t.dataset.fmt); break; }
+    case 'g-sheet': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.output && m.output.kind === 'sheet') googleSheet(chat, outputOf(chat, m).sheet, t, m); break; }
+    case 'g-sheet-ws': if (ws.sheet) googleSheet(chat, ws.sheet, t, null); break;
+    case 'g-form': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.form) googleForm(chat, m, t); break; }
+    case 'g-script': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.form) formScriptDialog(m.form); break; }
+    case 'g-copy-form': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m && m.form) copyText(GF.asText(m.form)); break; }
+    case 'g-copy-script': if (gDlg.script) copyText(gDlg.script); break;
+    case 'g-dl-xlsx': if (gDlg.sheet) { const sh = gDlg.sheet; exportFile(() => exportXlsx(sheetForExport(sh)), safeName(sh.title, 'spreadsheet') + '.xlsx'); } break;
+    case 'g-fallback': { const f = gDlg.fallback; closeShare(); if (f) f(); break; }
     case 'dl-doc': if (ws.doc) exportFile(() => exportDocx(ws.doc, docTitle(ws.doc)), safeName(docTitle(ws.doc), 'document') + '.docx'); break;
     case 'dl-csv': if (ws.sheet) download('spreadsheet.csv', sheetCSV(ws.sheet), 'text/csv;charset=utf-8'); break;
     case 'add-row': if (ws.sheet) { ws.sheet.rows.push(ws.sheet.cols.map(c => c.type === 'num' ? 0 : '')); renderWorkspace(); scheduleSave(); } break;
@@ -5313,6 +6149,575 @@ async function deskOpenFolder() {
   if (res.files['FORGE.md'] == null && paths.length) deskDraftForgeMd(c);
 }
 
+// ---------------------------------------------------------------- agents
+// The Agents view: every project and chat Forge is working on, what each is doing now, and the ones waiting
+// for the person. Tasks started here run in the background while the person works on something else.
+// On the website they run in this tab (closing it stops them, so Forge asks first); in the Windows app,
+// while the app is open. A Web Lock is held while anything runs, which keeps a hidden tab or a minimized
+// window from being frozen (Tauri's advice for WebView2, where background throttling can't be turned off).
+const AG = { open: false, unseen: new Set(), timer: null, tick: null, release: null, draft: '', target: '', auto: true, err: '' };
+const AG_ICON = { working: 'refresh', needs: 'alert', stopped: 'stop', done: 'check' };
+function openAgents() {
+  AG.open = true;
+  $('#content').hidden = true; $('#agents').hidden = false;
+  $('#sideAgents').classList.add('on');
+  renderAgents();
+  clearInterval(AG.tick); AG.tick = setInterval(() => { if (AG.open && S.chats.some(c => c.running)) renderAgentList(); }, 1000);
+  const t = $('#agText'); if (t) t.focus();
+}
+function closeAgents() {
+  if (!AG.open) return;
+  const t = $('#agText'); if (t) AG.draft = t.value;
+  AG.open = false; clearInterval(AG.tick);
+  $('#agents').hidden = true; $('#content').hidden = false;
+  $('#sideAgents').classList.remove('on');
+}
+function agentsSoon() { if (!AG.timer) AG.timer = setTimeout(() => { AG.timer = null; if (AG.open) renderAgentList(); }, 300); }
+// Something started or stopped: the count on the sidebar row, the lock, and the view.
+function agentsChanged() {
+  const g = groupTasks(S.chats), el = $('#agCount');
+  const needs = g.needs.length, working = g.working.length;
+  if (el) {
+    el.hidden = !needs && !working;
+    el.className = 'ag-count' + (needs ? ' needs' : '');
+    el.textContent = needs ? String(needs) : String(working);
+    el.title = (working ? working + ' working' : '') + (working && needs ? ' · ' : '') + (needs ? needs + ' waiting for you' : '');
+  }
+  const busy = working > 0;
+  if (busy && !AG.release && navigator.locks && navigator.locks.request) {
+    const held = new Promise(r => { AG.release = r; });
+    navigator.locks.request('forge-agents-working', () => held).catch(() => {});
+  } else if (!busy && AG.release) { AG.release(); AG.release = null; }
+  document.title = (AG.unseen.size && document.hidden ? '(' + AG.unseen.size + ') ' : '') + document.title.replace(/^\(\d+\) /, '');
+  if (AG.open) agentsSoon();
+}
+// A task ended (done, paused, failed or waiting for approval): if the person was elsewhere, say so.
+function agentsDone(chat) {
+  const away = !isCur(chat) || document.hidden || AG.open;
+  if (away) {
+    AG.unseen.add(chat.id);
+    const t = taskState(chat, false);
+    if (t && !document.hidden) toast((chat.title === 'New chat' ? 'A task' : chat.title) + ': ' + (t.state === 'done' ? 'finished' : t.state === 'needs' ? (t.why === 'plan' ? 'the plan is ready' : 'needs you') : 'stopped'), 3500);
+  }
+  agentsChanged();
+}
+function seen(id) { if (AG.unseen.delete(id)) agentsChanged(); }
+function agentsStart() {
+  const text = ($('#agText').value || '').trim(), sel = $('#agTarget').value, auto = $('#agAuto').checked;
+  AG.target = sel; AG.auto = auto;
+  if (!text) { AG.err = 'Describe what to build or change first.'; renderAgents(); return; }
+  let chat = sel ? S.chats.find(c => c.id === sel) : null;
+  if (sel && (!chat || chat.readOnly)) { AG.err = 'That project is not here any more.'; renderAgents(); return; }
+  if (chat && chat.running) { AG.err = 'Forge is already working on ' + chat.title + '. Pick another project, or wait until it finishes.'; renderAgents(); return; }
+  if (!chat) chat = createChat('code');
+  AG.err = ''; AG.draft = ''; $('#agText').value = '';
+  send(text, { autoBuild: auto, quiet: true }, chat);
+  renderHistory(); renderAgents();
+  toast('Started: ' + (chat.title === 'New chat' ? clip(text, 40) : chat.title));
+}
+const clip = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
+function agCard(item) {
+  const c = item.chat, t = item.task, last = [...c.messages].reverse().find(m => m.role === 'ai');
+  const kind = chatKind(c), title = c.title === 'New chat' ? (kind === 'code' ? 'New project' : 'New chat') : c.title;
+  const ctx = c.running, secs = ctx && ctx.startedAt ? fmtDur(Date.now() - ctx.startedAt) : (last && last.time) || '';
+  const pill = t.state === 'working' ? 'Working' + (secs ? ' · ' + secs : '') : t.state === 'needs' ? (t.why === 'plan' ? 'Plan to approve' : t.why === 'paused' ? 'Paused' : 'Needs you')
+    : t.state === 'stopped' ? 'Stopped' : 'Done' + (secs ? ' · ' + secs : '');
+  const acts = [];
+  if (t.state === 'working') acts.push('<button class="mini" data-act="ag-stop" data-id="' + c.id + '">' + ic('stop') + ' Stop</button>');
+  if (t.state === 'needs' && t.why === 'plan' && last) acts.push('<button class="mini primary" data-act="ag-approve" data-id="' + c.id + '" data-msg="' + last.id + '">' + ic('check') + ' Approve and build</button>');
+  if ((t.state === 'needs' && t.why !== 'plan') || t.state === 'stopped') { if (last) acts.push('<button class="mini primary" data-act="ag-continue" data-id="' + c.id + '" data-msg="' + last.id + '">' + ic('play') + ' Continue</button>'); }
+  acts.push('<button class="mini" data-act="ag-open" data-id="' + c.id + '">' + ic('external') + ' Open</button>');
+  const thumb = last && last.shot && !c.running ? shotURL(c, last) : '';
+  return '<div class="ag-card st-' + t.state + (AG.unseen.has(c.id) ? ' new' : '') + '">' +
+    (thumb ? '<button class="ag-shot" data-act="ag-open" data-id="' + c.id + '" title="Open ' + esc(title) + '"><img src="' + thumb + '" alt=""></button>' : '') +
+    '<div class="ag-top"><span class="ag-ic">' + (t.state === 'working' ? '<span class="spin"></span>' : ic(AG_ICON[t.state])) + '</span>' +
+      '<b class="ag-title" title="' + esc(title) + '">' + esc(title) + '</b><span class="ag-pill">' + esc(pill) + '</span></div>' +
+    '<div class="ag-now">' + esc(t.text) + '</div>' +
+    '<div class="ag-meta">' + ic(kind === 'code' ? 'code' : kind === 'paper' ? 'book' : 'sparkles') + '<span>' + (kind === 'code' ? 'Code' : kind === 'paper' ? 'Paper' : 'Agent') + '</span>' +
+      (t.prog ? '<span>· ' + (t.state === 'working' ? 'Step ' + Math.min(t.prog.done + 1, t.prog.total) + ' of ' + t.prog.total + (t.prog.title ? ': ' + esc(clip(t.prog.title, 60)) : '')
+        : t.prog.done + ' of ' + plural(t.prog.total, 'step') + ' done') + '</span>' : '') +
+      (last && last.modelLabel ? '<span>· ' + esc(last.modelLabel) + '</span>' : '') + '</div>' +
+    (t.prog ? '<div class="ag-bar"><i style="width:' + Math.round(100 * t.prog.done / t.prog.total) + '%"></i></div>' : '') +
+    '<div class="ag-acts">' + acts.join('') + '</div></div>';
+}
+// The form is drawn when the view opens or a task starts; the list below it refreshes while tasks run.
+function renderAgentList() {
+  const box = $('#agList');
+  if (!box || !AG.open) return;
+  const g = groupTasks(S.chats);
+  const sec = (label, list, empty) => '<section class="ag-sec"><h3>' + label + (list.length ? ' <span>' + list.length + '</span>' : '') + '</h3>' +
+    (list.length ? '<div class="ag-grid">' + list.map(agCard).join('') + '</div>' : '<p class="ag-empty">' + empty + '</p>') + '</section>';
+  box.innerHTML = sec('Waiting for you', g.needs, 'Nothing is waiting for you.') +
+    sec('Working', g.working, 'Nothing is running. Start a task above, or send a message in any project.') +
+    (g.recent.length ? sec('Finished today', g.recent, '') : '');
+}
+function renderAgents() {
+  const box = $('#agents');
+  if (!box || !AG.open) return;
+  const typing = $('#agText'); if (typing) AG.draft = typing.value;
+  const focus = document.activeElement && document.activeElement.id;
+  const projects = S.chats.filter(c => c.mode === 'code' && !c.readOnly && mineChat(c) && c.ws.order.length);
+  box.innerHTML = '<div class="ag-wrap">' +
+    '<div class="ag-head"><div><h2>Agents</h2><p>' + (DK.enabled ? 'Forge works on several projects at once while the app is open, even minimized.' : 'Forge works on several projects at once while this tab is open. Closing the tab stops them.') +
+      ' Start a task here and carry on with something else.</p></div><button class="icon-btn" data-act="agents-close" title="Close" aria-label="Close Agents">' + ic('x') + '</button></div>' +
+    '<form class="ag-new" id="agNewForm"><textarea class="input" id="agText" rows="2" placeholder="Describe an app to build, or a change to one of your projects…" aria-label="New task">' + esc(AG.draft) + '</textarea>' +
+      '<div class="ag-new-row"><select class="input" id="agTarget" aria-label="Project"><option value="">New project</option>' +
+        projects.map(c => '<option value="' + c.id + '"' + (AG.target === c.id ? ' selected' : '') + (c.running ? ' disabled' : '') + '>' + esc(c.title) + (c.running ? ' (working)' : '') + '</option>').join('') + '</select>' +
+        '<label class="gh-check" title="A new project starts with a plan. Forge can build it without waiting for you to approve it."><input type="checkbox" id="agAuto"' + (AG.auto ? ' checked' : '') + '>Build right away</label>' +
+        '<span class="spacer"></span><span class="ag-model">' + esc(modelLabel(getModel())) + '</span><button class="btn primary" type="submit">' + ic('play') + 'Start</button></div>' +
+      (AG.err ? '<div class="share-err">' + esc(AG.err) + '</div>' : '') + '</form><div id="agList"></div></div>';
+  renderAgentList();
+  if (focus === 'agText') { const t = $('#agText'); t.focus(); t.selectionStart = t.selectionEnd = t.value.length; }
+}
+
+// ---------------------------------------------------------------- screenshots
+// A screenshot of the finished app goes with each build or change that has a preview (kept in this browser,
+// engine/shots.js). The person can pin comments on it, or on a fresh screenshot of the preview; each comment
+// says which element it is on, so any model can act on it, and they go back as one change.
+const SHOT = { url: new Map(), data: new Map(), loading: new Set() };   // message id → data URL ('' = not here)
+function shotURL(chat, m) {
+  const url = SHOT.url.get(m.id);
+  if (url !== undefined) return url;
+  if (!SHOT.loading.has(m.id)) {
+    SHOT.loading.add(m.id);
+    getShot(m.id).then(s => { SHOT.url.set(m.id, s ? s.url : ''); if (s) SHOT.data.set(m.id, s); renderMsg(chat, m); });
+  }
+  return '';
+}
+function shotHTML(chat, m, user) {
+  const url = shotURL(chat, m);
+  if (!url) return '';
+  const s = m.shot, pins = user && s.pins ? s.pins.map((p, i) => '<span class="shot-pin" style="left:' + (100 * p.x / s.w).toFixed(2) + '%;top:' + (100 * p.y / s.h).toFixed(2) + '%">' + (i + 1) + '</span>').join('') : '';
+  const can = !user && !chat.readOnly && mineChat(chat);
+  return '<figure class="shot-card' + (user ? ' u' : '') + '"><button class="shot-img" data-act="shot-open" data-id="' + m.id + '" title="' + (user ? 'See the comments' : 'Open the screenshot') + '"><span class="shot-in"><img src="' + url + '" alt="Screenshot of the preview">' + pins + '</span></button>' +
+    (user ? '' : '<figcaption>' + ic('eye') + '<span>The app after this ' + (m.kind === 'run' ? 'build' : 'change') + '</span>' + (can ? '<button class="mini" data-act="shot-open" data-id="' + m.id + '">' + ic('note') + ' Comment on it</button>' : '') + '</figcaption>') + '</figure>';
+}
+// The end of a build or change: a screenshot of the result, from the preview on screen or one out of sight.
+async function keepResultShot(ctx) {
+  const chat = ctx.chat, m = ctx.msg;
+  if (ctx.cancelled || chat.readOnly || !findEntry(chat.ws.files)) return;
+  const st = addStep(ctx, { label: 'Taking a screenshot of the result', detail: '' });
+  try {
+    if (!checkFrame(ctx)) await bgOpen(ctx, false);
+    ctx.check();
+    const shot = await Promise.race([takeShot(ctx), new Promise(r => setTimeout(() => r(null), 20000))]);
+    ctx.check();
+    if (!shot) { st.detail = 'Skipped: the preview did not give one'; endStep(ctx, st); return; }
+    SHOT.url.set(m.id, shot.url); SHOT.data.set(m.id, shot);
+    m.shot = { w: shot.width, h: shot.height };
+    putShot(m.id, shot);
+    st.detail = 'Below. Click it to comment on what to change';
+    endStep(ctx, st);
+  } catch (e) {
+    if (e === CANCEL || ctx.cancelled) { if (st.status === 'running') endStep(ctx, st, 'stopped'); throw e; }
+    st.detail = 'Skipped'; endStep(ctx, st);
+  }
+}
+// The viewer: { chat, msg (null for a fresh screenshot), shot, pins: [{ x, y, text }], view (only looking) }
+let SV = null;
+async function openShot(chat, id) {
+  const m = chat.messages.find(x => x.id === id);
+  if (!m || !m.shot) return;
+  const s = SHOT.data.get(id) || await getShot(id);
+  if (!s) { toast('This screenshot is kept only in the browser that took it.'); return; }
+  const view = m.role === 'user' || chat.readOnly || !mineChat(chat);
+  SV = { chat: chat, msg: id, shot: s, view: view, pins: m.role === 'user' && m.shot.pins ? m.shot.pins.map(p => Object.assign({}, p)) : [] };
+  showShot();
+}
+async function commentOnPreview(chat) {
+  if (!chat || chat.readOnly || !mineChat(chat)) return;
+  const f = checkFrame({ chat: chat, pvBg: false });
+  if (!f) { toast('Open the preview first.'); return; }
+  toast('Taking a screenshot of the preview…', 2500);
+  const shot = await Promise.race([takeShot({ chat: chat, pvBg: false }), new Promise(r => setTimeout(() => r(null), 20000))]);
+  if (!shot) { toast('The preview did not give a screenshot. Reload it and try again.'); return; }
+  SV = { chat: chat, msg: null, shot: shot, view: false, pins: [] };
+  showShot();
+}
+function showShot() {
+  const box = $('#shotView');
+  box.hidden = false; document.body.classList.add('sv-open');
+  renderShot();
+  const close = box.querySelector('[data-act="sv-close"]'); if (close) close.focus();
+}
+function closeShot() { SV = null; const box = $('#shotView'); box.hidden = true; box.innerHTML = ''; document.body.classList.remove('sv-open'); }
+function renderShot() {
+  if (!SV) return;
+  const s = SV.shot, busy = !!SV.chat.running, n = SV.pins.filter(p => p.text && p.text.trim()).length;
+  const pin = (p, i) => '<span class="shot-pin" style="left:' + (100 * p.x / s.width).toFixed(2) + '%;top:' + (100 * p.y / s.height).toFixed(2) + '%">' + (i + 1) + '</span>';
+  const row = (p, i) => '<li class="sv-row"><span class="shot-pin static">' + (i + 1) + '</span><div><div class="sv-where">' + esc(describePin(p, s)) + '</div>' +
+    (SV.view ? '<div class="sv-text">' + esc(p.text || '') + '</div>' : '<textarea class="input" rows="2" data-i="' + i + '" placeholder="What should change here?">' + esc(p.text || '') + '</textarea>') + '</div>' +
+    (SV.view ? '' : '<button class="icon-btn sm" data-act="sv-x" data-i="' + i + '" title="Remove this comment" aria-label="Remove comment ' + (i + 1) + '">' + ic('x') + '</button>') + '</li>';
+  $('#shotView').innerHTML = '<div class="sv-box"><div class="sv-head"><div><h3 id="svTitle">' + (SV.view ? 'Screenshot' : 'Comment on the screenshot') + '</h3><p>' +
+      (SV.view ? (SV.pins.length ? 'The comments sent with it.' : 'How the app looked.') : 'Click anything on the page to pin a comment on it. Forge gets each comment with the element under it.') + '</p></div>' +
+      '<button class="icon-btn" data-act="sv-close" aria-label="Close">' + ic('x') + '</button></div>' +
+    '<div class="sv-body"><div class="sv-img"><div class="sv-in' + (SV.view ? '' : ' pinnable') + '" id="svIn" style="max-width:' + Math.round(Math.min(1100, Math.max(480, s.width * 1.2))) + 'px"><img src="' + s.url + '" alt="Screenshot of the preview" draggable="false">' + SV.pins.map(pin).join('') + '</div></div>' +
+      '<aside class="sv-side">' + (SV.pins.length ? '<ol class="sv-list">' + SV.pins.map(row).join('') + '</ol>' : '<p class="ag-empty">' + (SV.view ? 'No comments.' : 'No comments yet. Click on the screenshot where something should change.') + '</p>') +
+      (SV.view ? '' : '<div class="sv-foot">' + (busy ? '<span class="rc-hint">Forge is working on this project. Send when it finishes.</span>' : '') +
+        '<button class="btn primary" data-act="sv-send"' + (n && !busy ? '' : ' disabled') + '>' + ic('play') + (n ? 'Send ' + plural(n, 'comment') : 'Send') + '</button></div>') + '</aside></div></div>';
+}
+function sendShot() {
+  if (!SV || SV.view) return;
+  const chat = SV.chat, s = SV.shot, pins = SV.pins.filter(p => p.text && p.text.trim());
+  if (!pins.length || chat.running) return;
+  const text = pinsPrompt(pins, s);
+  const shot = { url: s.url, width: s.width, height: s.height, map: s.map, pins: pins.map(p => ({ x: Math.round(p.x), y: Math.round(p.y), text: p.text.trim().slice(0, 1000) })) };
+  closeShot();
+  if (!isCur(chat)) switchChat(chat.id);
+  send(text, { quiet: true, shot: shot }, chat);
+}
+function initShotView() {
+  const box = $('#shotView');
+  box.addEventListener('click', e => {
+    if (e.target === box) { closeShot(); return; }
+    const inner = e.target.closest('#svIn');
+    if (!inner || !SV || SV.view || e.target.closest('.shot-pin')) return;
+    const img = inner.querySelector('img'), r = img.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const x = (e.clientX - r.left) / r.width * SV.shot.width, y = (e.clientY - r.top) / r.height * SV.shot.height;
+    if (SV.pins.length >= 12) { toast('Up to 12 comments on one screenshot.'); return; }
+    SV.pins.push({ x: x, y: y, text: '' });
+    renderShot();
+    const ta = box.querySelectorAll('.sv-list textarea'); if (ta.length) ta[ta.length - 1].focus();
+  });
+  box.addEventListener('input', e => {
+    const ta = e.target.closest('textarea[data-i]');
+    if (!ta || !SV) return;
+    SV.pins[+ta.dataset.i].text = ta.value;
+    const n = SV.pins.filter(p => p.text && p.text.trim()).length, b = box.querySelector('[data-act="sv-send"]');
+    if (b) { b.disabled = !n || !!SV.chat.running; b.lastChild.textContent = n ? 'Send ' + plural(n, 'comment') : 'Send'; }
+  });
+  box.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeShot(); } });
+}
+
+// ---------------------------------------------------------------- select code and ask
+// Selected lines in the editor ("Ask Forge" or Ctrl+L) wait above the chat box until the next message,
+// which carries them to the model as excerpts (engine/refs.js). Kept per chat for this visit only.
+const REFS = new Map();
+function refChip(r, act, i) {
+  const tip = r.path + ', ' + (r.start === r.end ? 'line ' + r.start : 'lines ' + r.start + '–' + r.end) + (r.gone ? ' (changed since)' : '');
+  return act === 'open-ref'
+    ? '<button class="ref-chip" data-act="open-ref" data-path="' + esc(r.path) + '" data-start="' + r.start + '" data-end="' + r.end + '" title="Show ' + esc(tip) + '">' + ic('code') + '<span>' + esc(refLabel(r)) + '</span></button>'
+    : '<span class="ref-chip" title="' + esc(tip) + '">' + ic('code') + '<span>' + esc(refLabel(r)) + '</span><button type="button" data-act="ref-x" data-i="' + i + '" aria-label="Remove ' + esc(refLabel(r)) + '">' + ic('x') + '</button></span>';
+}
+function renderRefs(chat) {
+  const box = $('#compRefs');
+  if (!box) return;
+  const list = chat && chat.mode === 'code' && !chat.readOnly ? REFS.get(chat.id) || [] : [];
+  box.hidden = !list.length;
+  box.innerHTML = list.map((r, i) => refChip(r, 'x', i)).join('');
+}
+function askAbout(chat, path, s) {
+  const ref = makeRef(path, s.doc, s.from, s.to);
+  if (!ref || !isCur(chat)) return;
+  REFS.set(chat.id, addRef(REFS.get(chat.id), ref));
+  renderRefs(chat); updateComposer();
+  if (window.innerWidth <= 1000) $('#content').classList.remove('wsfocus');   // a narrow screen shows one side at a time (openPane)
+  const input = $('#input'); input.focus();
+}
+// A reference in a sent message: open its file and select the lines (where the code is now, if it moved).
+function showLines(chat, path, start, end) {
+  const ws = chat.ws;
+  if (ws.files[path] == null) { toast(path + ' is no longer in the project.'); return; }
+  const m = chat.messages.find(x => x.refs && x.refs.some(r => r.path === path && r.start === start && r.end === end));
+  const ref = m ? relocate(m.refs.find(r => r.path === path && r.start === start && r.end === end), ws.files[path]) : { start: start, end: end };
+  ws.active = path; ws.tab = 'editor';
+  openPane(); renderTabs(); renderWorkspace();
+  loadEditorMod().then(() => setTimeout(() => { if (ED && ED.chatId === chat.id && ED.path === path) ED.api.selectLines(ref.start, ref.end); }, 0));
+  if (ref.gone) toast('That code has changed since. This shows the lines where it was.');
+}
+
+// ---------------------------------------------------------------- import a project, push to GitHub
+// Import: a ZIP file or a GitHub repository becomes a new Code project (engine/importer.js, engine/github.js).
+// Push: the project goes to GitHub as one new commit. The GitHub token stays on this device (the browser's
+// storage, or Windows Credential Manager in the Windows app): the app talks to api.github.com itself, and
+// Forge's server never sees the token.
+const GH_STORE = 'forge.github', GH_LOGIN = 'forge.github.login';
+const GH = { auth: null, view: '', back: '', busy: false, status: '', err: false, chatId: null, change: false, target: 'new', name: '', priv: true, repo: '', branch: '', message: '', confirm: null, result: null, job: 0 };
+function ghOpts() {
+  // Local checks only: a stand-in GitHub on this computer (tests/fake-github.mjs), never on the real site.
+  try {
+    const b = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && localStorage.getItem('forge.githubApi');
+    if (b) return { base: b, raw: b + '/raw' };
+  } catch (e) { /* no storage */ }
+  return {};
+}
+async function ghAuth() {
+  try {
+    if (DK.enabled && DK.ghToken) {
+      const token = await DK.ghToken.get();
+      return token ? { token: token, login: localStorage.getItem(GH_LOGIN) || '' } : null;
+    }
+    const v = JSON.parse(localStorage.getItem(GH_STORE) || 'null');
+    return v && v.token ? v : null;
+  } catch (e) { return null; }
+}
+async function ghKeep(v) {
+  if (DK.enabled && DK.ghToken) { await DK.ghToken.set(v.token); localStorage.setItem(GH_LOGIN, v.login); return; }
+  localStorage.setItem(GH_STORE, JSON.stringify({ token: v.token, login: v.login }));
+}
+async function ghForget() {
+  if (DK.enabled && DK.ghToken) await DK.ghToken.del().catch(() => {});
+  try { localStorage.removeItem(GH_STORE); localStorage.removeItem(GH_LOGIN); } catch (e) { /* no storage */ }
+}
+const ghLink = (url, text) => (DK.enabled ? '<button type="button" class="kk-link" data-act="dk-open-url" data-url="' + esc(url) + '">' + text + '</button>' : '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + text + '</a>');
+const ghBtnLink = (url, text, primary) => (DK.enabled ? '<button class="btn' + (primary ? ' primary' : '') + '" data-act="dk-open-url" data-url="' + esc(url) + '">' + text + '</button>'
+  : '<a class="btn' + (primary ? ' primary' : '') + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + text + '</a>');
+function renderGhBtn(chat) {
+  const b = $('#ghBtn');
+  if (b) b.hidden = !chat || chat.mode !== 'code' || !!chat.readOnly || !mineChat(chat) || !chat.ws.order.length;
+}
+function ghStatus(text, err) {
+  GH.status = text || ''; GH.err = !!err;
+  const el = $('#ghStatus') || $('#impStatus');
+  if (el) { el.textContent = GH.status; el.classList.toggle('err', GH.err); }
+}
+function ghSetBusy(on) {
+  GH.busy = on;
+  $$('#shareBody button, #shareBody input, #shareBody textarea').forEach(el => { el.disabled = on; });
+}
+
+// ---- Import
+async function openImport() {
+  modalKind = 'import'; GH.status = ''; GH.err = false; GH.busy = false;
+  $('#shareTitle').textContent = 'Import a project';
+  $('#shareSub').textContent = 'Bring in code to keep building it with Forge.';
+  GH.auth = await ghAuth();
+  renderImport();
+  $('#shareModal').classList.add('open');
+  const i = $('#impUrl'); if (i) i.focus();
+}
+function renderImport() {
+  if (modalKind !== 'import') return;
+  $('#shareBody').innerHTML =
+    '<div class="gh-sec"><h4>From GitHub</h4>' +
+    '<form class="gh-row" id="impForm"><input class="input" id="impUrl" placeholder="github.com/owner/repo" aria-label="Link to a GitHub repository" autocomplete="off" spellcheck="false" required>' +
+    '<button class="btn primary" type="submit">' + ic('github') + 'Import</button></form>' +
+    '<p>' + (GH.auth ? 'Private repositories work too: you are connected as <b>@' + esc(GH.auth.login) + '</b>.' : 'Public repositories need nothing more. For a private one, <a href="#" data-act="gh-connect">connect GitHub</a> first.') +
+    ' A link to a folder (…/tree/main/web) brings in just that folder.</p></div>' +
+    '<div class="gh-sep"></div>' +
+    '<div class="gh-sec"><h4>From a ZIP file</h4>' +
+    '<label class="gh-drop" id="impDrop">' + ic('upload') + '<b>Choose a ZIP file</b><span>or drop it here · up to 50 MB</span><input type="file" id="impZip" accept=".zip,application/zip" hidden></label></div>' +
+    '<p class="gh-note">Forge leaves out node_modules, build folders, images and other binary files, and secret files such as .env. A project keeps up to 500 files and 5 MB.' +
+    (DK.enabled ? ' To keep images too, unzip it and use Open folder.' : '') + '</p>' +
+    '<div class="gh-status' + (GH.err ? ' err' : '') + '" id="impStatus" role="status">' + esc(GH.status) + '</div>';
+  const drop = $('#impDrop');
+  drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) importZipFile(f); });
+}
+async function importZipFile(file) {
+  if (GH.busy) return;
+  if (!/\.zip$/i.test(file.name) && file.type !== 'application/zip') { ghStatus('That is not a ZIP file.', true); return; }
+  if (file.size > 50e6) { ghStatus('That ZIP file is over 50 MB. Leave out node_modules and build folders, then zip it again.', true); return; }
+  const job = ++GH.job;
+  ghSetBusy(true); ghStatus('Reading ' + file.name + '…');
+  try {
+    const { default: JSZip } = await import('jszip');
+    const r = await filesFromZip(await file.arrayBuffer(), JSZip, { onProgress: (d, n) => { if (job === GH.job) ghStatus('Reading files: ' + d + ' of ' + n); } });
+    if (job !== GH.job || modalKind !== 'import') return;
+    if (!Object.keys(r.files).length) throw new Error('Forge found no files it can use in it. ' + skippedNote(r.skipped));
+    openImported({ title: file.name.replace(/\.zip$/i, '').replace(/[-_](main|master)$/i, ''), files: r.files, note: skippedNote(r.skipped) });
+  } catch (e) {
+    if (job !== GH.job) return;
+    ghSetBusy(false); ghStatus((e && e.message) || String(e), true);
+  }
+}
+async function importGitHub(input) {
+  if (GH.busy) return;
+  const target = parseRepo(input);
+  if (!target) { ghStatus('That is not a link to a GitHub repository. Paste one like github.com/owner/repo.', true); return; }
+  const job = ++GH.job;
+  ghSetBusy(true); ghStatus('Reading ' + target.owner + '/' + target.repo + ' on GitHub…');
+  try {
+    const auth = await ghAuth();
+    const r = await importRepo(ghClient(auth && auth.token, ghOpts()), target, { onProgress: (d, n) => { if (job === GH.job) ghStatus('Downloading files: ' + d + ' of ' + n); } });
+    if (job !== GH.job || modalKind !== 'import') return;
+    openImported({ title: r.title, files: r.files, note: skippedNote(r.skipped), link: r.link, from: target.owner + '/' + target.repo + (target.path ? '/' + target.path : '') });
+  } catch (e) {
+    if (job !== GH.job) return;
+    ghSetBusy(false); ghStatus((e && e.message) || String(e), true);
+  }
+}
+function openImported(o) {
+  const was = cur(), empty = was && was.mode === 'code' && !was.messages.length && !was.running && !was.ws.order.length ? was.id : null;
+  const c = createChat('code'), paths = Object.keys(o.files).sort();
+  c.title = String(o.title || 'Imported project').slice(0, 80);
+  c.ws.files = o.files; c.ws.order = paths; c.ws.active = firstFile(o.files); c.ws.tab = 'editor';
+  if (o.link) c.ws.git = Object.assign({}, o.link, { msgs: 0 });
+  if (empty) { const i = S.chats.findIndex(x => x.id === empty); if (i >= 0) S.chats.splice(i, 1); }
+  GH.busy = false;
+  closeShare();
+  S.cur = c.id; renderAll(); openPane(); scheduleSave();
+  toast('Imported ' + (o.from || c.title) + ' · ' + plural(paths.length, 'file') + (o.note ? '. ' + o.note : ''));
+}
+
+// ---- Push
+async function openGitHub(view) {
+  const chat = cur();
+  const forPush = view !== 'connect';
+  if (forPush && (!chat || chat.mode !== 'code' || chat.readOnly || !mineChat(chat))) return;
+  modalKind = 'github';
+  Object.assign(GH, { view: view || '', status: '', err: false, busy: false, result: null, confirm: null, change: false, chatId: forPush ? chat.id : null });
+  GH.auth = await ghAuth();
+  if (forPush) {
+    const link = chat.ws.git;
+    GH.name = repoName(chat.title === 'New chat' ? 'forge-project' : chat.title); GH.repo = ''; GH.branch = ''; GH.target = 'new'; GH.priv = true;
+    GH.message = commitMessage(chat.messages.slice((link && link.msgs) || 0).filter(m => m.role === 'user').map(m => m.text), link ? 'Update from Forge' : 'First version, made with Forge');
+  }
+  $('#shareTitle').textContent = 'GitHub';
+  $('#shareSub').textContent = !forPush ? 'Connect your GitHub account.' : chat.ws.git ? 'Send your changes to ' + chat.ws.git.owner + '/' + chat.ws.git.repo + '.' : 'Put this project in a GitHub repository.';
+  renderGitHub();
+  $('#shareModal').classList.add('open');
+  const t = $('#ghToken'); if (t) t.focus();
+}
+function ghReadForm() {
+  const v = id => { const el = $('#' + id); return el ? el.value : null; };
+  if (v('ghName') != null) GH.name = v('ghName');
+  if (v('ghRepo') != null) GH.repo = v('ghRepo');
+  if (v('ghBranch') != null) GH.branch = v('ghBranch');
+  if (v('ghMsg') != null) GH.message = v('ghMsg');
+  const pr = $('#ghPriv'); if (pr) GH.priv = pr.checked;
+}
+function renderGitHub() {
+  if (modalKind !== 'github') return;
+  const chat = S.chats.find(c => c.id === GH.chatId);
+  let h;
+  if (!GH.auth || GH.view === 'connect' || !chat) h = ghConnectHTML();
+  else if (GH.result) h = ghResultHTML(GH.result);
+  else if (GH.confirm) h = ghConfirmHTML(GH.confirm);
+  else h = ghWhoHTML() + ghPushHTML(chat);
+  $('#shareBody').innerHTML = h + '<div class="gh-status' + (GH.err ? ' err' : '') + '" id="ghStatus" role="status">' + esc(GH.status) + '</div>';
+}
+function ghConnectHTML() {
+  return '<div class="gh-sec"><p>Forge uses a token from your GitHub account. It stays on this device' + (DK.enabled ? ', in Windows Credential Manager,' : '') +
+    ' and is never sent to Forge\'s server.</p>' +
+    '<p>1. ' + ghLink('https://github.com/settings/personal-access-tokens/new', 'Create a fine-grained token') + ' on GitHub.<br>' +
+    '2. Repository access: <b>All repositories</b>, or only the ones Forge may use.<br>' +
+    '3. Permissions: <b>Contents</b>: Read and write. To let Forge make new repositories, also <b>Administration</b>: Read and write.<br>' +
+    '4. Generate it and paste it here.</p>' +
+    '<p>A ' + ghLink('https://github.com/settings/tokens/new?scopes=repo&description=Forge', 'classic token with the repo scope') + ' works too.</p>' +
+    '<form class="gh-row" id="ghTokenForm"><input class="input" type="password" id="ghToken" placeholder="github_pat_… or ghp_…" aria-label="GitHub token" autocomplete="off" spellcheck="false" required>' +
+    '<button class="btn primary" type="submit">Connect</button></form></div>';
+}
+function ghWhoHTML() {
+  return '<div class="gh-who">' + ic('github') + '<span>Connected as <b>@' + esc(GH.auth.login || 'you') + '</b></span><span class="spacer"></span><button class="mini" data-act="gh-disconnect">Disconnect</button></div>';
+}
+function ghPushHTML(chat) {
+  const link = chat.ws.git && !GH.change ? chat.ws.git : null;
+  let h = '';
+  if (link) {
+    h += '<div class="gh-linked">' + ic('github') + ghLink(repoUrl(link, link.branch), esc(link.owner + '/' + link.repo + (link.root ? '/' + link.root : ''))) +
+      '<span>· ' + esc(link.branch) + '</span><span class="spacer"></span><button class="mini" data-act="gh-change">Change</button></div>';
+  } else {
+    h += '<div class="gh-choice" role="radiogroup" aria-label="Where to push">' +
+      '<label class="' + (GH.target === 'new' ? 'on' : '') + '"><input type="radio" name="ghTarget" value="new"' + (GH.target === 'new' ? ' checked' : '') + '>New repository</label>' +
+      '<label class="' + (GH.target === 'existing' ? 'on' : '') + '"><input type="radio" name="ghTarget" value="existing"' + (GH.target === 'existing' ? ' checked' : '') + '>Existing repository</label></div>';
+    h += GH.target === 'new'
+      ? '<div class="gh-row"><input class="input" id="ghName" value="' + esc(GH.name) + '" aria-label="Name of the new repository" spellcheck="false"></div>' +
+        '<label class="gh-check"><input type="checkbox" id="ghPriv"' + (GH.priv ? ' checked' : '') + '>Private: only you and people you add can see it</label>'
+      : '<div class="gh-row"><input class="input" id="ghRepo" value="' + esc(GH.repo) + '" placeholder="owner/repo or a github.com link" aria-label="Repository" spellcheck="false"></div>' +
+        '<div class="gh-row"><input class="input" id="ghBranch" value="' + esc(GH.branch) + '" placeholder="Branch (blank: its main branch)" aria-label="Branch" spellcheck="false"></div>';
+  }
+  h += '<div class="gh-sec"><h4>What changed</h4><textarea class="input gh-msg" id="ghMsg" aria-label="Commit message">' + esc(GH.message) + '</textarea></div>' +
+    '<div class="gh-row"><span class="spacer" style="flex:1"></span><button class="btn primary" data-act="gh-push"' + (chat.running ? ' disabled title="Wait until Forge finishes"' : '') + '>' + ic('upload') + 'Push</button></div>' +
+    '<p class="gh-note">' + (chat.running ? 'Forge is still working on this project: push when it is done. ' : '') +
+      'Forge adds one commit and never rewrites history. It never pushes .env or other secret files, and it only deletes files it had and you deleted.</p>';
+  return h;
+}
+function ghConfirmHTML(c) {
+  const list = c.plan.replaced.slice(0, 5).map(p => '<b>' + esc(p) + '</b>').join(', ') + (c.plan.replaced.length > 5 ? ' and ' + (c.plan.replaced.length - 5) + ' more' : '');
+  return '<div class="gh-warn">' + esc(c.plan.r.owner + '/' + c.plan.r.repo) + ' already has ' + plural(c.plan.replaced.length, 'file') + ' with the same name as this project\'s: ' + list +
+    '. Pushing replaces ' + (c.plan.replaced.length === 1 ? 'it' : 'them') + ' in a new commit; GitHub keeps the old ' + (c.plan.replaced.length === 1 ? 'version' : 'versions') + ' in the history. Nothing is deleted.</div>' +
+    '<div class="gh-row"><button class="btn" data-act="gh-back">Back</button><span class="spacer" style="flex:1"></span><button class="btn primary" data-act="gh-confirm">Replace and push</button></div>';
+}
+function ghResultHTML(r) {
+  const where = '<b>' + esc(r.link.owner + '/' + r.link.repo) + '</b> on <b>' + esc(r.branch) + '</b>';
+  const pulled = Object.keys(r.pulled.files).length + r.pulled.deleted.length;
+  let text;
+  if (r.mode === 'same') text = 'GitHub already has this version of the project, so there was nothing to push.';
+  else if (r.mode === 'branch') text = 'GitHub has newer changes to the same ' + (r.conflicts.length === 1 ? 'file' : 'files') + ' (' + r.conflicts.slice(0, 4).map(esc).join(', ') + '), so Forge didn\'t overwrite them: it pushed your version to a new branch, ' +
+    where + '. Open a pull request to compare the two and merge them. Your next pushes go to this branch.';
+  else text = 'Pushed ' + plural(r.pushed, 'changed file') + (r.deleted ? ' and deleted ' + plural(r.deleted, 'file') : '') + ' to ' + where + '.';
+  if (pulled) text += ' Forge also brought in ' + plural(pulled, 'change') + ' made on GitHub.';
+  return '<div class="gh-done"><p>' + text + '</p><div class="gh-row">' +
+    (r.compare ? ghBtnLink(r.compare, 'Open a pull request', true) : '') +
+    ghBtnLink(r.url, 'View on GitHub', !r.compare) + '<span class="spacer" style="flex:1"></span><button class="btn" data-act="close-share">Done</button></div></div>';
+}
+async function ghConnect(token) {
+  token = String(token || '').trim();
+  if (!token || GH.busy) return;
+  ghSetBusy(true); ghStatus('Checking the token with GitHub…');
+  try {
+    const u = await ghClient(token, ghOpts()).user();
+    await ghKeep({ token: token, login: u.login });
+    GH.auth = { token: token, login: u.login }; GH.view = ''; GH.busy = false; GH.status = ''; GH.err = false;
+    toast('Connected to GitHub as @' + u.login);
+    if (GH.back === 'import') { GH.back = ''; openImport(); return; }
+    if (!GH.chatId) { closeShare(); return; }
+    renderGitHub();
+  } catch (e) {
+    ghSetBusy(false); ghStatus((e && e.message) || String(e), true);
+  }
+}
+async function ghPush(confirmed) {
+  const chat = S.chats.find(c => c.id === GH.chatId);
+  if (!chat || GH.busy || !GH.auth) return;
+  if (chat.running) { ghStatus('Wait until Forge finishes working on this project, then push.', true); return; }
+  if (!confirmed) ghReadForm();
+  const ws = chat.ws, gh = ghClient(GH.auth.token, ghOpts());
+  let owner = null;
+  ghSetBusy(true);
+  try {
+    let plan = confirmed && GH.confirm ? GH.confirm.plan : null;
+    if (!plan) {
+      let repo, branch = null;
+      if (ws.git && !GH.change) ({ owner, repo, branch } = ws.git);
+      else if (GH.target === 'new') {
+        const name = repoName(GH.name);
+        ghStatus('Making ' + name + ' on GitHub…');
+        let made;
+        try { made = await gh.createRepo(name, GH.priv, 'Made with Forge'); } catch (e) {
+          if (e.status === 422) throw new Error('You already have a repository called ' + name + '. Pick another name, or choose Existing repository.');
+          if (e.status === 403 || e.status === 404) throw new Error('Your token can\'t make repositories. Make one at github.com/new and choose Existing repository, or give the token Administration: Read and write.');
+          throw e;
+        }
+        owner = made.owner.login; repo = made.name; branch = made.default_branch || null;
+        GH.target = 'existing'; GH.repo = owner + '/' + repo;   // a retry goes to the repository just made
+      } else {
+        const t = parseRepo(GH.repo);
+        if (!t) throw new Error('Write the repository like owner/repo, or paste its github.com link.');
+        owner = t.owner; repo = t.repo; branch = GH.branch.trim() || t.branch || null;
+      }
+      ghStatus('Comparing with GitHub…');
+      plan = await planPush(gh, { owner: owner, repo: repo, branch: branch, link: ws.git, files: ws.files });
+      if (!plan.linked && plan.replaced.length) {
+        GH.confirm = { plan: plan }; GH.busy = false; GH.status = ''; GH.err = false; renderGitHub(); return;
+      }
+    }
+    ghStatus(plan.mode === 'branch' ? 'GitHub changed the same files: pushing to a new branch…' : plan.mode === 'same' ? 'Checking…' : 'Pushing ' + plural(plan.changes.length + plan.deletes.length, 'change') + '…');
+    const res = await applyPush(gh, plan, GH.message);
+    // What GitHub changed and Forge didn't comes into the project.
+    Object.keys(res.pulled.files).forEach(p => { ws.files[p] = res.pulled.files[p]; if (!ws.order.includes(p)) ws.order.push(p); });
+    res.pulled.deleted.forEach(p => { delete ws.files[p]; ws.order = ws.order.filter(x => x !== p); if (ws.active === p) ws.active = firstFile(ws.files); });
+    ws.git = Object.assign({}, res.link, { msgs: chat.messages.length });
+    res.conflicts = plan.conflicts;
+    Object.assign(GH, { result: res, confirm: null, change: false, busy: false, status: '', err: false });
+    scheduleSave();
+    if (isCur(chat)) renderWorkspace();
+    renderGitHub();
+  } catch (e) {
+    GH.confirm = null; GH.busy = false;
+    if (e && e.code === 'token') { GH.view = 'connect'; renderGitHub(); }
+    else renderGitHub();
+    let msg = (e && e.message) || String(e);
+    // Someone else's repository (an imported public one, say): no token setting helps.
+    if (e && e.code === 'no_push' && owner && owner.toLowerCase() !== String(GH.auth && GH.auth.login).toLowerCase())
+      msg = 'This repository belongs to ' + owner + ', and your account can\'t push to it. Press Change and push to a new repository of your own, or fork it on GitHub and push to your fork.';
+    ghStatus(msg, true);
+  }
+}
+
 // ---------------------------------------------------------------- start-up
 // Sample chats: played back without AI, labelled Sample.
 const SAMPLE_MODEL = { id: 'sample', mode: 'sample', name: 'Sample', speed: 1 };
@@ -5396,7 +6801,7 @@ async function init() {
   if (hooks.user.role === 'admin' && !DK.enabled && $('#sideAdmin')) $('#sideAdmin').hidden = false;
   if (canTeams() && $('#sideTeams')) $('#sideTeams').hidden = false;
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') pollBell(true);
+    if (document.visibilityState === 'visible') { pollBell(true); agentsChanged(); }
     if (document.visibilityState !== 'visible' || !catalog.loaded || Date.now() - (catalog.loadedAt || 0) <= 60000) return;
     loadCatalog().then(() => { loadShared(); loadTeams().then(teamPull); if (sharedOpen && S.cur === sharedOpen.id) openShared(sharedOpen.id); });
   });
@@ -5406,14 +6811,38 @@ async function init() {
     if (j) { history.replaceState(null, '', location.pathname + location.search); openJoin(j[1]); }
   };
   window.addEventListener('hashchange', linked);
+  // The edit box of a sent message: Enter runs it again, Shift+Enter is a new line, Escape cancels.
+  document.addEventListener('keydown', e => {
+    if (e.target.id !== 'uEditText') return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); cancelEditMsg(cur()); }
+    else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); rerunEdited(cur(), e.target.form.dataset.id, e.target.value); }
+  });
+  // Fields on live-app cards keep their values in the card's data model.
+  const a2Bind = e => { const el = e.target.closest && e.target.closest('[data-a2-bind]'); if (el) a2Field(cur(), el); };
+  document.addEventListener('input', a2Bind);
+  document.addEventListener('change', a2Bind);
+  document.addEventListener('input', e => {
+    if (e.target.id !== 'uEditText') return;
+    if (EDITING) EDITING.text = e.target.value;
+    e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 320) + 'px';
+  });
   document.addEventListener('submit', e => {
     const id = e.target.id;
     if (id === 'shareForm') { e.preventDefault(); shareAdd($('#shareEmail').value); }
     else if (id === 'teamCreateForm') { e.preventDefault(); teamCreate($('#teamName').value); }
     else if (id === 'teamJoinForm') { e.preventDefault(); teamJoin($('#teamCode').value); }
     else if (id === 'teamRenameForm') { e.preventDefault(); teamRename($('#teamRename').value); }
+    else if (id === 'impForm') { e.preventDefault(); importGitHub($('#impUrl').value); }
+    else if (id === 'agNewForm') { e.preventDefault(); agentsStart(); }
+    else if (id === 'rcNoteForm') { e.preventDefault(); saveNote(cur(), e.target.dataset.id, +e.target.dataset.i, $('#rcNoteText').value); }
+    else if (id === 'uEditForm') { e.preventDefault(); rerunEdited(cur(), e.target.dataset.id, $('#uEditText').value); }
+    else if (id === 'ghTokenForm') { e.preventDefault(); ghConnect($('#ghToken').value); }
   });
-  document.addEventListener('change', e => { const sel = e.target.closest('[data-team-role]'); if (sel) teamSetRole(sel.dataset.user, sel.value, sel); });
+  document.addEventListener('change', e => {
+    const sel = e.target.closest('[data-team-role]'); if (sel) teamSetRole(sel.dataset.user, sel.value, sel);
+    if (e.target.id === 'impZip' && e.target.files && e.target.files[0]) importZipFile(e.target.files[0]);
+    if (e.target.name === 'ghTarget') { ghReadForm(); GH.target = e.target.value; renderGitHub(); }
+  });
   if (DK.enabled) DK.init();
   let narrow = window.innerWidth < 760;
   if (narrow) $('#app').classList.add('nosb');
@@ -5451,7 +6880,12 @@ async function init() {
     if (!chat.readOnly && m && m.run && m.run.status === 'planning') { m.run.template = sel.value; scheduleSave(); }
   });
   window.addEventListener('message', onPreviewMessage);
-  window.addEventListener('beforeunload', saveState);
+  initShotView();
+  window.addEventListener('beforeunload', e => {
+    saveState();
+    // On the website the work runs in this tab: closing it stops every task (the Windows app keeps its own window).
+    if (!DK.enabled && S.chats.some(c => c.running)) { e.preventDefault(); e.returnValue = ''; }
+  });
   interruptedRuns.forEach(r => serverRun(r, () => hooks.api.patchRun(r.id, { status: 'paused', paused_reason: 'interrupted', current_step: Math.min(r.current, 30) })));
   if (interruptedRuns.length) scheduleSave();
   renderAll();

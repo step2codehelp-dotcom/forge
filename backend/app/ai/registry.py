@@ -163,6 +163,21 @@ def can_see(model: str | None) -> bool:
     return bool(model) and bool(_VISION.search(model))
 
 
+# Model families that can write long answers, and how long. A one-page site is often 3,000 lines in one answer;
+# cut at the server's usual cap (max_output_tokens) its files come in pieces that stop matching. Other models
+# keep the cap: a provider refuses a limit above the model's own.
+_LONG_OUTPUT = (
+    (re.compile(r"(?:^|/)gemini-(?:2\.5|[3-9]|flash|pro)", re.I), 65_536),
+    (re.compile(r"(?:^|/)claude-(?:(?:sonnet|opus|haiku)-[4-9]|3-7-sonnet)", re.I), 32_000),
+    (re.compile(r"(?:^|/)gpt-(?:5|4\.1)", re.I), 32_768),
+)
+
+
+def long_output(model: str | None) -> int | None:
+    """The answer length a model allows when it is longer than the usual cap, else None."""
+    return next((n for rx, n in _LONG_OUTPUT if model and rx.search(model)), None)
+
+
 # How big a model is, judged from its name: the same rules as the app's engine/tier.js. Code mode falls back
 # to the biggest models first, because a small model builds a basic-looking app.
 _SMALL = re.compile(

@@ -8,6 +8,9 @@ Put a trigger in the last user message to force a failure:
   [fake:500]        provider error
   [fake:context]    400 context length exceeded
   [fake:cut]        streams a little, then the connection drops
+  [fake:slow]       thinks for a second before the first word
+Code mode's "select code and ask" ([fake:sel]): a question about the selected excerpt is answered
+by naming it; any other request adds a comment above its first line with an EDIT block.
 A model name containing "busy" always gets the 429, and one containing "spent" the quota error.
 An API key containing "busykey" gets the 429, and one containing "badkey" the bad-key error.
 One containing "silent" answers with nothing: it spent its tokens thinking.
@@ -15,6 +18,7 @@ One containing "silent" answers with nothing: it spent its tokens thinking.
 Run it on its own:  python tests/fake_provider.py 11500
 """
 import json
+import re
 import sys
 import threading
 import time
@@ -24,11 +28,79 @@ ANSWER = ("Hello from the fake provider. This answer is streamed in small pieces
           "without a real model or any API key.")
 # Forge's Code mode, end to end: a plan, a step that writes a page, and changes that claim more than they do.
 PLAN_ANSWER = "I will build a small page.\nTEMPLATE: static\nNAME: Fake Page\n- [ ] Write the page\n"
+
+
+def design_answer(prompt: str) -> str:
+    """The designer's answer: like a model that follows the design research when the prompt has it."""
+    fonts = re.search(r"Fonts that fit: (.+?) for headings, (.+?) for text", prompt)
+    accent = re.search(r"Suggested accent: (#[0-9a-f]{6})", prompt)
+    kind = re.search(r"The closest kind of app: (.+?)\.", prompt)
+    out = ["THEME: forest", "HEADING FONT: " + (fonts.group(1) if fonts else "Sora"), "BODY FONT: " + (fonts.group(2) if fonts else "Inter"), "CORNERS: soft"]
+    if accent:
+        out.append("ACCENT: " + accent.group(1))
+    out += ["MOOD: " + ("researched as " + kind.group(1) if kind else "plain"), "BRAND: Fake, icon star", "LAYOUT:", "- .app-shell with a .sidebar", "DETAILS:", "- An empty state"]
+    return "\n".join(out) + "\n"
 PAGE_FILES = ('<<<FILE path="frontend/index.html">>>\n<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>Fake Page</title>'
               '<link rel="stylesheet" href="style.css"></head>\n<body><main><h1>Fake page</h1><p>Made by the fake provider.</p></main>'
               '<script src="app.js"></script></body></html>\n<<<END FILE>>>\n<<<FILE path="frontend/style.css">>>\n'
               'body { font-family: sans-serif; margin: 40px; }\n<<<END FILE>>>\n<<<FILE path="frontend/app.js">>>\n'
               "console.log('ready');\n<<<END FILE>>>\nWrote the page.\n")
+
+
+def todo_files(delete_works: bool) -> str:
+    """A small todo app for "[fake:todo]" builds. Its Delete button does nothing until the tester's fix."""
+    remove = "items = items.filter(function (x) { return x.id !== it.id; }); save(); draw();" if delete_works else "/* not done yet */"
+    app = ("var items = JSON.parse(localStorage.getItem('todos') || 'null') || [{ id: 1, text: 'Buy milk' }, { id: 2, text: 'Walk the dog' }];\n"
+           "function save() { localStorage.setItem('todos', JSON.stringify(items)); }\n"
+           "function draw() {\n  var ul = document.getElementById('list'); ul.innerHTML = '';\n"
+           "  items.forEach(function (it) {\n    var li = document.createElement('li'), s = document.createElement('span'), b = document.createElement('button');\n"
+           "    s.textContent = it.text; b.textContent = 'Delete';\n    b.onclick = function () { " + remove + " };\n"
+           "    li.appendChild(s); li.appendChild(b); ul.appendChild(li);\n  });\n"
+           "  document.getElementById('count').textContent = items.length + ' tasks';\n}\n"
+           "document.getElementById('add').addEventListener('submit', function (e) {\n  e.preventDefault();\n"
+           "  var t = document.getElementById('task'), v = t.value.trim(); if (!v) return;\n"
+           "  items.unshift({ id: Date.now(), text: v }); t.value = ''; save(); draw();\n});\ndraw();\n")
+    page = ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>Tasks</title><link rel="stylesheet" href="style.css"></head>\n'
+            '<body><main><h1>Tasks</h1><form id="add"><label for="task">New task</label><input id="task" placeholder="What needs doing?">'
+            '<button type="submit">Add task</button></form><p id="count"></p><ul id="list"></ul></main><script src="app.js"></script></body></html>\n')
+    out = '<<<FILE path="frontend/app.js">>>\n' + app + '<<<END FILE>>>\n'
+    if not delete_works:
+        out = ('<<<FILE path="frontend/index.html">>>\n' + page + '<<<END FILE>>>\n<<<FILE path="frontend/style.css">>>\n'
+               'body { font-family: sans-serif; margin: 40px; }\nli { display: flex; gap: 8px; }\n<<<END FILE>>>\n' + out + 'Wrote the task list.\n')
+    else:
+        out += "The Delete button now removes the task.\n"
+    return out
+
+
+def selection_answer(prompt: str) -> str:
+    """Answers about the code the user selected, so a live check can see what reached the model."""
+    m = re.search(r"Excerpt of (\S+), (lines? [\d-]+)[^\n]*:\n(`{3,})\w*\n(.*?)\n\3", prompt, re.S)
+    if not m:
+        return "I can't see any selected code."
+    path, where, code = m.group(1), m.group(2), m.group(4)
+    task = prompt.rsplit("# Your task now", 1)[-1]
+    first = code.split("\n")[0]
+    if "?" in task:
+        return f"You selected {path}, {where}. It starts with `{first.strip()}` and has {len(code.splitlines())} lines."
+    note = "<!-- Changed by Forge -->" if path.endswith(".html") else "/* Changed by Forge */" if path.endswith(".css") else "// Changed by Forge"
+    indent = first[: len(first) - len(first.lstrip())]
+    return (f"Added a note above the selected code in {path}.\n\n<<<EDIT path=\"{path}\">>>\n<<<SEARCH>>>\n{first}\n"
+            f"<<<REPLACE>>>\n{indent}{note}\n{first}\n<<<END EDIT>>>\n")
+
+
+def tester_answer(prompt: str) -> str:
+    """The tester's answer: checks written from the page outline, like a model would."""
+    fields = re.search(r"^Fields: (.+)$", prompt, re.M)
+    buttons = re.search(r"^Buttons and links: (.+)$", prompt, re.M)
+    names = re.findall(r'"([^"]+)" \((?:text|textarea)\)', fields.group(1)) if fields else []
+    clicks = re.findall(r'"([^"]+)"', buttons.group(1)) if buttons else []
+    add = next((b for b in clicks if re.match(r"(add|save|create)", b, re.I)), clicks[0] if clicks else "Add")
+    out = ["TEST: Add a task", f'- type "{names[0] if names else "Task"}" = Forge check 42', f'- click "{add}"', '- see "Forge check 42"']
+    if "Delete" in clicks:
+        out += ["TEST: Delete it", '- click "Delete" next to "Forge check 42"', '- not see "Forge check 42"']
+    return "\n".join(out) + "\n"
+
+
 CLAIM_ANSWER = "I've added a footer to index.html and styled it in style.css. The footer now shows the year."
 HALF_ANSWER = ('I will add a footer to index.html and style it in style.css.\n<<<FILE path="frontend/index.html">>>\n<!DOCTYPE html>\n'
                '<html lang="en"><head><meta charset="utf-8"><title>Fake Page</title><link rel="stylesheet" href="style.css"></head>\n'
@@ -115,7 +187,20 @@ class Handler(BaseHTTPRequestHandler):
                                               "type": "invalid_request_error", "code": "context_length_exceeded"}})
 
         system = next((m.get("content") for m in msgs if m.get("role") == "system"), "") or ""
-        if "TEMPLATE: <template id>" in str(system):
+        if "You are the designer" in str(system):
+            text = design_answer(prompt)
+        elif "You are the tester" in str(system):
+            text = tester_answer(prompt)
+        elif "[fake:sel]" in prompt:
+            text = selection_answer(prompt)
+        elif "[fake:todo]" in prompt and "Forge tried the app in the preview" in prompt:
+            text = todo_files(True)
+        elif "[fake:todo]" in prompt and "Do step " in prompt:
+            text = todo_files(False)
+        elif "[fake:todo-break]" in prompt:   # a change that breaks Delete again, for the tester to catch
+            app_js = todo_files(False).split('<<<FILE path="frontend/app.js">>>')[1]
+            text = '<<<FILE path="frontend/app.js">>>' + app_js.replace("Wrote the task list.", "Tidied the list code.")
+        elif "TEMPLATE: <template id>" in str(system):
             text = PLAN_ANSWER
         elif "says this file changes" in prompt:
             text = STYLE_ANSWER
@@ -147,6 +232,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         base = {"id": "fake-1", "object": "chat.completion.chunk", "created": int(time.time()), "model": body.get("model")}
+        if "[fake:slow]" in prompt:
+            time.sleep(1.0)
         for n, p in enumerate(pieces):
             if "[fake:cut]" in prompt and n == 3:
                 self.close_connection = True

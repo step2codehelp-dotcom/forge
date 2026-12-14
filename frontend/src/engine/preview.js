@@ -3,6 +3,8 @@
 // compiled in the browser with Sucrase and its npm packages are loaded from esm.sh.
 // A small script inside the preview reports errors and failed requests to the app.
 
+import { forgeTest } from './runner.js';
+
 const SCR = 'scr' + 'ipt';
 const ENTRY_CANDIDATES = ['client/index.html', 'frontend/index.html', 'web/index.html', 'index.html', 'static/index.html', 'public/index.html', 'src/index.html'];
 const CODE_EXT = ['.jsx', '.tsx', '.js', '.ts', '.mjs', '.cjs'];
@@ -350,6 +352,29 @@ export function forgeShot(win, lib) {
     };
     // Show the end state of every animation, so a fade-in that has not played is not captured as a blank page.
     try { (d.getAnimations ? d.getAnimations() : []).forEach(function (a) { try { a.finish(); } catch (er) { /* endless, like a spinner */ } }); } catch (er) { /* old browser */ }
+    // Where each element is, so a comment pinned on the screenshot can say which element it is about.
+    var map = [];
+    try {
+      var sx = w.scrollX || 0, sy = w.scrollY || 0, els = d.body ? d.body.querySelectorAll('*') : [];
+      for (var i = 0; i < els.length && map.length < 700; i++) {
+        var el = els[i], tag = el.tagName.toLowerCase();
+        if (/^(script|style|link|meta|br|option|template|path|g|defs|use|stop|lineargradient)$/.test(tag)) continue;
+        var r = el.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4 || r.top + sy > H || r.left + sx > W) continue;
+        var cs = w.getComputedStyle(el);
+        if (cs.visibility === 'hidden' || cs.display === 'none' || cs.opacity === '0') continue;
+        var cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : [];
+        // Its own words: a label, or the text directly in it (a list item without its Delete button), or for a
+        // button, link or heading all the text in it. A wrapper gets none, so it is not named by its contents.
+        var t = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || el.getAttribute('title') || '';
+        if (!t && !/^(input|select|textarea)$/.test(tag)) {
+          for (var k = 0; k < el.childNodes.length; k++) if (el.childNodes[k].nodeType === 3) t += ' ' + el.childNodes[k].nodeValue;
+          if (!t.trim() && /^(a|button|label|h[1-6]|p|li|td|th|summary|figcaption|legend|dt|dd|blockquote)$/.test(tag)) t = el.textContent || '';
+        }
+        t = t.trim().replace(/\s+/g, ' ').slice(0, 50);
+        map.push([Math.round(r.left + sx), Math.round(r.top + sy), Math.round(r.width), Math.round(r.height), tag + (el.id ? '#' + el.id : '') + (cls.length ? '.' + cls.join('.') : ''), t]);
+      }
+    } catch (er) { /* the screenshot still helps without it */ }
     // Built with Function so no bundler rewrites the import() when this code is copied into the page.
     new Function('u', 'return import(u)')(lib).then(function (m) {
       return m.createContext(d.documentElement, { width: W, height: H, scale: Math.min(1, 1100 / W), quality: 0.8, backgroundColor: bg(), timeout: 8000, workerNumber: 0,
@@ -359,7 +384,7 @@ export function forgeShot(win, lib) {
         ctx.sandbox = { remove: function () {} };
         return m.domToJpeg(ctx).then(function (url) { try { m.destroyContext(ctx); } catch (er) { /* already gone */ } return url; });
       });
-    }).then(function (url) { P({ url: url, width: W, height: H }); }, function (err) { P({ error: String((err && err.message) || err).slice(0, 200) }); });
+    }).then(function (url) { P({ url: url, width: W, height: H, map: map }); }, function (err) { P({ error: String((err && err.message) || err).slice(0, 200) }); });
   });
 }
 
@@ -657,6 +682,7 @@ export async function buildPreview(files, opts) {
     (backend ? '<' + SCR + '>(' + forgeMock.toString() + ')(window,' + J(sampleData(files)) + ',' + J(saved.mock || null) + ')</' + SCR + '>' : '') +
     '<' + SCR + '>' + CAPTURE + '</' + SCR + '><' + SCR + '>(' + forgeWatch.toString() + ')()</' + SCR + '><' + SCR + '>(' + forgeAudit.toString() + ')()</' + SCR + '>' +
     '<' + SCR + '>(' + forgeShot.toString() + ')(window,' + JSON.stringify((opts && opts.shotLib) || SHOT_LIB) + ')</' + SCR + '>' +
+    '<' + SCR + '>(' + forgeTest.toString() + ')()</' + SCR + '>' +
     (kind === 'bundled' ? LOADING_STYLE : '');
   if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, m => m + capture);
   else if (/<html[^>]*>/i.test(html)) html = html.replace(/<html[^>]*>/i, m => m + '<head>' + capture + '</head>');

@@ -114,6 +114,11 @@ test('the reviewer finds classes that no CSS defines', () => {
   assert.deepEqual(styleFindings(files), []);
 });
 
+test('hidden always hides, even on the kit\'s pop-ups and grids', () => {
+  // A live build's pop-ups showed on load: the kit's .modal-backdrop{display:grid} beat the browser's own [hidden] rule.
+  assert.match(KIT_CSS, /:where\(\[hidden\]:not\(\[hidden="until-found"\]\)\)\{display:none!important\}/);
+});
+
 test('the kit has no specificity, so the app CSS always wins', () => {
   const rules = KIT_CSS.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@keyframes[^{]*\{(?:[^{}]*\{[^}]*\})*\s*\}/g, '');
   const selectors = [];

@@ -266,6 +266,7 @@ export function createDesktopUI(app) {
       const started = await D.run.start(pid, command, { cwd: cwd || null, approval: approval || null, onEvent: ev => onRunEvent(chat, r, ev) });
       r.id = started.runId;
       if (w && w.done && r.running) { r.stopped = true; D.run.stop(r.id).catch(() => {}); }   // stopped while starting
+      else if (w && w.serve) settle(w, { run: r });   // a server: the caller watches r and stops it
       else if (w && w.timeoutMs && r.running) {
         w.timer = setTimeout(() => {
           if (!r.running || !r.id) return;
@@ -290,7 +291,7 @@ export function createDesktopUI(app) {
   function exec(chat, command, cwd, o) {
     o = o || {};
     return new Promise(resolve => {
-      const w = { resolve: resolve, done: false, run: null, approval: null, timer: 0, timeoutMs: o.timeoutMs || 0, onAsk: o.onAsk, onStart: o.onStart };
+      const w = { resolve: resolve, done: false, run: null, approval: null, timer: 0, timeoutMs: o.timeoutMs || 0, onAsk: o.onAsk, onStart: o.onStart, serve: !!o.serve };
       if (o.signal && o.signal.aborted) { resolve({ cancelled: true }); return; }
       if (o.signal) {
         o.signal.addEventListener('abort', () => {
@@ -303,6 +304,11 @@ export function createDesktopUI(app) {
       }
       runCommand(chat, command, cwd, o.approval || null, w);
     });
+  }
+  // For the agent: start a server and resolve once it is running, with { run } (watch run.out,
+  // run.running, run.code; stop it with D.run.stop(run.id)). Stop (the signal) stops it too.
+  function serve(chat, command, cwd, o) {
+    return exec(chat, command, cwd, Object.assign({}, o, { serve: true, timeoutMs: 0 }));
   }
 
   let outFrame = 0;
@@ -448,7 +454,7 @@ export function createDesktopUI(app) {
   }
 
   const agent = createAgent({
-    D: D, linked: linked, addFile: addFile, exec: exec,
+    D: D, linked: linked, addFile: addFile, exec: exec, serve: serve,
     sync: chat => queue(chat, async () => { await ensureFolder(chat); await mirrorNow(chat, true); })
   });
 
@@ -816,6 +822,8 @@ export function createDesktopUI(app) {
   return {
     enabled: true, init, onAction, runCardHTML, mirrorSoon, beforeChange, importFolder, link, localStream, testLocal,
     linked: chat => !!linked(chat), agent, chatApprovalHTML, forgeHTML, server, serverStream, serverPaneHTML,
-    pcProviders, keyWhere, keyWhereHTML, pcSaved, pcSavedHTML, pcCount: () => pc.list().length, pcModels, pcStream, savePcKey, testPcKey
+    pcProviders, keyWhere, keyWhereHTML, pcSaved, pcSavedHTML, pcCount: () => pc.list().length, pcModels, pcStream, savePcKey, testPcKey,
+    // The GitHub token for Import and Push, in Windows Credential Manager (engine/github.js; app.js reads it back).
+    ghToken: { get: () => D.secrets.get('session:github'), set: v => D.secrets.set('session:github', v), del: () => D.secrets.delete('session:github') }
   };
 }

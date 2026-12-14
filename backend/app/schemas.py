@@ -161,10 +161,17 @@ class ChatMessage(BaseModel):
     images: list[Picture] = Field(default_factory=list, max_length=2)   # only read with purpose "look"
 
 
+class KeyModelIn(BaseModel):
+    provider: str = Field(max_length=64)
+    model: str = Field(max_length=128)
+
+
 class StreamIn(BaseModel):
     mode: Literal["platform", "byok", "mock"] = "platform"
     provider: str | None = Field(default=None, max_length=64)   # "My key": which saved key to use
     model: str = Field(default="auto", max_length=128)
+    # My key: the person's other models, tried in this order when the chosen one is out of quota or not answering.
+    fallbacks: list[KeyModelIn] = Field(default_factory=list, max_length=8)
     messages: list[ChatMessage] = Field(min_length=1, max_length=200)
     purpose: Literal["agent", "code", "look", "paper"] | None = None   # look: the art director; paper: Paper mode
     run_id: uuid.UUID | None = None

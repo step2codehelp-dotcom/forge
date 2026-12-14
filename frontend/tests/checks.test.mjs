@@ -86,3 +86,25 @@ test('a section left as "under construction" goes back to be built', () => {
   assert.deepEqual(runChecks({ 'backend/app.js': "res.status(501).json({ error: 'Not implemented' });\n" }).filter(x => x.check === 'unfinished'), [], 'the server is not the screen');
 });
 
+
+test('a script that looks up IDs the page does not have goes back to be fixed', () => {
+  // As in a live build: the page was written with menu-toggle, the script later with menuToggle.
+  const page = '<!doctype html><html><body><button id="menu-toggle">Menu</button><div id="booking-modal" hidden></div><form id="booking-form"></form>' +
+    '<script src="app.js"></script></body></html>';
+  const script = "const t = document.getElementById('menuToggle');\nconst m = document.querySelector('#bookingModal');\n" +
+    "const f = document.getElementById('bookingForm');\nt.addEventListener('click', () => m.hidden = false);\n";
+  const p = runChecks({ 'index.html': page, 'app.js': script }).filter(x => x.check === 'ids');
+  assert.equal(p.length, 1);
+  assert.equal(p[0].file, 'app.js');
+  assert.match(p[0].message, /^looks up every element ID it uses, but none of them is on the page: #menuToggle \(the page has #menu-toggle\), #bookingForm \(the page has #booking-form\), #bookingModal \(the page has #booking-modal\)\./);
+  assert.match(p[0].message, /Use the exact IDs the page has/);
+
+  // Matching IDs, IDs the script makes itself, and one lookup for an element made later are all fine.
+  const ok = "const t = document.getElementById('menu-toggle');\nconst d = document.createElement('div'); d.id = 'toast';\n" +
+    "document.body.append(d);\ndocument.getElementById('toast').textContent = 'Saved';\ndocument.querySelector('#booking-form .btn');\n" +
+    "const later = document.getElementById('results-table');\n";
+  assert.deepEqual(runChecks({ 'index.html': page, 'app.js': ok }).filter(x => x.check === 'ids'), []);
+  // React mounts on #root from index.html; the server's files are not the page.
+  assert.deepEqual(runChecks({ 'frontend/index.html': '<div id="root"></div>', 'frontend/src/main.jsx': "createRoot(document.getElementById('root'));\n",
+    'backend/app.js': "document.getElementById('a'); document.getElementById('b');\n" }).filter(x => x.check === 'ids'), []);
+});

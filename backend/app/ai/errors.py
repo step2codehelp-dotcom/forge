@@ -143,6 +143,14 @@ def _short(text: str, secrets: list[str]) -> str:
     return text[:300]
 
 
+def _limit_name(quota_id: str) -> str:
+    """Gemini's quota ids in words: GenerateRequestsPerDayPerProjectPerModel-FreeTier -> requests per day (free tier)."""
+    what = ("input tokens" if "InputToken" in quota_id else "output tokens" if "OutputToken" in quota_id
+            else "tokens" if "Token" in quota_id else "requests")
+    per = " per day" if "PerDay" in quota_id else " per minute" if "PerMinute" in quota_id else ""
+    return what + per + (" (free tier)" if "FreeTier" in quota_id else "")
+
+
 def normalize(exc: BaseException, provider: str | None = None, secrets: list[str] | None = None) -> GatewayError:
     if isinstance(exc, GatewayError):
         return exc
@@ -173,9 +181,18 @@ def normalize(exc: BaseException, provider: str | None = None, secrets: list[str
     else:
         code = "provider_down"
 
+    # Gemini names the limits it hit after its links (cut from the short text): a limit per minute is a
+    # short wait, not a quota used up until tomorrow.
+    hit = sorted(set(re.findall(r'quotaId"?\s*[:=]\s*"?([A-Za-z-]+)', text)))
+    if code == "quota_exceeded" and hit and all("PerMinute" in q for q in hit):
+        code = "rate_limited"
+        resets = resets or now + timedelta(seconds=60)
     if code == "quota_exceeded" and resets is None and ("day" in lowered or "daily" in lowered):
         resets = next_utc_midnight(now)
     detail = _short(text, secrets or [])
+    if hit:
+        names = list(dict.fromkeys(_limit_name(q) for q in hit))
+        detail = re.split(r"\s*For more information", detail)[0].rstrip(". ") + ". Limit reached: " + ", ".join(names) + "."
     message = FRIENDLY[code]
     if detail and detail.lower() not in message.lower():
         message = f"{message} ({detail})"

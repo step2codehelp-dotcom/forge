@@ -173,6 +173,7 @@ function rules(o) {
       : '- The notes contain no results of the author\'s own, so write no results and no made-up numbers. Where evidence is needed, describe how it could be evaluated.',
     '- Never call a result "surprising" or "unexpected", and never call part of the method "essential" or "critical" unless the notes compare results without it.',
     '- ' + PLAIN,
+    '- Say each thing once, where it belongs. Don\'t restate the title, the research question or the contributions in every section, don\'t open paragraphs the same way, and never reuse a sentence or a stock phrase from an earlier section.',
     '- Markdown only: paragraphs, "### " subsections, lists where they help, and a Markdown table only for numbers from the notes. No images: Forge draws the figures and places them where you put their [[figN]] line.',
     v.anonymous ? '- ' + v.name + ' reviews anonymously: no author names, affiliations or acknowledgements, and refer to the author\'s own earlier work in the third person ("Ruiz et al. showed"), never "our previous work".' : '',
     ...(v.guidelines || []).map(g => '- ' + v.name + ': ' + g)
@@ -306,9 +307,56 @@ export function unsupportedNumbers(text, notes) {
   });
   return out.slice(0, 12);
 }
-/** What a check without a model finds in a draft: invented citations, unsupported numbers, hype words. */
+// Small words that don't make a phrase on their own ("of the work in the" is not a repeated phrase).
+const SMALL = new Set(('a an the of on in for and or to with from by is are was were be been this that these those it its as at we our us ' +
+  'which who whose than then also both each such can may not no more most other into over between while when where how what all one two').split(' '));
+/**
+ * Phrases the paper repeats across sections: the same words in many paragraphs read as filler ("Two lines of work
+ * stand out" in every section). The paper's own names (words of the title, question, contributions and section
+ * names) don't count, so a method's name can appear as often as it needs to. Returns [{ phrase, paras, sections }].
+ */
+export function repeatedPhrases(sections, o) {
+  const ol = (o && o.outline) || {};
+  const known = new Set((String(ol.title || '') + ' ' + (ol.question || '') + ' ' + (ol.contributions || []).join(' ') + ' ' + Object.keys(sections).join(' '))
+    .toLowerCase().match(/[a-z][a-z0-9-]*/g) || []);
+  const where = new Map();
+  let total = 0;
+  for (const name of Object.keys(sections)) {
+    const paras = stripHeading(sections[name] || '').replace(CITE_RE, ' ').split(/\n\s*\n/)
+      .filter(p => !/^\s*(#|\||\[\[|[-*] |\d+\. )/.test(p) && wordCount(p) >= 12);
+    total += paras.length;
+    for (const p of paras) {
+      const w = p.toLowerCase().replace(/[^a-z0-9'\s-]/g, ' ').split(/\s+/).filter(Boolean), seen = new Set();
+      for (let i = 0; i + 4 <= w.length; i++) {
+        const g = w.slice(i, i + 4), content = g.filter(x => !SMALL.has(x) && !/^\d/.test(x));
+        if (content.length < 2 || content.every(x => known.has(x))) continue;
+        seen.add(g.join(' '));
+      }
+      seen.forEach(g => { const e = where.get(g) || { paras: 0, sections: [] }; e.paras++; if (!e.sections.includes(name)) e.sections.push(name); where.set(g, e); });
+    }
+  }
+  const min = Math.max(3, Math.ceil(total * 0.2));
+  const hits = [...where].filter(([, e]) => e.paras >= min && e.sections.length >= 3).sort((a, b) => b[1].paras - a[1].paras);
+  // One repeated sentence makes many overlapping four-word phrases: they are joined back into one span.
+  const out = [];
+  for (const [g, e] of hits) {
+    const w = g.split(' ');
+    const run = out.find(r => r.words.join(' ').includes(w.slice(0, 3).join(' ')) || r.words.join(' ').includes(w.slice(1).join(' ')));
+    if (!run) { out.push({ words: w, paras: e.paras, sections: e.sections }); continue; }
+    const span = run.words;
+    if (span.slice(-3).join(' ') === w.slice(0, 3).join(' ')) span.push(w[3]);
+    else if (span.slice(0, 3).join(' ') === w.slice(1).join(' ')) span.unshift(w[0]);
+  }
+  return out.slice(0, 6).map(r => ({ phrase: r.words.length > 10 ? r.words.slice(0, 10).join(' ') + '…' : r.words.join(' '), paras: r.paras, sections: r.sections }));
+}
+/** What a check without a model finds in a draft: invented citations, unsupported numbers, hype words, repeated phrases. */
 export function integrityFindings(sections, o) {
   const out = [];
+  // A phrase repeated across the paper is reworded everywhere but where it first appears.
+  const again = {};
+  repeatedPhrases(sections, o).forEach(r => r.sections.slice(1).forEach(n => { (again[n] = again[n] || []).push(r.phrase); }));
+  Object.keys(again).forEach(name => out.push({ section: name, problem: 'Phrases repeated from other sections: ' + again[name].map(x => '"' + x + '"').join(', ') + '.',
+    fix: 'Reword them or leave them out here, so each point is made once.' }));
   Object.keys(sections).forEach(name => {
     const nums = unsupportedNumbers(sections[name], o.notes);
     if (nums.length) out.push({ section: name, problem: 'These numbers are not in the author\'s notes: ' + nums.join(', ') + '.', fix: 'Remove them or use numbers from the notes. Never invent results.' });

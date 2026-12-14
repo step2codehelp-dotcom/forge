@@ -90,7 +90,8 @@ class Target:
 # Gemini 2.5 and 3 think before they answer, and the thinking counts against the answer's token limit. At the default
 # level a long file can use all of it: the model drafts the file while thinking, then the answer starts partway through
 # the file and stops early. Code gets a low level, so the limit goes to the code itself.
-GEMINI_THINKS = re.compile(r"^(?:gemini|vertex_ai)/gemini-(?:2\.5|[3-9])", re.I)
+# "gemini-flash-latest" and "gemini-pro-latest" are names for the newest ones, so they think too.
+GEMINI_THINKS = re.compile(r"^(?:gemini|vertex_ai)/gemini-(?:2\.5|[3-9]|flash|pro)", re.I)
 
 
 def for_purpose(t: Target, purpose: str | None) -> Target:
@@ -364,6 +365,12 @@ def mock_answer(prompt: str, purpose: str | None, n_tokens: int, system: str = "
     agent = _mock_agent(system, prompt)
     if agent is not None:
         return agent
+    live = _mock_live(system, prompt)
+    if live is not None:
+        return live
+    office = _mock_office(system, prompt)
+    if office is not None:
+        return office
     title = _mock_title(prompt)
     if purpose == "code":
         safe = html.escape(title)
@@ -380,6 +387,119 @@ def mock_answer(prompt: str, purpose: str | None, n_tokens: int, system: str = "
     while len(words) < n_tokens:
         words.extend(FILLER)
     return f"# Mock answer\n\n**Your request:** {title}\n\n" + " ".join(words[:n_tokens]) + "\n"
+
+
+def _mock_office(system: str, prompt: str) -> str | None:
+    """Agent mode's forms (a ```form block Forge can make into a Google Form) and spreadsheets (a Markdown table)."""
+    last = prompt.rsplit("\n\n", 1)[-1]
+    change = "THIS CHAT made a form earlier" in system and re.search(r"\b(add|remove|change)\b.*\bquestion", last, re.I)
+    if "THIS REQUEST: the user asked for a form" in system or change:
+        title = "Event registration" if re.search(r"regist|event|rsvp", last, re.I) else (
+            "Customer feedback" if re.search(r"feedback|survey", last, re.I) else _mock_title(last))
+        form = {
+            "title": title,
+            "description": "Please fill in this form. It takes about two minutes.",
+            "questions": [
+                {"title": "Full name", "type": "short", "required": True},
+                {"title": "Email address", "type": "short", "required": True},
+                {"title": "Which session will you attend?", "type": "choice", "required": True,
+                 "options": ["Morning (10:00)", "Afternoon (14:00)", "Both"]},
+                {"title": "What topics interest you?", "type": "checkboxes", "options": ["Design", "Engineering", "Product", "Marketing"]},
+                {"title": "Your city", "type": "dropdown", "options": ["Chennai", "Bengaluru", "Mumbai", "Delhi", "Other"]},
+                {"title": "How did you hear about us?", "type": "short"},
+                {"title": "How excited are you?", "type": "scale", "low": 1, "high": 5, "lowLabel": "A little", "highLabel": "Very"},
+                {"title": "Date of arrival", "type": "date"},
+                {"title": "Anything else we should know?", "type": "paragraph"},
+            ],
+        }
+        if change or "add a question" in last.lower():
+            form["questions"].insert(2, {"title": "Phone number", "type": "short"})
+        return ("Here is the form. Use **Create Google Form** under it to make it in your Google account.\n\n"
+                "```form\n" + json.dumps(form, indent=1) + "\n```\n\nYou can ask me to add, remove or change questions.")
+    if "THIS REQUEST: the user asked for a spreadsheet" in system:
+        return ("# Monthly budget\n\n"
+                "| Item | Budget | Spent |\n|---|---|---|\n"
+                "| Rent | ₹18,000 | ₹18,000 |\n| Groceries | ₹6,000 | ₹5,240 |\n| Transport | ₹2,500 | ₹2,910 |\n"
+                "| Phone and internet | ₹1,200 | ₹1,199 |\n| Eating out | ₹3,000 | ₹2,150 |\n\n"
+                "Transport is over budget this month.")
+    return None
+
+
+def _a2(sid: str, components: list[dict], data: dict) -> str:
+    return "```a2ui\n" + json.dumps({"version": "1.0", "createSurface": {"surfaceId": sid, "components": components, "dataModel": data}}) + "\n```"
+
+
+def _mock_live(system: str, prompt: str) -> str | None:
+    """Agent mode's live apps (A2UI): look up places, show a form for the details, then hand off to the provider."""
+    if "Forge's live-apps agent" not in system:
+        return None
+    today = re.search(r"Today is (\d{4}-\d{2}-\d{2})", system)
+    day = today.group(1) if today else "2026-01-01"
+    if prompt.startswith("Tool result for handoff"):
+        return ("Nothing is booked yet. Use the buttons on the card to book on the provider's own site, "
+                "and you pay there: Forge doesn't book or take payments.")
+    if prompt.startswith("Tool result for "):
+        found = re.search(r'"results":\s*\[\s*\{', prompt)
+        if not found:
+            return "Nothing like that is on the map near there. Try a bigger area or another place name."
+        return "These are real places from OpenStreetMap, nearest first. Press **Choose** on one to go on."
+    if prompt.startswith("Tool error"):
+        return "The lookup didn't work just now, so I can't show real places. Try again in a minute."
+    act = re.search(r"A2UI action: (\{.*\})", prompt, re.S)
+    if act:
+        try:
+            a = json.loads(act.group(1)).get("action", {})
+        except ValueError:
+            a = {}
+        ctx = a.get("context") or {}
+        if a.get("name") == "choose":
+            kind, name, pid = str(ctx.get("kind") or ""), str(ctx.get("name") or "this place"), str(ctx.get("id") or "")
+            def btn(event_kind: str, fields: dict) -> list[dict]:
+                context = {k: {"@path": "/" + k} for k in fields} | {"place_id": pid, "place_name": name, "kind": event_kind}
+                return [{"id": "go_t", "component": "Text", "text": "Get the booking ready"},
+                        {"id": "go", "component": "Button", "variant": "primary", "child": "go_t", "action": {"event": {"name": "details", "context": context}}}]
+            date = {"id": "date", "component": "DateTimeInput", "label": "Date", "value": {"@path": "/date"}, "enableDate": True, "min": day, "required": True}
+            if kind == "cinema":
+                comps = [{"id": "root", "component": "Column", "children": ["title", "film", "date", "seats", "go"]},
+                         {"id": "title", "component": "Text", "text": name, "variant": "h4"},
+                         {"id": "film", "component": "TextField", "label": "Film", "value": {"@path": "/film"}, "placeholder": "Which film?", "required": True},
+                         date, {"id": "seats", "component": "TextField", "label": "Seats", "variant": "number", "value": {"@path": "/seats"}}] + btn("movie", {"film": 1, "date": 1, "seats": 1})
+                return f"Good choice. Which film, which day and how many seats?\n\n" + _a2("details", comps, {"date": day, "seats": 2, "film": ""})
+            if kind == "bus_station":
+                comps = [{"id": "root", "component": "Column", "children": ["title", "from", "to", "date", "seats", "go"]},
+                         {"id": "title", "component": "Text", "text": "Bus from " + name, "variant": "h4"},
+                         {"id": "from", "component": "TextField", "label": "From", "value": {"@path": "/from"}, "required": True},
+                         {"id": "to", "component": "TextField", "label": "To", "value": {"@path": "/to"}, "required": True},
+                         date, {"id": "seats", "component": "TextField", "label": "Seats", "variant": "number", "value": {"@path": "/seats"}}] + btn("bus", {"from": 1, "to": 1, "date": 1, "seats": 1})
+                return "Where are you going, and when?\n\n" + _a2("details", comps, {"from": name, "to": "", "date": day, "seats": 1})
+            comps = [{"id": "root", "component": "Column", "children": ["title", "how", "date", "people", "go"]},
+                     {"id": "title", "component": "Text", "text": name, "variant": "h4"},
+                     {"id": "how", "component": "ChoicePicker", "label": "How", "value": {"@path": "/how"}, "variant": "mutuallyExclusive",
+                      "options": [{"label": "Delivery", "value": "delivery"}, {"label": "Takeaway", "value": "takeaway"}, {"label": "Book a table", "value": "table"}]},
+                     date, {"id": "people", "component": "TextField", "label": "People", "variant": "number", "value": {"@path": "/people"}}] + btn("food", {"how": 1, "date": 1, "people": 1})
+            return "How would you like it?\n\n" + _a2("details", comps, {"how": ["delivery"], "date": day, "people": 2})
+        if a.get("name") == "details":
+            kind = ctx.get("kind") or "place"
+            how = ctx.get("how")
+            if isinstance(how, list) and how:
+                kind = "table" if how[0] == "table" else "food"
+            args = {"kind": kind, "notes": how[0].capitalize() if isinstance(how, list) and how and how[0] != "table" else "", "title": ctx.get("film") or ctx.get("place_name") or "", "place_id": ctx.get("place_id") or "",
+                    "date": ctx.get("date") or "", "count": ctx.get("seats") or ctx.get("people") or "",
+                    "from": ctx.get("from") or "", "to": ctx.get("to") or ""}
+            return "```tool\n" + json.dumps({"name": "handoff", "args": {k: v for k, v in args.items() if v not in ("", None)}}) + "\n```"
+        return "Thanks, noted."
+    low = prompt.lower()
+    near = re.search(r"\b(?:near|in|around|at)\s+([A-Za-z][A-Za-z .,'-]{1,60}?)(?=\s+(?:for|on|to|tonight|today|tomorrow|this|and|with)\b|[.?!]|$)", prompt)
+    where = near.group(1).strip(" ,.") if near else "Chennai"
+    if re.search(r"\b(bus|buses|coach)\b", low):
+        frm = re.search(r"\bfrom\s+([A-Za-z][A-Za-z ]{1,40}?)\s+to\b", prompt)
+        args = {"kind": "bus_station", "near": frm.group(1).strip() if frm else where}
+    elif re.search(r"\b(movie|movies|film|films|cinema|cinemas|theatre|theater|ticket|tickets)\b", low):
+        args = {"kind": "cinema", "near": where}
+    else:
+        cuisine = re.search(r"\b(biryani|pizza|burger|dosa|chinese|italian|indian|sushi|coffee)\b", low)
+        args = {"kind": "food", "near": where} | ({"cuisine": cuisine.group(1)} if cuisine else {})
+    return "```tool\n" + json.dumps({"name": "places", "args": args}) + "\n```"
 
 
 async def mock_stream(messages: list[dict], purpose: str | None) -> AsyncIterator[tuple[str, object]]:

@@ -682,16 +682,25 @@ fn is_python(p: &str) -> bool {
     p == "python" || p == "python3" || p == "py"
 }
 
+/// The project's own virtual environment Python (`.venv\Scripts\python.exe`, `.venv/bin/python`): the
+/// agent runs the app with it, so it counts as `python` for the allowlist. Only this exact folder.
+fn is_venv_python(token: &str) -> bool {
+    let t = token.trim_matches(|c| c == '"' || c == '\'').replace('\\', "/").to_ascii_lowercase();
+    let t = t.strip_prefix("./").unwrap_or(&t);
+    matches!(t, ".venv/scripts/python" | ".venv/scripts/python.exe" | ".venv/bin/python" | ".venv/bin/python3")
+}
+
 /// Which allowlist entry matches these words exactly, if any.
 fn allowlist_rule(tokens: &[String], scripts: &[String]) -> Option<String> {
     if tokens.is_empty() {
         return None;
     }
-    // The program must be a bare name, not a path to some other executable.
-    if tokens[0].contains(['/', '\\']) {
+    // The program must be a bare name, not a path to some other executable (except the project's venv Python).
+    let venv = is_venv_python(&tokens[0]);
+    if tokens[0].contains(['/', '\\']) && !venv {
         return None;
     }
-    let prog = program_name(&tokens[0]);
+    let prog = if venv { "python".to_string() } else { program_name(&tokens[0]) };
     let a: Vec<String> = tokens[1..].iter().map(|t| t.to_ascii_lowercase()).collect();
     let args: Vec<&str> = a.iter().map(String::as_str).collect();
 
@@ -716,6 +725,7 @@ fn allowlist_rule(tokens: &[String], scripts: &[String]) -> Option<String> {
         (p, ["-m", "pytest", ..]) if is_python(p) => Some("python -m pytest".into()),
         (p, ["run.py", ..]) if is_python(p) => Some("python run.py".into()),
         (p, ["-m", "uvicorn", ..]) if is_python(p) => Some("python -m uvicorn".into()),
+        (p, ["-m", "venv", ".venv"]) if is_python(p) && !venv => Some("python -m venv .venv".into()),
         ("docker", ["compose", rest @ ..]) => docker_rule(rest),
         ("docker-compose", rest) => docker_rule(rest),
         _ => None,
@@ -790,6 +800,13 @@ mod tests {
             "docker compose logs",
             "docker compose logs -f api",
             "docker-compose up -d",
+            "python -m venv .venv",
+            "py -m venv .venv",
+            ".venv\\Scripts\\python -m pip install -r requirements.txt",
+            ".venv\\Scripts\\python.exe run.py",
+            ".venv/Scripts/python -m uvicorn backend.main:app --port 8000",
+            ".venv/bin/python run.py",
+            ".venv/bin/python -m pytest",
             "NPM.cmd install",
             "  npm   install  ",
         ] {
@@ -824,6 +841,14 @@ mod tests {
             "rm build.log",
             r".\node_modules\.bin\vite",
             "node_modules/.bin/jest",
+            // Only the project's own .venv Python, and only the allowlisted uses of it.
+            "env/Scripts/python run.py",
+            "venv\\Scripts\\python run.py",
+            "x/.venv/Scripts/python run.py",
+            ".venv\\Scripts\\python -c print(1)",
+            ".venv\\Scripts\\pip install requests",
+            ".venv\\Scripts\\python -m venv .venv",
+            "python -m venv other",
         ] {
             assert_eq!(kind(cmd), Kind::Other, "{cmd}: {}", reason(cmd));
         }

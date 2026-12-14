@@ -258,6 +258,9 @@ export const api = {
   listRuns: chatId => request('/api/runs' + (chatId ? '?chat_id=' + encodeURIComponent(chatId) : '')),
   patchRun: (id, body) => request('/api/runs/' + id, { method: 'PATCH', body: body }),
   patchStep: (id, idx, body) => request('/api/runs/' + id + '/steps/' + idx, { method: 'PATCH', body: body }),
+  // Agent mode's live apps: real places (OpenStreetMap), films now in cinemas (TMDB) and web search.
+  // Not retried here: the server already tries other map servers, and the agent hears about a failure.
+  tool: (name, args) => request('/api/tools/' + encodeURIComponent(name), { method: 'POST', body: args, timeout: 60000, retry: false }),
   search: (query, maxResults) => request('/api/search', { method: 'POST', body: { query: query, max_results: maxResults || 6 }, timeout: 30000 }),
   // Paper mode's references (Semantic Scholar, then OpenAlex); test: made-up papers for the Forge test model.
   paperSearch: (query, limit, test, yearMax) => request('/api/papers/search', { method: 'POST', body: { query: query, limit: limit || 8, test: !!test, year_max: yearMax || null }, timeout: 30000 }),

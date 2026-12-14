@@ -27,6 +27,8 @@
       <button class="newchat" data-act="new-chat"><i data-i="plus"></i>New chat</button>
       <button class="side-search" data-act="search" id="sideSearch" title="Search (Ctrl+K)" aria-label="Search projects and chats" aria-keyshortcuts="Control+K"><i data-i="search"></i></button>
     </div>
+    <button class="side-import" data-act="import" id="sideImport" title="Bring in a project from a ZIP file or GitHub" hidden><i data-i="upload"></i><span>Import project</span></button>
+    <button class="side-import side-agents" data-act="agents" id="sideAgents" title="Everything Forge is working on, in one place"><i data-i="layers"></i><span>Agents</span><span class="ag-count" id="agCount" hidden></span></button>
     <nav class="history" id="history" aria-label="Projects and chats"></nav>
     <div class="side-foot">
       <a class="side-btn" href="/"><i data-i="home"></i>Home</a>
@@ -60,6 +62,7 @@
       <button class="pill sim" id="statusPill" data-act="open-settings" title="Models and keys"></button>
       <button class="pill guard" id="guardBadge" data-act="guardrails" aria-haspopup="dialog" aria-expanded="false" title="What your admin's guardrails check" hidden></button>
       <div class="spacer"></div>
+      <button class="btn share-btn" data-act="github" id="ghBtn" title="Push this project to GitHub" hidden><i data-i="github"></i><span>GitHub</span></button>
       <button class="btn share-btn" data-act="share" id="shareBtn" title="Give people view-only access" hidden><i data-i="share"></i><span>Share</span></button>
       <button class="icon-btn" data-act="theme" id="themeBtn" title="Light or dark" aria-label="Light or dark"></button>
       <button class="icon-btn" data-act="open-settings" title="Models and keys" aria-label="Models and keys"><i data-i="key"></i></button>
@@ -73,6 +76,7 @@
         <div class="team-bar" id="teamBar" role="status" hidden></div>
         <div class="composer-wrap">
           <div class="composer">
+            <div class="comp-refs" id="compRefs" aria-label="Selected code to ask about" hidden></div>
             <textarea id="input" rows="1" aria-label="Message"></textarea>
             <div class="comp-row">
               <div class="comp-hint" id="compHint"></div>
@@ -88,6 +92,8 @@
         <div class="ws-body" id="wsBody"></div>
       </section>
     </div>
+    <!-- Agents: every project and chat Forge is working on, and tasks started in the background (app.js). -->
+    <section class="agents" id="agents" aria-label="Agents" hidden></section>
   </div>
 </div>
 
@@ -123,6 +129,9 @@
     <div class="dlg-body" id="shareBody"></div>
   </div>
 </div>
+
+<!-- A screenshot of the preview, with comments pinned on it (app.js openShot). -->
+<div class="shot-view" id="shotView" role="dialog" aria-modal="true" aria-labelledby="svTitle" hidden></div>
 
 <div class="present" id="present">
   <div class="stage" id="presentStage" data-act="present-next"></div>
