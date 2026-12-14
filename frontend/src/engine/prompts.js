@@ -57,7 +57,7 @@ export function buildBrief(template) {
     '- Formatting: money and numbers with Intl.NumberFormat, dates as "Today", "Yesterday" or a short date, plurals right ("1 item", "3 items").',
     '- Keyboard and phone: Enter submits, Escape closes, a label on every input, aria-label on icon buttons, works at 360px wide.',
     backend
-      ? '- Sample data: 6 to 10 realistic records in backend/sample-data.json, keyed by API path with the fields the API returns, and the seed script loading them (see FORGE.md). The preview starts with these records.'
+      ? '- Sample data: 6 to 10 realistic records in backend/sample-data.json, keyed by API path with the fields the API returns, and the seed script loading them (see FORGE.md). The preview starts with these records. An endpoint that computes something (totals, stats, chart numbers, for example /api/analytics/summary) also gets its answer there, keyed by its path ("analytics/summary": { ... }), because the preview has no server to compute it.'
       : template === 'static'
         ? '- Saved: keep the user\'s data in localStorage so a reload keeps it, and start with a few realistic examples the first time.'
         : '- Sample data: realistic records, so the app never opens empty.',
@@ -346,13 +346,15 @@ export function handoff(o) {
 const RETRY_REASONS = {
   ambiguous: 'the SEARCH text matches more than one place', missing: 'the file does not exist', not_found: 'the SEARCH text was not found',
   empty: 'the SEARCH text was empty', cut_off: 'the answer stopped before the block was finished', bad_path: 'the path is not a safe relative path',
+  shrunk: 'this FILE block would have replaced a long file with a much shorter one and dropped what the app does. Keep every feature: send EDIT blocks that change only the parts you polish',
   format: 'the block markers were not written exactly as shown, so nothing was saved. Start each file with <<<FILE path="the/path">>> on its own line (three < and three >) and end it with <<<END FILE>>>'
 };
 /** Ask again for whole files after blocks that could not be applied. */
 export function editRetryPrompt(failures) {
   return 'Some blocks in your last answer could not be applied:\n' +
     failures.map(f => '- ' + f.path + ': ' + (RETRY_REASONS[f.reason] || RETRY_REASONS.not_found)).join('\n') +
-    '\n\nSend each of these files again as one complete FILE block with your change included. Their current content is above, if they exist.';
+    (failures.every(f => f.reason === 'shrunk') ? '\n\nSend EDIT blocks for these files, with SEARCH text copied exactly from their current content above.'
+      : '\n\nSend each of these files again as one complete FILE block with your change included. Their current content is above, if they exist.');
 }
 
 export function checksPrompt(problems) {

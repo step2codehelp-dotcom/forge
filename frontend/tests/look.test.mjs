@@ -5,7 +5,7 @@ import { canSee } from '../src/engine/tier.js';
 import { styleFindings, usedClasses, templateFindings, sameTopic } from '../src/engine/look.js';
 import { forgeMock, buildPreview } from '../src/engine/preview.js';
 import { runChecks } from '../src/engine/checks.js';
-import { stepSystem, designSystem, reviewPrompt, handoff, planSystem, lookSystem, parseLook, CRAFT_RULES } from '../src/engine/prompts.js';
+import { stepSystem, designSystem, reviewPrompt, handoff, planSystem, lookSystem, parseLook, CRAFT_RULES, editRetryPrompt } from '../src/engine/prompts.js';
 import templates from '../src/engine/templates.gen.js';
 
 const withKit = (id, design) => {
@@ -74,6 +74,8 @@ test('model size decides how much design freedom a model gets', () => {
   assert.equal(t('nvidia/nemotron-3-nano-30b-a3b'), 'small');
   assert.equal(t('gemini-3.1-flash-lite'), 'small');
   assert.equal(t('llama-3.1-8b-instant'), 'small');
+  assert.equal(t('mistralai/mistral-nemo'), 'small', 'Mistral Nemo is 12B');
+  assert.equal(t('nvidia/nemotron-3-ultra'), 'large', 'not mistaken for Nemo');
   assert.equal(t('gemini-2.5-flash'), 'standard');
   assert.equal(t('qwen/qwen3-32b'), 'standard');
   assert.equal(t('gemini-2.5-pro'), 'large');
@@ -261,3 +263,23 @@ test('the starter apps open in the app shell, with real numbers and working sect
     assert.deepEqual(styleFindings(files), [], t + ': every class has CSS');
   }
 });
+
+test('a kit a model rewrote is put back, and an older full kit is left alone', () => {
+  const files = withKit('react-express-sqlite', defaultDesign(''));
+  files['frontend/src/forge-ui.css'] = ':root{--accent:red}\n.card{padding:4px}\n';
+  assert.ok(ensureKit(files, defaultDesign('')).includes('frontend/src/forge-ui.css'));
+  assert.equal(files['frontend/src/forge-ui.css'], KIT_CSS);
+  const older = '/* Forge UI: an older kit */\n' + ':where(.card){padding:20px}\n'.repeat(900);
+  files['frontend/src/forge-ui.css'] = older;
+  assert.deepEqual(ensureKit(files, defaultDesign('')), []);
+  assert.equal(files['frontend/src/forge-ui.css'], older);
+});
+
+test('a polish that would cut a long file short is asked for edits instead', () => {
+  const p = editRetryPrompt([{ path: 'frontend/src/App.jsx', reason: 'shrunk' }]);
+  assert.match(p, /dropped what the app does/);
+  assert.match(p, /Send EDIT blocks/);
+  assert.doesNotMatch(p, /one complete FILE block/);
+  assert.match(editRetryPrompt([{ path: 'a.js', reason: 'cut_off' }]), /one complete FILE block/);
+});
+

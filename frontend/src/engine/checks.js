@@ -103,6 +103,19 @@ function checkUnusedComponents(files, problems) {
   }
 }
 
+// Text a model leaves in place of a screen it did not build ("This section is under construction").
+const PLACEHOLDER = /\b(under construction|not (?:yet )?implemented|to be implemented|lorem ipsum|work in progress|(?:this|the) (?:section|page|view|screen|feature) is (?:still )?(?:being built|empty|coming)|placeholder (?:text|content|section|page))\b/i;
+const UI_FILE = /\.(jsx|tsx|vue|svelte|html?)$/;
+function checkPlaceholders(files, problems) {
+  for (const p of Object.keys(files)) {
+    if (!UI_FILE.test(p) || /(^|\/)(backend|server|api|test|tests|__tests__)\//.test(p) || /\.(test|spec|stories)\./.test(p)) continue;
+    const text = String(files[p]).replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--[\s\S]*?-->/g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+    const m = PLACEHOLDER.exec(text);
+    if (!m) continue;
+    problems.push({ check: 'unfinished', file: p, message: 'shows a placeholder ("' + m[1] + '") instead of a working screen. Build that part for real with the app\'s data, or take it out of the navigation so every section the user can open works.' });
+  }
+}
+
 function checkPackages(files, problems) {
   const localPy = new Set(Object.keys(files).filter(p => /\.py$/.test(p)).map(p => p.split('/')[0].replace(/\.py$/, '')));
   for (const p of Object.keys(files)) {
@@ -262,7 +275,7 @@ function checkClasses(files, problems) {
 
 export function runChecks(files) {
   const problems = [];
-  const tasks = [checkLocalImports, checkNamedImports, checkUnusedComponents, checkPackages, checkPorts, checkEnv, checkReadme, checkClasses];
+  const tasks = [checkLocalImports, checkNamedImports, checkUnusedComponents, checkPlaceholders, checkPackages, checkPorts, checkEnv, checkReadme, checkClasses];
   for (const t of tasks) {
     try { t(files, problems); } catch (e) { /* a check must never break the run */ }
   }

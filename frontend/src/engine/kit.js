@@ -252,6 +252,10 @@ export function ensureKit(files, design) {
   const k = kitPaths(files);
   if (!k) return [];
   const changed = [];
+  // A kit a model rewrote is put back: it no longer starts with the kit's header, or lost most of its
+  // rules (every kit Forge ever shipped is over 20 000 characters; older ones are left as they are).
+  const kit = String(files[k.kit] || '');
+  if (!kit.startsWith('/* Forge UI') || kit.length < 12000) { files[k.kit] = KIT_CSS; changed.push(k.kit); }
   if (files[k.theme] == null) { files[k.theme] = themeCss(design); changed.push(k.theme); }
   // React: main.jsx imports the kit first, so the app's own CSS comes after it.
   const main = ['main.jsx', 'main.tsx', 'index.jsx', 'index.tsx', 'main.js'].map(n => k.dir + n).find(p => files[p] != null);

@@ -1469,7 +1469,7 @@ async function streamModel(ctx, o) {
     onUsage: u => { usage = u; },
     onOpen: () => { if (o.onOpen) o.onOpen(); },
     onInfo: (label, detail) => { if (o.onInfo) o.onInfo(label, detail); },
-    onModel: label => { msg.modelLabel = label; ctx.modelLabel = label; (ctx.usedModels || (ctx.usedModels = new Set())).add(label); renderMsg(chat, msg); },
+    onModel: label => { msg.modelLabel = label; ctx.modelLabel = label; (ctx.usedModels || (ctx.usedModels = new Set())).add(label); if (o.onModel) o.onModel(label); renderMsg(chat, msg); },
     onNotice: t => endStep(ctx, addStep(ctx, { label: 'Switched model', detail: t }))
   });
   for await (const d of gen) { ctx.check(); text += d; if (o.onDelta) o.onDelta(text); }
@@ -1502,9 +1502,15 @@ async function agentTurn(ctx, o) {
       done.add(key);
       const fail = (reason, text) => { failures.push({ path: name, reason: reason, seg: i }); st.detail = text; st.status = 'error'; };
       if (!seg.path) { fail('bad_path', 'Skipped: not a safe file path'); return; }
+      // Forge UI is the design kit every screen stands on: a model never rewrites or edits it.
+      const kit = kitPaths(ws.files);
+      if (kit && seg.path === kit.kit) { delete ws.drafts[seg.path]; st.detail = 'Kept as it is: the design kit is never changed (colours and fonts go in theme.css)'; st.status = 'done'; return; }
       if (seg.type === 'file') {
         delete ws.drafts[seg.path];
         if (!seg.closed) { fail('cut_off', 'The answer stopped before this file was finished. Not saved.'); return; }
+        // A polish changes how things look; a rewrite that drops most of a long file throws features away.
+        const was = ws.files[seg.path] != null ? lineCount(ws.files[seg.path]) : 0, now = lineCount(seg.content);
+        if (o.polish && was >= 80 && now < was * 0.6) { fail('shrunk', 'Not saved: it would cut this file from ' + was + ' to ' + now + ' lines. Asking for edits instead.'); return; }
         ws.files[seg.path] = seg.content;
         if (!ws.order.includes(seg.path)) ws.order.push(seg.path);
         st.detail = lineCount(seg.content) + ' lines';
@@ -1529,6 +1535,7 @@ async function agentTurn(ctx, o) {
     res = await streamModel(ctx, {
       system: o.system, prompt: o.prompt, runId: o.runId, step: o.step,
       onOpen: () => { wait.detail = 'Thinking · ' + (ctx.modelLabel || ctx.model.name); renderMsg(chat, msg); },
+      onModel: label => { if (/^Thinking · /.test(wait.detail || '')) wait.detail = 'Thinking · ' + label; },
       onInfo: (label, detail) => { wait.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, msg); },
       onDelta: text => {
         latest = text;
@@ -1580,7 +1587,7 @@ async function turnWithRetries(ctx, o) {
   count(res.usage);
   for (let round = 1; res.failures.length && round <= MAX_FIX; round++) {
     const paths = Array.from(new Set(res.failures.map(f => f.path)));
-    res = await deskTurn(ctx, { system: o.system, prompt: o.retry(editRetryPrompt(res.failures), paths), runId: o.runId, step: o.step,
+    res = await deskTurn(ctx, { system: o.system, prompt: o.retry(editRetryPrompt(res.failures), paths), runId: o.runId, step: o.step, polish: o.polish,
       label: 'Asking again for ' + plural(paths.length, 'file') + ' that did not apply · round ' + round + ' of ' + MAX_FIX });
     count(res.usage);
     res.changed.forEach(p => { if (!out.changed.includes(p)) out.changed.push(p); });
@@ -1601,6 +1608,7 @@ async function runPlan(ctx) {
   const res = await streamModel(ctx, {
     system: planSystem({ tier: tierOf(ctx) }), prompt: planPrompt(m.request),
     onOpen: () => { s1.detail = 'Thinking · ' + (ctx.modelLabel || ctx.model.name); renderMsg(chat, m); },
+    onModel: label => { if (/^Thinking · /.test(s1.detail || '')) s1.detail = 'Thinking · ' + label; },
     onInfo: (label, detail) => { s1.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, m); },
     onDelta: t => { m.text = t; renderMsg(chat, m); }
   });
@@ -1875,7 +1883,7 @@ async function reviewLook(ctx, o) {
     if (!findings.length && (tier !== 'large' || o.change)) return { findings: [], looked: !!seen };
     const before = { files: Object.assign({}, ws.files), order: ws.order.slice() };
     const checksBefore = runChecks(ws.files).length, errsBefore = previewErrorTexts(ws).length;
-    const res = await turnWithRetries(ctx, { system: reviewSystem({ tier: tier }), label: 'Reviewer · Polishing the look', runId: o.runId,
+    const res = await turnWithRetries(ctx, { system: reviewSystem({ tier: tier }), label: 'Reviewer · Polishing the look', runId: o.runId, polish: true,
       prompt: o.make(reviewPrompt(findings, { tier: tier }), lookFiles(ws.files)), retry: o.make });
     keepKit(ws, ctx.msg.run && ctx.msg.run.design);
     if (!res.changed.length) return { findings: findings, looked: !!seen };
@@ -4309,6 +4317,10 @@ function onPreviewMessage(e) {
   if (d.type === 'audit') { ws.pvAudit = Array.isArray(d.issues) ? d.issues.slice(0, 12).map(x => String(x).slice(0, 500)) : []; return; }
   if (d.type === 'mock') { ws.pvMock = true; updatePvBar(chat); return; }
   let item = null;
+  if (d.type === 'nodata') {
+    const key = String(d.key || '').slice(0, 120), text = 'The preview has no sample answer for GET ' + String(d.path || '').slice(0, 200) + ', so the app shows an error or zeros there. Add that answer to backend/sample-data.json under the key "' + key + '" (the preview serves it as it is), or work it out in the frontend from lists the app already loads.';
+    if (!ws.pvErrors.some(x => x.text === text)) item = { kind: 'error', text: text };
+  }
   if (d.type === 'error') item = { kind: 'error', text: String(d.message || 'Error').slice(0, 600) + (d.line ? ' (line ' + d.line + ')' : '') };
   else if (d.type === 'console') item = { kind: 'error', text: 'console.error: ' + String(d.message || '').slice(0, 600) };
   else if (d.type === 'request') {
@@ -5167,6 +5179,7 @@ async function runForgeMd(ctx) {
   const res = await streamModel(ctx, {
     system: DK.agent.forgeSystem, prompt: prompt,
     onOpen: () => { s2.detail = 'Thinking · ' + (ctx.modelLabel || ctx.model.name); renderMsg(chat, m); },
+    onModel: label => { if (/^Thinking · /.test(s2.detail || '')) s2.detail = 'Thinking · ' + label; },
     onInfo: (label, detail) => { s2.detail = label + (detail ? ' · ' + detail : ''); renderMsg(chat, m); },
     onDelta: t => { m.text = t; renderMsg(chat, m); }
   });

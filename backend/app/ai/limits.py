@@ -103,10 +103,16 @@ class StreamCounter:
 
 
 class Cooldowns:
-    """Forge Cloud models that recently failed are skipped until their reset time."""
+    """Forge Cloud models that recently failed are skipped until their reset time.
+
+    A model that fails again soon after it was let back in rests twice as long each time (1, 2, 4... minutes,
+    at most 30), so a provider that is down does not cost every request a long wait for its timeout.
+    A good answer clears its count.
+    """
 
     def __init__(self):
         self.until: dict[str, tuple[float, str]] = {}
+        self.strikes: dict[str, tuple[int, float]] = {}   # model -> (failures in a row, when the last one was)
 
     def skip(self, model: str) -> bool:
         entry = self.until.get(model)
@@ -119,11 +125,19 @@ class Cooldowns:
 
     def cool(self, model: str, code: str, resets_at: datetime | None) -> None:
         now = time.time()
+        n, last = self.strikes.get(model, (0, 0.0))
+        n = n + 1 if now - last < 3600 else 1   # failures more than an hour apart start the count again
+        self.strikes[model] = (n, now)
         if resets_at is not None:
             t = resets_at.timestamp()
         else:
-            t = now + {"quota_exceeded": 3600, "auth_failed": 600, "model_not_found": 600}.get(code, 60)
+            base = {"quota_exceeded": 3600, "auth_failed": 600, "model_not_found": 600}.get(code)
+            t = now + (base if base is not None else min(60 * 2 ** (n - 1), 1800))
         self.until[model] = (min(max(t, now + 5), now + 24 * 3600), code)
+
+    def ok(self, model: str) -> None:
+        """A good answer: the model starts again from one minute the next time it fails."""
+        self.strikes.pop(model, None)
 
     def resting(self, model: str) -> tuple[datetime, str] | None:
         """Until when this model rests, and why (an error code), or None."""
@@ -142,6 +156,7 @@ class Cooldowns:
 
     def clear(self) -> None:
         self.until.clear()
+        self.strikes.clear()
 
 
 settings = get_settings()

@@ -76,6 +76,25 @@ test('the stand-in backend keeps its data between reloads, and finds renamed sam
   assert.deepEqual(await call(w3, '/api/books'), []);
 });
 
+test('the stand-in backend serves worked-out answers from the sample data, and names the ones it lacks', async () => {
+  const posts = [];
+  const w = { fetch: async () => { throw new Error('network'); }, parent: { postMessage: d => posts.push(JSON.parse(JSON.stringify(d))) }, Response, URLSearchParams, Blob };
+  const call = async url => { const r = await w.fetch(url); return { status: r.status, body: await r.json() }; };
+  forgeMock(w, { expenses: [{ amount: 12 }], 'analytics/summary': { total: 1240.5, count: 8 } });
+  assert.deepEqual((await call('/api/analytics/summary')).body, { total: 1240.5, count: 8 });
+  const trend = await call('/api/analytics/trend?months=6');
+  assert.equal(trend.status, 404);
+  const asked = posts.filter(p => p.type === 'nodata');
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].key, 'analytics/trend');
+  assert.match(asked[0].path, /^\/api\/analytics\/trend\?months=6$/);
+  assert.equal((await call('/api/stats')).status, 404, 'a summary is never answered with a list');
+  assert.equal(posts.filter(p => p.type === 'nodata').length, 2);
+  assert.equal((await call('/api/expenses')).body.length, 1, 'the sample list was not handed to a worked-out path');
+  assert.equal((await call('/api/expenses/999')).status, 404);
+  assert.equal(posts.filter(p => p.type === 'nodata').length, 2, 'a missing record is an ordinary 404');
+});
+
 test('the preview page carries the saved data in', async () => {
   const r = await buildPreview({ 'frontend/index.html': '<html><head></head><body>x</body></html>', 'backend/app.js': '' },
     { saved: { local: { k: '</script><b>' }, mock: { db: { notes: [{ id: 1, title: 'Hi' }] }, seq: 2 } } });

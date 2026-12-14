@@ -76,3 +76,13 @@ test('a component nothing imports is sent back to be wired in', () => {
   const p = runChecks(files).filter(x => /no file imports/.test(x.message));
   assert.deepEqual(p.map(x => x.file), ['frontend/src/components/ConfirmDelete.jsx']);
 });
+
+test('a section left as "under construction" goes back to be built', () => {
+  const files = { 'frontend/src/App.jsx': "export default function App({ view }) {\n  // TODO: not implemented in comments is fine\n  return view === 'team' ? <p>This section is under construction. Please check back later.</p> : <main>Home</main>;\n}\n" };
+  const p = runChecks(files).filter(x => x.check === 'unfinished');
+  assert.equal(p.length, 1);
+  assert.match(p[0].message, /placeholder \("under construction"\)/);
+  assert.deepEqual(runChecks({ 'frontend/src/App.jsx': "// not implemented yet\nexport default function App() { return <main>Coming soon: our new menu</main>; }\n" }).filter(x => x.check === 'unfinished'), [], 'comments and a real "coming soon" line are fine');
+  assert.deepEqual(runChecks({ 'backend/app.js': "res.status(501).json({ error: 'Not implemented' });\n" }).filter(x => x.check === 'unfinished'), [], 'the server is not the screen');
+});
+

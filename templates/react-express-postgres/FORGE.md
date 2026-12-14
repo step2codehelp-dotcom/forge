@@ -44,7 +44,7 @@ Project rules for Forge. Forge sends this file with every request, so the style 
 - Every error is JSON shaped `{ "error": "message" }`; `frontend/src/api.js` shows that message to the person.
 - Keep the routes of one resource together. When the app has more than one resource, put each in `backend/routes/<name>.js` and mount it in `backend/app.js`.
 - Store `created_at` (and `updated_at` when records change) and return them as `createdAt` / `updatedAt`. Lists come newest first.
-- Sample data lives in `backend/sample-data.json`, keyed by API path (`{ "expenses": [...] }` for `/api/expenses`) with the field names the API returns. `npm run seed` loads it into the database and the browser preview starts with it, so the app never opens empty. Write 6 to 10 realistic records, and update this file and `backend/seed.js` whenever the data model changes.
+- Sample data lives in `backend/sample-data.json`, keyed by API path (`{ "expenses": [...] }` for `/api/expenses`) with the field names the API returns. An endpoint that works something out (totals, stats, a chart's numbers, such as `/api/analytics/summary`) gets its answer there too, keyed by its path (`"analytics/summary": { ... }`), because the preview has no server to compute it. `npm run seed` loads it into the database and the browser preview starts with it, so the app never opens empty. Write 6 to 10 realistic records, and update this file and `backend/seed.js` whenever the data model changes.
 
 ## Environment variables
 

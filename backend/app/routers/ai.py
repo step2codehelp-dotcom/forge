@@ -317,6 +317,8 @@ async def stream(body: StreamIn, user: User = Depends(get_current_user)):
                                 else:
                                     final_usage = data["usage"]
                                     done["stop_reason"] = data["stop_reason"]
+                        if mode == "platform":
+                            limits.cooldowns.ok(t.model)
                         break
                     except GatewayError as e:
                         if mode == "platform":

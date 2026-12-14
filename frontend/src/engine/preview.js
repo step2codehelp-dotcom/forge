@@ -217,12 +217,15 @@ export function forgeStorage(win, saved) {
 export function forgeMock(win, seed, saved) {
   var w = win || window, f = w.fetch;
   if (!f || w.__forgeMock) return;
-  var db = {}, seq = 1, told = false, seeded = [], used = {}, timer = null;
+  var db = {}, seq = 1, told = false, seeded = [], used = {}, timer = null, fixed = {}, missing = {};
   // Start with the project's sample data (backend/sample-data.json, keyed by API path), so the first
   // screen shows realistic records instead of an empty list. The first record is the newest.
   if (seed && typeof seed === 'object' && !Array.isArray(seed)) Object.keys(seed).forEach(function (k) {
+    var path = k.replace(/^\/+|\/+$/g, '').replace(/^api\//, '');
+    // An answer worked out by the server (totals, a chart's numbers) is kept as it is for GET at its path.
+    if (seed[k] && typeof seed[k] === 'object' && !Array.isArray(seed[k])) { fixed[path] = seed[k]; return; }
     if (!Array.isArray(seed[k])) return;
-    var n = seed[k].length, col = k.replace(/^\/+|\/+$/g, '').replace(/^api\//, '');
+    var n = seed[k].length, col = path;
     db[col] = seed[k].slice(0, 200).map(function (it, i) {
       var t = new Date(Date.now() - i * 26 * 3600000).toISOString();
       return Object.assign({ id: n - i, created_at: t, updated_at: t, createdAt: t, updatedAt: t }, it && typeof it === 'object' ? it : { value: it });
@@ -258,18 +261,26 @@ export function forgeMock(win, seed, saved) {
     }
     if (/^(logout|signout|sign-out)$/.test(last)) return reply(200, { ok: true });
     if (parts.length === 1 && /^(me|user|profile|session|account)$/.test(parts[0]) && method === 'GET') return reply(200, USER);
+    if (method === 'GET' && parts.join('/') in fixed) return reply(200, JSON.parse(JSON.stringify(fixed[parts.join('/')])));
+    // A GET for something the server works out, with no sample answer: say which key would answer it.
+    var noData = function () {
+      var key = parts.join('/');
+      if (!missing[key]) { missing[key] = true; P({ type: 'nodata', path: '/api/' + key + (query.toString() ? '?' + query.toString() : ''), key: key }); }
+      return reply(404, { error: 'No sample data for /api/' + key });
+    };
+    if (method === 'GET' && !(parts.join('/') in db) && /^(stats|statistics|summary|analytics|dashboard|overview|report|reports|metrics|totals|insights|trend|trends|breakdown|chart|charts)$/.test(last) && !(parts.length === 1 && parts[0] in db)) return noData();
     var action = null;
     if (parts.length >= 3 && ACTIONS.test(last)) { action = last; parts = parts.slice(0, -1); }
     var id = parts.length % 2 === 0 ? parts[parts.length - 1] : null;
     var col = (id == null ? parts : parts.slice(0, -1)).join('/');
     // The sample data is keyed by API path (FORGE.md), but an app often renames its API (/api/items became
     // /api/books) and keeps the old key. With one sample list nobody asked for yet, that list is this one.
-    if (!(col in db)) {
+    if (!(col in db) && (id == null || /^\d+$|^[0-9a-f-]{16,}$/i.test(id))) {
       var spare = seeded.filter(function (k) { return !used[k] && k in db; });
       if (spare.length === 1) { db[col] = db[spare[0]]; delete db[spare[0]]; seeded = seeded.map(function (k) { return k === spare[0] ? col : k; }); }
     }
     used[col] = true;
-    var list = db[col] || (db[col] = []);
+    var known = col in db, list = db[col] || (db[col] = []);
     var find = function () { for (var i = 0; i < list.length; i++) if (String(list[i].id) === String(id)) return i; return -1; };
     var now = new Date().toISOString();
     if (id == null) {
@@ -294,7 +305,7 @@ export function forgeMock(win, seed, saved) {
       return reply(405, { error: 'Not allowed' });
     }
     var i = find();
-    if (i < 0) return reply(404, { error: 'Not found' });
+    if (i < 0) return method === 'GET' && !known && !/^\d+$|^[0-9a-f-]{16,}$/i.test(id) ? noData() : reply(404, { error: 'Not found' });
     if (action) { flip(list[i], action); list[i].updated_at = list[i].updatedAt = now; keep(); return reply(200, list[i]); }
     if (method === 'GET') return reply(200, list[i]);
     if (method === 'PUT' || method === 'PATCH' || method === 'POST') {

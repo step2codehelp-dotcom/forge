@@ -385,3 +385,25 @@ def test_normalize_reads_reset_times():
     assert normalize(E("The model `x` does not exist", 404)).code == "model_not_found"
     assert normalize(E("prompt is too long: 250000 tokens", 400)).code == "context_too_long"
     assert normalize(E("oops", 503)).code == "provider_down"
+
+
+def test_a_model_that_keeps_failing_rests_longer_each_time():
+    import time as _time
+    from app.ai import limits
+    c = limits.Cooldowns()
+    rest = lambda: c.until["m"][0] - _time.time()  # noqa: E731
+    c.cool("m", "network", None)
+    assert 55 < rest() <= 60
+    c.cool("m", "network", None)
+    assert 115 < rest() <= 120
+    c.cool("m", "network", None)
+    assert 235 < rest() <= 240
+    for _ in range(10):
+        c.cool("m", "network", None)
+    assert rest() <= 1800, "never more than 30 minutes"
+    c.ok("m")
+    c.cool("m", "network", None)
+    assert rest() <= 60, "a good answer starts the count again"
+    c.cool("q", "quota_exceeded", None)
+    assert 3590 < c.until["q"][0] - _time.time() <= 3600
+

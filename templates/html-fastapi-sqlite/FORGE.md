@@ -43,7 +43,7 @@ Project rules for Forge. Forge sends this file with every request, so the style 
 - Status codes: `201` created, `204` deleted, `404` when a record is missing (`HTTPException(404, "Item not found.")`), `409` for duplicates. Never send tracebacks to the browser.
 - Keep the routes of one resource together. When the app has more than one resource, use an `APIRouter` per resource in `backend/routes/`.
 - Store `created_at` and return it as `createdAt`. Lists come newest first.
-- Sample data lives in `backend/sample-data.json`, keyed by API path (`{ "expenses": [...] }` for `/api/expenses`) with the field names the API returns. `python -m backend.seed` loads it into the database and the browser preview starts with it, so the app never opens empty. Write 6 to 10 realistic records, and update this file and `backend/seed.py` whenever the data model changes.
+- Sample data lives in `backend/sample-data.json`, keyed by API path (`{ "expenses": [...] }` for `/api/expenses`) with the field names the API returns. An endpoint that works something out (totals, stats, a chart's numbers, such as `/api/analytics/summary`) gets its answer there too, keyed by its path (`"analytics/summary": { ... }`), because the preview has no server to compute it. `python -m backend.seed` loads it into the database and the browser preview starts with it, so the app never opens empty. Write 6 to 10 realistic records, and update this file and `backend/seed.py` whenever the data model changes.
 
 ## Environment variables
 

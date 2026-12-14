@@ -163,7 +163,7 @@ def can_see(model: str | None) -> bool:
 # How big a model is, judged from its name: the same rules as the app's engine/tier.js. Code mode falls back
 # to the biggest models first, because a small model builds a basic-looking app.
 _SMALL = re.compile(
-    r"\b(nano|mini|lite|tiny|small|haiku|phi|tinyllama|smollm|lightning|flint|ember)\b|[-:/_ ](?:0|[1-9]|1[0-4])(?:\.\d+)?b\b|"
+    r"\b(nano|mini|lite|tiny|small|haiku|phi|tinyllama|smollm|lightning|flint|ember|nemo|ministral)\b|[-:/_ ](?:0|[1-9]|1[0-4])(?:\.\d+)?b\b|"
     r"\ba\d(?:\.\d)?b\b|flash-lite|:free\b.*\b(7|8|9|12|14)b\b")
 _LARGE = re.compile(
     r"\b(pro|opus|sonnet|ultra|max|large|reasoner)\b|gpt-5|gpt-4\.1(?!-(mini|nano))|gpt-4o(?!-mini)|\bo3\b|\bo4\b|deepseek|"
