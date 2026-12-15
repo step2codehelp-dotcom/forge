@@ -29,6 +29,7 @@ import * as A2 from './engine/a2ui.js';
 import * as LA from './engine/liveapps.js';
 import * as GF from './engine/gforms.js';
 import * as CD from './engine/cards.js';
+import * as MC from './engine/mcp.js';
 import { makeGoogle } from './engine/google.js';
 import * as FG from './engine/figures.js';
 import * as IG from './engine/integrity.js';
@@ -1305,12 +1306,16 @@ async function runLive(ctx) {
     }
   }
   const hasSources = !!(msg.sources && msg.sources.length);
-  const sys = part1 => agentSystem(ask, part1 ? msg.long : null, hasSources) + '\n' + (hasSources ? sourcesBlock(msg.sources) : SYS_NO_SEARCH);
+  // Tools from the person's online MCP servers (Settings → Tools), for a normal answer (not a long document).
+  if (chat.mode === 'agent' && mcpOn() && !MCP.loaded) await loadMcp();
+  const toolText = chat.mode === 'agent' && !msg.long && mcpOn() ? MC.toolsPrompt(MCP.servers) : '';
+  const sys = part1 => agentSystem(ask, part1 ? msg.long : null, hasSources) + '\n' + (hasSources ? sourcesBlock(msg.sources) : SYS_NO_SEARCH) + (toolText ? '\n\n' + toolText : '');
   if (msg.long) await writeLong(ctx, { history: history, sys: sys, apiId: apiId, resume: resume, sources: hasSources });
   else {
     if (resume) history.push({ role: 'assistant', content: msg.text }, { role: 'user', content: CONTINUE_PROMPT });
     else msg.text = '';
     await streamAnswer(ctx, { system: sys(false), messages: history, apiId: apiId, resume: resume, label: 'Writing the answer' });
+    if (toolText && MC.writesCall(msg.text)) await toolLoop(ctx, { history: history, system: sys(false), apiId: apiId });
   }
   if (ctx.stopReason === 'refusal') msg.note = 'The model declined this request.';
   else if (ctx.stopReason === 'max_tokens' || ctx.stopReason === 'length') msg.note = 'The answer hit the length limit and was cut off.';
@@ -1671,6 +1676,155 @@ function cardAct(chat, m, a) {
     case 'plan_doc': sendNow('Write this plan as a document I can download, with every day, stop, time and cost.', {}, chat); return true;
   }
   return false;
+}
+// ---- Agent mode's tools: online MCP servers (Settings → Tools; engine/mcp.js). Forge's server makes the calls, so
+// they work the same on the web and in the desktop app when signed in. Every call is shown first; it runs only when
+// the person allows it (or always allows a read-only tool).
+const MCP = { servers: [], loaded: false, max: 10, busy: '', err: '', addErr: '', form: null, open: {} };
+const mcpOn = () => !!(hooks.api && hooks.api.mcpServers) && !catalog.noAccount && catalog.allow_mcp !== false;
+async function loadMcp() {
+  if (!mcpOn()) { MCP.servers = []; return; }
+  try { const r = await hooks.api.mcpServers(); MCP.servers = r.servers || []; MCP.max = r.max || 10; MCP.loaded = true; MCP.err = ''; }
+  catch (e) { MCP.err = 'Couldn\'t load your tools: ' + ((e && e.message) || e); }
+}
+function mcpSet(row) { const i = MCP.servers.findIndex(s => s.id === row.id); if (i >= 0) MCP.servers[i] = row; else MCP.servers.push(row); }
+const mcpRedraw = () => { if (keyForm.tab === 'tools' && $('#settingsModal').classList.contains('open')) renderKeys(); };
+function toolsPaneHTML() {
+  let h = '<div><h4>Tools</h4><p>Connect online MCP servers, such as GitHub, so Agent mode can use their tools. Forge\'s server makes the calls, so tools work the same on the web and in the desktop app. ' +
+    'Every call is shown to you first and runs only when you allow it.</p></div>';
+  if (catalog.noAccount || !(hooks.api && hooks.api.mcpServers)) return h + '<div class="kd-warn">Tools need a Forge account. Sign in to connect them.</div>';
+  if (catalog.allow_mcp === false) return h + '<div class="kd-warn">The admin of this Forge server turned tools off.</div>';
+  if (MCP.err) h += '<div class="kd-warn">' + esc(MCP.err) + '</div>';
+  h += MCP.servers.map(mcpServerHTML).join('');
+  return h + (MCP.servers.length < MCP.max ? mcpFormHTML() : '<div class="kd-warn">You can connect up to ' + MCP.max + ' servers. Remove one to add another.</div>');
+}
+function mcpServerHTML(s) {
+  const busy = MCP.busy === s.id, dis = busy ? ' disabled' : '', open = !!MCP.open[s.id];
+  let h = '<div class="kd-card mcp-srv' + (s.enabled ? '' : ' off') + '"><div class="mcp-row"><div class="mcp-name"><b>' + esc(s.name) + '</b><small>' + esc(hostOf(s.url) || s.url) + ' · ' +
+    plural(s.tools.length, 'tool') + ' · ' + (s.token ? 'token ••••' + esc(s.last4) : 'no token') + '</small></div><div class="mcp-acts">' +
+    '<button class="mini' + (s.enabled ? ' primary' : '') + '" data-act="mcp-toggle" data-id="' + s.id + '"' + dis + ' title="' + (s.enabled ? 'On: Agent mode can use it. Click to turn off.' : 'Off: Agent mode won\'t use it. Click to turn on.') + '">' + (s.enabled ? 'On' : 'Off') + '</button>' +
+    '<button class="mini ghost" data-act="mcp-refresh" data-id="' + s.id + '"' + dis + ' title="Read its tools again">' + (busy ? '<span class="spin"></span>' : ic('refresh')) + '</button>' +
+    '<button class="mini ghost" data-act="mcp-remove" data-id="' + s.id + '"' + dis + ' title="Remove this server and its token">' + ic('trash') + '</button></div></div>' +
+    '<button class="mcp-more" data-act="mcp-open" data-id="' + s.id + '">' + (open ? 'Hide' : 'Show') + ' its tools</button>';
+  if (open) h += '<ul class="mcp-tools">' + s.tools.map(t => '<li><div><code>' + esc(t.name) + '</code>' + (t.description ? '<small>' + esc(t.description) + '</small>' : '') + '</div>' +
+    (MC.canAlways(t) ? '<button class="mini' + ((s.allowed || []).includes(t.name) ? ' primary' : ' ghost') + '" data-act="mcp-always" data-id="' + s.id + '" data-tool="' + esc(t.name) + '"' + dis +
+      ' title="It only reads, so you can let it run without asking">' + ((s.allowed || []).includes(t.name) ? ic('check') + ' Always allowed' : 'Always allow') + '</button>'
+      : '<span class="mcp-asks" title="It can change or send something, so Forge asks every time">Asks every time</span>') + '</li>').join('') + '</ul>';
+  return h + '</div>';
+}
+function mcpFormHTML() {
+  const f = MCP.form || {}, adding = MCP.busy === 'add';
+  const inp = (id, label, v, ph, type) => '<div class="field"><label for="' + id + '">' + label + '</label><div class="row"><input id="' + id + '" type="' + (type || 'text') + '" value="' + esc(v || '') + '" placeholder="' + esc(ph) +
+    '" autocomplete="off" spellcheck="false" maxlength="' + (id === 'mcpToken' ? 4096 : id === 'mcpUrl' ? 2000 : 60) + '">' + (type === 'password' ? '<button class="btn" data-act="show-key" data-for="' + id + '">Show</button>' : '') + '</div></div>';
+  return '<div class="kd-card mcp-add"><b>Connect a server</b>' + inp('mcpName', 'Name', f.name, 'GitHub') + inp('mcpUrl', 'Address', f.url, 'https://api.githubcopilot.com/mcp/') +
+    inp('mcpToken', 'Token <span class="opt">optional</span>', f.token, 'Sent as Authorization: Bearer …', 'password') +
+    '<details class="mcp-adv"' + (f.header ? ' open' : '') + '><summary>Send the token in another header</summary>' + inp('mcpHeader', 'Header name', f.header, 'X-API-Key') + '</details>' +
+    (MCP.addErr ? '<div class="kd-warn">' + esc(MCP.addErr) + '</div>' : '') +
+    '<div class="mcp-go"><button class="btn primary" data-act="mcp-add"' + (adding ? ' disabled' : '') + '>' + (adding ? '<span class="spin"></span> Connecting…' : ic('plus') + ' Connect') + '</button></div>' +
+    '<p class="mcp-help">Forge connects and reads the server\'s tools before saving it. Example: GitHub\'s server is <code>https://api.githubcopilot.com/mcp/</code> with a GitHub personal access token. ' +
+    'Servers that only let you sign in through a browser window (OAuth) can\'t be added yet. The token is encrypted on the Forge server and never shown again.</p></div>';
+}
+async function mcpAdd() {
+  const val = id => ($('#' + id) ? $('#' + id).value.trim() : '');
+  const f = MCP.form = { name: val('mcpName'), url: val('mcpUrl'), token: val('mcpToken'), header: val('mcpHeader') };
+  if (!f.name || !f.url) { MCP.addErr = 'Enter a name and the server\'s address.'; mcpRedraw(); return; }
+  MCP.busy = 'add'; MCP.addErr = ''; mcpRedraw();
+  try {
+    const row = await hooks.api.mcpAdd(f);
+    mcpSet(row); MCP.form = null; MCP.open[row.id] = true;
+    toast('Connected ' + row.name + ': ' + plural(row.tools.length, 'tool') + '.', 3000);
+  } catch (e) { MCP.addErr = (e && e.message) || String(e); }
+  finally { MCP.busy = ''; mcpRedraw(); }
+}
+async function mcpChange(id, change) {
+  const s = MCP.servers.find(x => x.id === id);
+  if (!s || MCP.busy) return;
+  MCP.busy = id; mcpRedraw();
+  try { mcpSet(await hooks.api.mcpPatch(id, change(s))); MCP.err = ''; } catch (e) { MCP.err = (e && e.message) || String(e); }
+  finally { MCP.busy = ''; mcpRedraw(); }
+}
+async function mcpRefresh(id) {
+  if (MCP.busy) return;
+  MCP.busy = id; mcpRedraw();
+  try { const row = await hooks.api.mcpRefresh(id); mcpSet(row); MCP.err = ''; toast(row.name + ': ' + plural(row.tools.length, 'tool') + '.', 2500); }
+  catch (e) { MCP.err = (e && e.message) || String(e); }
+  finally { MCP.busy = ''; mcpRedraw(); }
+}
+async function mcpRemove(id) {
+  const s = MCP.servers.find(x => x.id === id);
+  if (!s || MCP.busy || !confirm('Remove ' + s.name + ' from Forge? Its saved token is deleted too.')) return;
+  MCP.busy = id; mcpRedraw();
+  try { await hooks.api.mcpRemove(id); MCP.servers = MCP.servers.filter(x => x.id !== id); MCP.err = ''; } catch (e) { MCP.err = (e && e.message) || String(e); }
+  finally { MCP.busy = ''; mcpRedraw(); }
+}
+// The model asked for a tool (a ```tool block): show the call, wait for the person's answer, run it, and let the model
+// answer again with the result. Up to MC.MAX_CALLS calls; after that it has to answer without tools.
+async function toolLoop(ctx, o) {
+  const chat = ctx.chat, msg = ctx.msg, turns = o.history.slice();
+  for (let n = 0; n <= MC.MAX_CALLS; n++) {
+    const call = MC.parseCall(msg.text, MCP.servers);
+    if (!call) return;
+    const said = msg.text, step = { id: uid(), lead: MC.visibleText(said), status: 'waiting' };
+    if (call.error) Object.assign(step, { server: '?', name: 'Tool', tool: '?', status: 'error', error: call.error });
+    else Object.assign(step, { sid: call.server.id, server: call.server.slug, name: call.server.name, tool: call.tool.name, args: call.args, always: MC.canAlways(call.tool) });
+    if (n === MC.MAX_CALLS && step.status === 'waiting') Object.assign(step, { status: 'error', error: 'That was too many tool calls for one answer.' });
+    (msg.tools = msg.tools || []).push(step);
+    msg.text = '';
+    renderMsg(chat, msg);
+    if (step.status === 'waiting') {
+      if (MC.isAllowed(call.server, call.tool)) step.answer = 'once';
+      else { scheduleSave(); while (!step.answer) { await sleep(150); ctx.check(); } }
+      if (step.answer === 'deny') step.status = 'denied';
+      else await runTool(ctx, step, call);
+    }
+    renderMsg(chat, msg); scheduleSave();
+    turns.push({ role: 'assistant', content: said }, { role: 'user', content: MC.resultMessage(step) });
+    await streamAnswer(ctx, { system: o.system, messages: turns, apiId: o.apiId, compact: true, label: 'Writing the answer' });
+  }
+  if (MC.writesCall(msg.text)) msg.text = MC.visibleText(msg.text);   // it still wanted a tool: show what it said
+}
+async function runTool(ctx, step, call) {
+  if (step.answer === 'always' && step.always) {   // remember it for this read-only tool (best effort)
+    const s = call.server, allowed = (s.allowed || []).concat(step.tool);
+    hooks.api.mcpPatch(s.id, { allowed: allowed }).then(mcpSet).catch(() => {});
+    s.allowed = allowed;
+  }
+  step.status = 'running'; renderMsg(ctx.chat, ctx.msg);
+  const sS = addStep(ctx, { label: 'Using ' + step.name, detail: step.tool });
+  try {
+    const r = await hooks.api.mcpCall(step.sid, step.tool, step.args);
+    ctx.check();
+    if (r.ok || r.is_error) Object.assign(step, { status: 'done', result: r.text || '', isError: !!r.is_error, truncated: !!r.truncated, ms: r.ms });
+    else Object.assign(step, { status: 'error', error: r.error || 'The tool failed.' });
+  } catch (e) {
+    if (e === CANCEL || ctx.cancelled) { step.status = 'stopped'; throw CANCEL; }
+    Object.assign(step, { status: 'error', error: (e && e.message) || String(e) });
+  }
+  endStep(ctx, sS, step.status === 'done' && !step.isError ? undefined : 'error');
+}
+function toolAnswer(chat, t) {
+  const m = chat.messages.find(x => x.id === t.dataset.id), step = m && (m.tools || []).find(x => x.id === t.dataset.step);
+  if (!step || step.status !== 'waiting' || step.answer || !(chat.running && chat.running.msg === m)) return;
+  step.answer = t.dataset.act === 'tool-deny' ? 'deny' : t.dataset.act === 'tool-always' && step.always ? 'always' : 'once';
+  renderMsg(chat, m);
+}
+function toolStepsHTML(chat, m, running) {
+  return m.tools.map(st => {
+    const waiting = st.status === 'waiting' && running && !st.answer, stopped = (st.status === 'waiting' || st.status === 'running') && !running;
+    const label = waiting ? 'Waiting for you' : stopped || st.status === 'stopped' ? 'Stopped before it ran' : st.status === 'running' || (st.status === 'waiting' && st.answer) ? 'Running…'
+      : st.status === 'denied' ? 'You said no' : st.status === 'error' ? 'Failed' : st.isError ? 'The tool reported an error' : 'Done' + (st.ms != null ? ' · ' + (st.ms / 1000).toFixed(1) + ' s' : '');
+    const cls = waiting ? 'wait' : st.status === 'done' && !st.isError ? 'ok' : st.status === 'error' || st.isError ? 'err' : '';
+    let h = '<div class="tool-step ' + cls + '"><div class="ts-head">' + ic('wrench') + '<b>' + esc(st.name || st.server) + '</b><code>' + esc(st.tool) + '</code><span class="ts-st">' +
+      (st.status === 'running' && running ? '<span class="spin"></span> ' : '') + esc(label) + '</span></div>';
+    if (st.lead) h += '<div class="ts-lead">' + inlineMd(st.lead) + '</div>';
+    if (st.args) h += '<details class="ts-more"' + (waiting ? ' open' : '') + '><summary>What it sends</summary><pre>' + esc(MC.argsText(st.args)) + '</pre></details>';
+    if (waiting) h += '<div class="ts-acts"><button class="mini primary" data-act="tool-allow" data-id="' + m.id + '" data-step="' + st.id + '">' + ic('check') + ' Allow</button>' +
+      (st.always ? '<button class="mini ghost" data-act="tool-always" data-id="' + m.id + '" data-step="' + st.id + '" title="It only reads: don\'t ask again for this tool">Always allow</button>' : '') +
+      '<button class="mini ghost" data-act="tool-deny" data-id="' + m.id + '" data-step="' + st.id + '">' + ic('x') + ' Deny</button></div>';
+    if (st.status === 'done') h += '<details class="ts-more"><summary>What it returned' + (st.truncated ? ' (cut)' : '') + '</summary><pre>' + esc(String(st.result || '(empty)').slice(0, 4000)) + '</pre></details>';
+    if (st.status === 'error') h += '<div class="ts-err">' + esc(st.error || 'The tool failed.') + '</div>';
+    return h + '</div>';
+  }).join('');
 }
 const googleOn = () => !!catalog.google_client_id && !DK.enabled;
 let gDlg = {};   // what the Google dialog on screen is about: {script, sheet, fallback}
@@ -3780,7 +3934,7 @@ const HISTORY_GROUPS = [
 // opens only for those people, after they sign in with that email; it also shows under "Shared with me".
 // Agent chats can be read and their documents, slides and sheets opened and downloaded; Code projects show
 // their files and preview only. A shared chat on screen is `sharedOpen`: never in S.chats, never saved.
-const RO_BLOCKED = new Set(['send', 'sug', 'resume', 'u-edit', 'a2-act', 'a2-choice', 'rate', 'rate-why', 'run-approve', 'run-edit', 'run-save-plan', 'run-cancel-edit', 'run-revise', 'rc-note', 'rc-note-x', 'pv-comment', 'sv-send',
+const RO_BLOCKED = new Set(['send', 'sug', 'resume', 'u-edit', 'a2-act', 'a2-choice', 'tool-allow', 'tool-always', 'tool-deny', 'rate', 'rate-why', 'run-approve', 'run-edit', 'run-save-plan', 'run-cancel-edit', 'run-revise', 'rc-note', 'rc-note-x', 'pv-comment', 'sv-send',
   'run-checks', 'fix-checks', 'fix-pasted', 'pv-fix', 'add-row', 'keep-chat', 'del-chat', 'share', 'row-menu', 'row-rename', 'row-share', 'row-delete']);
 const RO_CODE_BLOCKED = new Set(['dl-zip', 'copy-file', 'pv-open']);
 const canShare = () => catalog.allow_share !== false && !!(hooks.api && hooks.api.sharePeople) && !hooks.user.local;
@@ -4832,6 +4986,7 @@ function msgHTML(chat, m) {
       (m.steps.length ? '<div class="steps-body">' + m.steps.map(stepHTML).join('') + '</div>' : '') + '</div>';
   }
   if (m.note) h += '<div class="note">' + esc(m.note) + '</div>';
+  if (m.tools && m.tools.length) h += toolStepsHTML(chat, m, running);
   if (m.kind === 'run' && m.run) {
     const intro = planIntro(m.text);
     if (intro) h += '<div class="md">' + md(intro) + '</div>';
@@ -4842,6 +4997,10 @@ function msgHTML(chat, m) {
     if (m.checked) h += '<div class="dk-checks">' + ic('check') + '<span>' + inlineMd(m.checked) + '</span></div>';
   } else if (m.kind === 'forgemd') {
     h += DK.enabled ? DK.forgeHTML(chat, m) : (m.text ? '<div class="md">' + answerHTML(m.text) + '</div>' : '');
+  } else if (m.streaming && MC.writesCall(m.text) && !m.liveApp) {
+    const t = MC.visibleText(m.text || '');
+    if (t) h += '<div class="md">' + md(t) + '</div>';
+    h += '<div class="gf-prev">' + ic('wrench') + ' Choosing a tool…</div>';
   } else if (m.liveApp) {
     const t = A2.visibleText(m.text || '');
     if (t || m.streaming) h += '<div class="md">' + withCursor(md(t + (m.streaming ? CUR : ''))) + '</div>';
@@ -5563,6 +5722,8 @@ function renderKeys() {
     ['keys', 'key', 'My keys', !allowKeys() && !DK.enabled ? 'Turned off here' : nSaved ? nSaved + ' saved' : 'Your own account'],
     ['local', 'monitor', 'Local', !allowLocal() ? 'Turned off here' : 'Ollama · ' + settings.ollamaModel]
   ];
+  tabs.push(['tools', 'wrench', 'Tools', catalog.noAccount || !(hooks.api && hooks.api.mcpServers) ? 'Needs an account' : catalog.allow_mcp === false ? 'Turned off here'
+    : MCP.servers.length ? plural(MCP.servers.length, 'server') + ' connected' : 'Online MCP servers']);
   if (hooks.changePassword && !catalog.noAccount) tabs.push(['account', 'lock', 'Account', hooks.user.email]);
   const nav = '<nav class="kd-nav" role="tablist" aria-label="Where the AI runs">' + tabs.map(([id, icon, name, sub]) =>
     '<button class="kd-tab' + (tab === id ? ' on' : '') + '" role="tab" aria-selected="' + (tab === id) + '" data-act="keys-tab" data-tab="' + id + '">' +
@@ -5571,7 +5732,7 @@ function renderKeys() {
       : 'Keys are encrypted on the Forge server and never sent back to your browser.') + '</span></div></nav>';
   const off = name => '<div><h4>' + name + '</h4></div><div class="kd-warn">The admin of this Forge server turned this off. Use Forge Cloud instead.</div>';
   if (tab === 'keys' && saved.length) loadKeyUsage();
-  const pane = tab === 'keys' ? (!allowKeys() && !DK.enabled ? off('My keys') : keysPaneHTML(saved)) : tab === 'local' ? (allowLocal() ? localPaneHTML() : off('Local')) : tab === 'account' ? accountPaneHTML() : cloudPaneHTML(pl);
+  const pane = tab === 'tools' ? toolsPaneHTML() : tab === 'keys' ? (!allowKeys() && !DK.enabled ? off('My keys') : keysPaneHTML(saved)) : tab === 'local' ? (allowLocal() ? localPaneHTML() : off('Local')) : tab === 'account' ? accountPaneHTML() : cloudPaneHTML(pl);
   $('#keysBody').innerHTML = nav + '<div class="kd-pane" role="tabpanel">' + pane + '</div>';
   const more = $('#kMore');
   if (more) more.addEventListener('change', () => { if (more.value) { keyForm.provider = more.value; renderKeys(); } });
@@ -6089,7 +6250,14 @@ function onClick(e) {
     case 'dl-xlsx': if (ws.sheet) exportFile(() => exportXlsx(sheetForExport(ws.sheet)), safeName(ws.sheet.title, 'spreadsheet') + '.xlsx'); break;
     case 'guardrails': toggleGuardPop(t); break;
     case 'open-settings': if (t.dataset.provider) keyForm.provider = t.dataset.provider; $('#menu').classList.remove('open'); openSettings(t.dataset.provider ? 'keys' : t.dataset.tab); break;
-    case 'keys-tab': keyForm.tab = t.dataset.tab; renderKeys(); break;
+    case 'keys-tab': keyForm.tab = t.dataset.tab; renderKeys(); if (t.dataset.tab === 'tools') loadMcp().then(() => { if (keyForm.tab === 'tools' && $('#settingsModal').classList.contains('open')) renderKeys(); }); break;
+    case 'mcp-add': mcpAdd(); break;
+    case 'mcp-toggle': mcpChange(t.dataset.id, s => ({ enabled: !s.enabled })); break;
+    case 'mcp-always': mcpChange(t.dataset.id, s => ({ allowed: (s.allowed || []).includes(t.dataset.tool) ? s.allowed.filter(x => x !== t.dataset.tool) : (s.allowed || []).concat(t.dataset.tool) })); break;
+    case 'mcp-refresh': mcpRefresh(t.dataset.id); break;
+    case 'mcp-remove': mcpRemove(t.dataset.id); break;
+    case 'mcp-open': MCP.open[t.dataset.id] = !MCP.open[t.dataset.id]; renderKeys(); break;
+    case 'tool-allow': case 'tool-always': case 'tool-deny': toolAnswer(chat, t); break;
     case 'pick-provider': keyForm.provider = t.dataset.id; keyForm.kmQ = ''; renderKeys(); { const f = $('#keysBody [data-field]'); if (f) f.focus(); } break;
     case 'use-model': if (t.dataset.id === 'local') saveLocalSettings(); S.modelId = t.dataset.id; fixModelChoice(); renderTop(); scheduleSave(); closeSettings(); toast(getModel().name + ' is selected'); break;
     case 'close-settings': closeSettings(); break;

@@ -445,3 +445,21 @@ class RateHit(Base):
     key: Mapped[str] = mapped_column(String(400))
     at: Mapped[float] = mapped_column(Float)
     __table_args__ = (Index("ix_rate_hits_key_at", "key", "at"),)
+
+
+class McpServer(Base):
+    """An online MCP server a person connected (Agent mode's tools). The token is encrypted like provider keys and
+    never sent back; the tool list is kept so the app can tell the model what it may use."""
+    __tablename__ = "mcp_servers"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(60))
+    slug: Mapped[str] = mapped_column(String(40))          # how the model names it: "github"
+    url: Mapped[str] = mapped_column(Text)
+    ciphertext: Mapped[str] = mapped_column(Text, default="")   # {"token", "header"}, or "" for none
+    last4: Mapped[str] = mapped_column(String(4), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    tools: Mapped[list] = mapped_column(JSONType, default=list)
+    allowed: Mapped[list] = mapped_column(JSONType, default=list)   # tools the person always allows
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

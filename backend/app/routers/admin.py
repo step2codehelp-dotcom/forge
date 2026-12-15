@@ -242,6 +242,7 @@ class SettingsPatch(BaseModel):
     signup: Literal["open", "invite"] | None = None
     allow_byok: bool | None = None
     allow_local: bool | None = None
+    allow_mcp: bool | None = None
     test_model: bool | None = None
     maintenance: bool | None = None
     maintenance_message: str | None = Field(default=None, max_length=500)

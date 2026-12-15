@@ -359,6 +359,9 @@ def mock_answer(prompt: str, purpose: str | None, n_tokens: int, system: str = "
     if purpose == "look":   # the art director's review of a screenshot
         return ("- The page title is the same size as the rest of the header; make the h1 larger and bolder.\n"
                 "- The main action button blends in; make it the accent colour (button[type=submit] or .btn-primary).")
+    tools = _mock_tools(system, prompt)
+    if tools is not None:
+        return tools
     paper = _mock_paper(system, prompt)
     if paper is not None:
         return paper
@@ -387,6 +390,36 @@ def mock_answer(prompt: str, purpose: str | None, n_tokens: int, system: str = "
     while len(words) < n_tokens:
         words.extend(FILLER)
     return f"# Mock answer\n\n**Your request:** {title}\n\n" + " ".join(words[:n_tokens]) + "\n"
+
+
+_TOOL_LINE = re.compile(r"^- ([\w-]+)\.([\w-]+)\(([^)]*)\)", re.M)
+
+
+def _mock_tools(system: str, prompt: str) -> str | None:
+    """Agent mode's MCP tools (Settings → Tools): use a listed tool the message names, then answer from its result."""
+    if prompt.startswith("TOOL RESULT from "):
+        who = prompt[len("TOOL RESULT from "):].split(":", 1)[0].split(" (", 1)[0]
+        body = prompt.split("<<<\n", 1)[-1].split("\n>>>", 1)[0].strip()
+        return f"Here's what {who} returned:\n\n> {body[:300]}\n\nThat came from your connected tool."
+    if prompt.startswith("The person said no to "):
+        return "Okay, I didn't use that tool. Tell me if you'd like me to try something else."
+    if prompt.startswith("TOOL ERROR from "):
+        err = prompt.split(": ", 1)[-1].split("\n", 1)[0]
+        return f"The tool didn't work ({err}), so I can't answer that from it right now."
+    if "TOOLS YOU CAN USE" not in system:
+        return None
+    low = prompt.lower()
+    for m in _TOOL_LINE.finditer(system):
+        slug, tool, params = m.groups()
+        if tool.lower() not in low and tool.lower().replace("_", " ") not in low:
+            continue
+        words = re.findall(r"(?<=[a-z,] )[A-Z][a-z]{2,}\b", prompt)   # a name mid-sentence, not a sentence's first word
+        args = {}
+        for p in [x.strip() for x in params.split(",") if x.strip().endswith("*")]:
+            name, kind = [x.strip() for x in p[:-1].split(":", 1)]
+            args[name] = 1 if kind in ("number", "integer") else True if kind == "boolean" else kind.split("|")[0] if "|" in kind else (words[-1] if words else "test")
+        return f"I'll use {slug}.{tool} for this.\n\n```tool\n" + json.dumps({"server": slug, "tool": tool, "args": args}) + "\n```"
+    return None
 
 
 def _block(kind: str, lead: str, spec: dict, tail: str = "") -> str:

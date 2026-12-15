@@ -329,6 +329,15 @@ Forge asks Google only for `drive.file`: it can open and change **only the files
 
 **Testing vs. published:** while the app's status is "Testing", only the Google accounts you add under **Audience → Test users** can sign in, and Google shows them an "unverified app" notice. To open it to everyone, press **Publish app**; Google may ask you to verify the app's name, home page and privacy policy before the notice goes away. The desktop app uses the no-setup way (Google's sign-in window can't open inside it).
 
+## 10. Tools: online MCP servers (nothing to set up)
+
+People connect online MCP servers (for example GitHub's, `https://api.githubcopilot.com/mcp/` with a personal access token) in **Settings → Tools**, and Agent mode can use their tools. Every call is shown first and runs only when the person allows it; only tools that just read can be "always allowed".
+
+- **Works on the free plan.** Forge's server makes the calls with the HTTP client it already has: no Docker, no new package, and almost no extra memory. The web app and the desktop app (signed in) use the same server, so tools work in both. Without an account the desktop app asks people to sign in.
+- **Safe by default.** Only public `https://` addresses; private and internal addresses are refused (checked again after connecting), redirects aren't followed, and answers are capped in size and time. Tokens are encrypted with `ENCRYPTION_KEY` like provider keys and never sent back.
+- **Not yet:** servers that only allow signing in through a browser window (OAuth, such as Notion's) and the older SSE-only servers.
+- **Turn it off** for everyone in the admin console: Settings → What people can use → Tools.
+
 ## Environment variables
 
 | Variable | Where | Meaning |

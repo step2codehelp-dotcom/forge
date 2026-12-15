@@ -48,6 +48,7 @@ def defaults() -> dict:
         # Guardrails page (app/ai/guardrails.py reads it, with defaults for anything missing). None = never set: off.
         "guardrails": None,
         "allow_share": True,            # people may give others view-only access to a chat or project
+        "allow_mcp": True,              # people may connect online MCP servers (Agent mode's tools)
         # The Forge Cloud model Code mode tries first ("provider:model", as the model menu sends it). None = the primary.
         # Agent mode keeps the primary; the other models stay fallbacks in their order.
         "code_model": None,

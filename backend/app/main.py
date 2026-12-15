@@ -15,7 +15,7 @@ from .db import engine
 from .ai import gateway, registry
 from .routers import (
     admin, admin_autodelete, admin_data, admin_export, admin_feedback, admin_guardrails, admin_monitor, admin_teams, ai,
-    auth, chats, feedback, keys, monitor, notifications, papers, projects, runs, search, shares, teams, tools,
+    auth, chats, feedback, keys, mcp, monitor, notifications, papers, projects, runs, search, shares, teams, tools,
 )
 
 settings = get_settings()
@@ -116,6 +116,7 @@ app.include_router(teams.router)
 app.include_router(notifications.router)
 app.include_router(search.router)
 app.include_router(tools.router)
+app.include_router(mcp.router)
 app.include_router(papers.router)
 app.include_router(admin.router)
 app.include_router(admin_data.router)
