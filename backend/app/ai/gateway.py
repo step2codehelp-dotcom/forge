@@ -305,6 +305,21 @@ def _mock_paper(system: str, prompt: str) -> str | None:
         names = re.findall(r"^\d+\. ([^:\n]+)", prompt, re.M)
         ask = prompt.split("# The author asks", 1)[-1].lower()
         return json.dumps({"sections": [n for n in names if n.lower() in ask][:3] or names[:1]})
+    if "slide writer of Forge Paper" in system or "poster writer of Forge Paper" in system or "viva examiner of Forge Paper" in system:
+        title = (re.search(r"^# (.+)$", prompt, re.M) or [None, "The paper"])[1]
+        secs = [s for s in re.findall(r"^## (.+)$", prompt, re.M) if s != "Abstract"] or ["Introduction", "Method", "Conclusion"]
+        if "slide writer" in system:
+            if "UNUSABLE-SLIDES" in prompt:
+                return "Here are some ideas for slides, without the format."
+            slides = [f"# {title}\n\nA short talk on the paper.", "# The problem\n\nWhy this matters.\n\n- It is costly today\n- Earlier work left gaps\n- Forge test model: placeholder"]
+            slides += [f"# {s}\n\nThe main point of {s.lower()}.\n\n- First point from the paper\n- Second point from the paper\n- Third point" for s in secs[:5]]
+            slides.append("# Thank you · Questions?\n\n" + title)
+            return "\n\n---\n\n".join(slides)
+        if "poster writer" in system:
+            return "TAKEAWAY: Forge test model: the one sentence a visitor should remember.\n\n" + "\n\n".join(
+                f"## {s}\n- A short point about {s.lower()}\n- Another point from the paper" for s in (["Problem"] + secs[:4]))
+        return json.dumps({"questions": [{"q": f"Why did you choose this approach in {s}?", "a": f"We chose it because the paper explains it in {s}. Forge test model: a placeholder answer.", "section": s}
+                                         for s in (secs * 2)[:8]] + [{"q": "What is the weakest part of your work?", "a": "The evaluation is small. Forge test model: a placeholder answer.", "section": secs[-1]}]})
     if "reviewer of Forge Paper" in system:
         r = re.search(r"Review round (\d+)", prompt)
         n = int(r.group(1)) if r else 1

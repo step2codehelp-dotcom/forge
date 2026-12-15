@@ -13,10 +13,21 @@ export const AI_USE = 'The authors used Forge, an AI writing assistant, to draft
 const VENUES = {
   article: {
     id: 'article', kind: 'article', name: 'Plain article', columns: 1, wpp: 600, pages: null, anonymous: false, cite: 'citep',
-    abstractMax: 220, keywords: { label: 'Keywords', min: 4, max: 6 }, ai: 'comment'
+    abstractMax: 220, keywords: { label: 'Keywords', min: 4, max: 6 }, ai: 'comment', styles: true
+  },
+  // A student's project report or thesis: a title page, certificate, declaration and acknowledgement with
+  // [bracketed] parts to fill in, then chapters. Colleges differ, so the README says to check their guidelines.
+  report: {
+    id: 'report', kind: 'report', name: 'College project report', columns: 1, wpp: 330, pages: null, anonymous: false, cite: 'citep',
+    abstractMax: 300, abstractNote: 'At most one page: the problem, what you built or studied, how, and the main results.',
+    keywords: { label: 'Keywords', min: 4, max: 6 }, styles: true, styleDefault: 'ieee',
+    outlineNote: 'This is a college project report, so the sections are its chapters: "Introduction" (the problem, the objectives and the scope), "Literature Survey" (in place of "Related Work"), the method or system design, the implementation when something was built, the results and discussion, and "Conclusion and Future Work" last.',
+    guidelines: ['write for an examiner: say plainly what was done and why, and explain each design choice.'],
+    pagesNote: 'Your college or university sets the format (margins, font, spacing, the certificate\'s wording): check its project report guidelines.',
+    ai: 'declaration', aiNote: 'Many colleges ask you to say how you used AI tools; Forge added a line to the Declaration.'
   },
   arxiv: {
-    id: 'arxiv', kind: 'article', name: 'arXiv preprint', columns: 1, wpp: 600, pages: null, anonymous: false, cite: 'citep',
+    id: 'arxiv', kind: 'article', name: 'arXiv preprint', columns: 1, wpp: 600, pages: null, anonymous: false, cite: 'citep', styles: true,
     abstractMax: 250, abstractNote: 'arXiv shows the abstract outside the paper (at most 1,920 characters), so write it as plain text.',
     keywords: { label: 'Keywords', min: 4, max: 6 }, ai: 'comment',
     official: 'https://info.arxiv.org/help/submit_tex.html'
@@ -105,7 +116,7 @@ const VENUES = {
     official: 'https://acl-org.github.io/ACLPUB/formatting.html'
   }
 };
-export const VENUE_ORDER = ['article', 'arxiv', 'ieee-conf', 'ieee-journal', 'lncs', 'springer-nature', 'acm', 'elsevier', 'neurips', 'icml', 'iclr', 'acl'];
+export const VENUE_ORDER = ['article', 'report', 'arxiv', 'ieee-conf', 'ieee-journal', 'lncs', 'springer-nature', 'acm', 'elsevier', 'neurips', 'icml', 'iclr', 'acl'];
 export const venueOf = id => VENUES[id] || VENUES.article;
 
 /** The venue a request names ("for NeurIPS", "IEEE format", "Elsevier journal"), or null. */
@@ -114,6 +125,8 @@ export function detectVenue(text) {
   const rules = [
     ['neurips', /\bNeur ?IPS\b|\bNIPS\b/i], ['icml', /\bICML\b/], ['iclr', /\bICLR\b/],
     ['acl', /\b(ACL|EMNLP|NAACL|EACL|AACL)\b|ACL Rolling Review/],
+    // Before IEEE: "a project report in IEEE format" is a report with IEEE references.
+    ['report', /\b(project|internship|seminar|lab) report\b|\b(thesis|dissertation) (report|format|template)\b|\b(write|draft|prepare|make)\b[^.\n]{0,25}\b(thesis|dissertation)\b/i],
     ['ieee-journal', /\bIEEE\s+(Trans(actions)?|Access|journal)\b|\bIEEE\b[^.\n]{0,40}\bjournal\b/i], ['ieee-conf', /\bIEEE(tran)?\b/i],
     ['acm', /\bACM\b|\bacmart\b|\bSIG(CHI|MOD|IR|KDD|GRAPH|COMM|CSE|PLAN)\b/i],
     ['elsevier', /\bElsevier\b|\belsarticle\b/i],
@@ -133,10 +146,28 @@ export function pagesFrom(text) {
 export function pickVenue(picked, text) {
   return picked && picked !== 'auto' && VENUES[picked] ? picked : detectVenue(text) || 'article';
 }
-/** The paper's venue, with the page limit the author asked for, if any. */
+// Reference styles for the formats that leave it to the author (a plain article, arXiv, a college report).
+// Conferences and journals have their own, so the picker hides there.
+export const STYLES = {
+  ieee: { name: 'IEEE (numbered)', guide: 'cite a work as [@key] where it is used ("as shown in [@key]"); the references are numbered in the order they are first cited.' },
+  apa: { name: 'APA 7 (author, year)', guide: 'put each citation at the end of its clause as [@key]. Forge writes it as (Author, Year), so never also name the authors just before it.' },
+  harvard: { name: 'Harvard (author, year)', guide: 'put each citation at the end of its clause as [@key]. Forge writes it as (Author, Year), so never also name the authors just before it.' }
+};
+export const STYLE_ORDER = ['ieee', 'apa', 'harvard'];
+/** The reference style a request names ("APA style", "Harvard referencing", "IEEE references"), or null. */
+export function detectStyle(text) {
+  const t = String(text || '');
+  if (/\bAPA\b/.test(t)) return 'apa';
+  if (/\bHarvard\b/.test(t)) return 'harvard';
+  if (/\bIEEE\b[^.\n]{0,30}\b(style|referenc|citation|citing)/i.test(t) || /\bnumbered (references|citations)\b/i.test(t)) return 'ieee';
+  return null;
+}
+/** The paper's venue, with the page limit and the reference style the author asked for, if any. */
 export function venueFor(P) {
-  const v = venueOf(P && P.venue);
-  return P && P.pages ? Object.assign({}, v, { pages: P.pages }) : v;
+  let v = venueOf(P && P.venue);
+  if (P && P.pages) v = Object.assign({}, v, { pages: P.pages });
+  const style = v.styles ? (P && STYLES[P.style] ? P.style : v.styleDefault) : null;
+  return style ? Object.assign({}, v, { style: style, guidelines: (v.guidelines || []).concat([STYLES[style].guide]) }) : v;
 }
 // A stand-in for Springer Nature's sn-jnl.cls, sent only when Forge makes the preview PDF (forge-tex): the
 // official class can't be included, and paper.tex can't compile without it. Never put in the LaTeX ZIP.
@@ -193,6 +224,8 @@ export function readme(v, warnings, free) {
     v.kind === 'neurips' ? '- Answer the NeurIPS paper checklist (checklist.tex). A paper without it is rejected without review.' : '',
     v.kind === 'elsevier' ? '- Elsevier asks for the highlights as a separate file when you submit; they are also in paper.tex.' : '',
     v.kind === 'sn' || v.kind === 'elsevier' || v.kind === 'lncs' ? '- Fill in the declarations at the end of paper.tex.' : '',
+    v.kind === 'report' ? '- Fill in the title page, the certificate, the declaration and the acknowledgement: every [bracketed] part. Add your college\'s logo where paper.tex says so.' : '',
+    v.style ? '- References: ' + STYLES[v.style].name + ' style (' + (v.style === 'ieee' ? 'IEEEtranN' : v.style === 'apa' ? 'apalike, close to APA 7' : 'agsm') + '). Check your college\'s or journal\'s exact rules.' : '',
     v.pagesNote ? '- ' + v.pagesNote : '',
     v.official ? '- Author guidelines: ' + v.official : '');
   if (warnings && warnings.length) lines.push('', '## Check these first', '', ...warnings.map(w => '- ' + w));

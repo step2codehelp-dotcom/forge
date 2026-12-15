@@ -9,7 +9,7 @@
 import { figureDataUrl, figureTex, figurePreamble, texUnicode } from './figures.js';
 import { AI_USE } from './venues.js';
 
-const NOTES_CHARS = 9000;
+const NOTES_CHARS = 16000;
 const ABSTRACT_CHARS = 280;
 
 // ---------------------------------------------------------------- outline
@@ -154,6 +154,7 @@ const authorShort = a => (a.length > 2 ? a[0] + ' et al.' : a.join(' and '));
 export function refsBlock(refs) {
   if (!refs.length) return '(No references were found. Do not cite anything, and do not mention specific papers.)';
   return refs.map(r => '[@' + r.key + '] ' + authorShort(r.authors) + ' (' + r.year + '). ' + r.title + '.' + (r.venue ? ' ' + r.venue + '.' : '') +
+    (r.mine ? ' (The author chose this source: cite it where it fits.)' : '') +
     (r.abstract ? '\n    ' + clip(r.abstract, ABSTRACT_CHARS) : '')).join('\n');
 }
 
@@ -504,6 +505,62 @@ const authorsList = a => (a.length > 6 ? a.slice(0, 6).join(', ') + ', et al.' :
 export function refLine(r, n) {
   return n + '. ' + authorsList(r.authors) + ' (' + r.year + '). ' + r.title + '.' + (r.venue ? ' *' + r.venue + '*.' : '') + (r.doi ? ' https://doi.org/' + r.doi : r.url ? ' ' + r.url : '');
 }
+// ---------------------------------------------------------------- reference styles (venues.js STYLES)
+const nameParts = a => { const p = String(a || '').trim().replace(/\s+(Jr\.?|Sr\.?|II|III|IV)$/i, '').split(/\s+/).filter(Boolean); return { last: p.length ? p[p.length - 1] : String(a || ''), first: p.slice(0, -1) }; };
+const initialsOf = first => first.map(w => w.split('-').map(x => (x ? x[0].toUpperCase() + '.' : '')).join('-')).join(' ');
+const yearOf = r => (r.year ? String(r.year) : 'n.d.');
+/** "Lee & Ng" (APA) or "Lee and Ng" (Harvard); three or more authors are "Lee et al.". */
+function authorLabel(r, style) {
+  const a = (r.authors || []).map(x => nameParts(x).last);
+  if (!a.length) return clip(r.title, 40);
+  if (a.length === 1) return a[0];
+  if (a.length === 2) return a[0] + (style === 'apa' ? ' & ' : ' and ') + a[1];
+  return a[0] + ' et al.';
+}
+/**
+ * The citations in a reference style: IEEE numbers them [1] in order of first use; APA and Harvard write
+ * (Lee & Ng, 2020) and (Lee and Ng, 2020), with 2020a and 2020b when two works would read the same. Returns
+ * the text and the cited references in the order of the list (numbered order, or by author and year).
+ */
+export function styleCites(text, refs, style) {
+  if (style !== 'apa' && style !== 'harvard') return numberCites(text, refs);
+  const byKey = {}, seen = [];
+  refs.forEach(r => { byKey[r.key] = r; });
+  String(text || '').replace(CITE_RE, m => { m.replace(/[[\]\s]/g, '').split(/[;,]/).map(k => k.replace(/^@/, '')).forEach(k => { if (byKey[k] && !seen.includes(k)) seen.push(k); }); return m; });
+  const cited = seen.map(k => byKey[k]).sort((a, b) => ascii(nameParts((a.authors || [])[0]).last).localeCompare(ascii(nameParts((b.authors || [])[0]).last)) || yearOf(a).localeCompare(yearOf(b)) || normTitle(a.title).localeCompare(normTitle(b.title)));
+  const label = {}, groups = {};
+  cited.forEach(r => { const g = authorLabel(r, style) + '|' + yearOf(r); (groups[g] = groups[g] || []).push(r); });
+  Object.values(groups).forEach(list => list.forEach((r, i) => { label[r.key] = { who: authorLabel(r, style), year: yearOf(r) + (list.length > 1 ? 'abcdefghijklmnopqrstuvwxyz'[i] || '' : '') }; }));
+  const out = String(text || '').replace(/([ \t]*)(\[\s*@[^\]]*\])/g, (all, space, m) => {
+    const keys = m.replace(/[[\]\s]/g, '').split(/[;,]/).map(k => k.replace(/^@/, '')).filter(k => label[k]);
+    return keys.length ? space + '(' + keys.map(k => label[k].who + ', ' + label[k].year).join('; ') + ')' : '';
+  });
+  return { text: out, cited: cited, years: label };
+}
+/** One entry of the reference list in a style: IEEE "[1] A. Lee and B. Ng, …", APA "Lee, A., & Ng, B. (2020). …", Harvard "Lee, A. and Ng, B. (2020) '…'". */
+export function styleRefLine(r, n, style, year) {
+  const people = (r.authors || []).map(nameParts), y = year || yearOf(r), link = r.doi ? 'https://doi.org/' + r.doi : r.url || '';
+  const venue = r.venue ? '*' + r.venue + '*' : '';
+  if (style === 'apa') {
+    const names = people.map(p => p.last + (p.first.length ? ', ' + initialsOf(p.first) : ''));
+    const who = names.length > 20 ? names.slice(0, 19).join(', ') + ', … ' + names[names.length - 1] : names.length > 1 ? names.slice(0, -1).join(', ') + ', & ' + names[names.length - 1] : names[0] || '';
+    return (who ? who + ' (' + y + '). ' : '') + r.title.replace(/\.$/, '') + '.' + (who ? '' : ' (' + y + ').') + (venue ? ' ' + venue + '.' : '') + (link ? ' ' + link : '');
+  }
+  if (style === 'harvard') {
+    const names = people.map(p => p.last + (p.first.length ? ', ' + initialsOf(p.first) : ''));
+    const who = names.length > 3 ? names[0] + ' et al.' : names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0] || '';
+    return (who ? who + ' ' : '') + '(' + y + ') \'' + r.title.replace(/\.$/, '') + '\'' + (venue ? ', ' + venue : '') + '.' + (link ? ' Available at: ' + link + '.' : '');
+  }
+  const names = people.map(p => (p.first.length ? initialsOf(p.first) + ' ' : '') + p.last);
+  const who = names.length > 6 ? names[0] + ' et al.' : names.length > 2 ? names.slice(0, -1).join(', ') + ', and ' + names[names.length - 1] : names.join(' and ');
+  return '[' + n + '] ' + (who ? who + ', ' : '') + '"' + r.title.replace(/\.$/, '') + ',"' + (venue ? ' ' + venue + ',' : '') + ' ' + y + (r.doi ? ', doi: ' + r.doi : r.url ? '. [Online]. Available: ' + r.url : '') + '.';
+}
+// The front matter of a college project report, with [bracketed] parts for the student to fill in.
+const REPORT_TITLE_LINES = ['*A project report submitted in partial fulfilment of the requirements for the award of the degree of*', '**[Degree, e.g. Bachelor of Technology]** in **[Branch, e.g. Computer Science and Engineering]**',
+  'by **[Student name] ([Roll number])**', 'Under the guidance of **[Guide name], [Designation]**', '[Department], [College name], [University], [City]', '[Month Year]'];
+const reportCertificate = title => 'This is to certify that the project report entitled "' + title + '", submitted by [Student name] ([Roll number]) in partial fulfilment of the requirements for the award of the degree of [Degree] in [Branch], is a record of bona fide work carried out under my guidance. [Check the exact wording your college asks for.]';
+const REPORT_DECLARATION = 'I declare that this project report is my own work, that I have cited every source I used, and that it has not been submitted for any other degree or diploma.';
+const REPORT_AI = 'I used Forge, an AI writing assistant, to draft and revise parts of the text from my own notes and results, and to find related work. I reviewed and edited all of it, and I take responsibility for the content. [Check this, make it true, and follow your college\'s rules on AI use.]';
 const FIG_TOKEN = /^[ \t]*\[\[(fig\d+)\]\][ \t]*$/gm;
 /** A section's text with its figures in place: at their [[figN]] lines, or at the end when the writer left the line out. */
 export function placeFigures(text, name, figures, render) {
@@ -531,14 +588,19 @@ export const figureNumber = f => +String(f.id).slice(3);
 export function assemblePaper(p) {
   let num = 0;
   const fig = f => '![Figure ' + figureNumber(f) + '. ' + f.caption.replace(/[\[\]]/g, '') + '](' + figureDataUrl(f) + ')';
-  const body = p.outline.sections.map(s => '## ' + (s.extra ? '' : ++num + '. ') + s.name + '\n\n' +
+  const v = p.venue || {}, report = v.kind === 'report', style = v.style;
+  const body = p.outline.sections.map(s => '## ' + (s.extra ? '' : (report ? 'Chapter ' + ++num + ': ' : ++num + '. ')) + s.name + '\n\n' +
     placeFigures(stripHeading(p.sections[s.name] || ''), s.name, p.figures, fig)).join('\n\n');
-  const n = numberCites(body, p.refs);
+  const n = style ? styleCites(body, p.refs, style) : numberCites(body, p.refs);
   const abs = String(p.abstract || '').trim(), kw = (p.keywords || []).join('; ');
-  const kwLabel = (p.venue && p.venue.keywords && p.venue.keywords.label) || 'Keywords';
-  return '# ' + p.outline.title + '\n\n' + (abs ? '## Abstract\n\n' + abs + '\n\n' + (kw ? '**' + kwLabel + ':** ' + kw + '\n\n' : '') : '') +
+  const kwLabel = (v.keywords && v.keywords.label) || 'Keywords';
+  const list = !n.cited.length ? '' : style ? n.cited.map((r, i) => styleRefLine(r, i + 1, style, n.years && n.years[r.key] && n.years[r.key].year)).join('\n\n')
+    : n.cited.map((r, i) => refLine(r, i + 1)).join('\n');
+  const front = report ? REPORT_TITLE_LINES.join('\n\n') + '\n\n## Certificate\n\n' + reportCertificate(p.outline.title) + '\n\n[Guide name], [Designation] · [Head of Department], [Department]\n\n' +
+    '## Declaration\n\n' + REPORT_DECLARATION + '\n\n' + REPORT_AI + '\n\n[Student name] · [Date]\n\n## Acknowledgement\n\n[Thank your guide, the Head of Department, and anyone else who helped.]\n\n' : '';
+  return '# ' + p.outline.title + '\n\n' + front + (abs ? '## Abstract\n\n' + abs + '\n\n' + (kw ? '**' + kwLabel + ':** ' + kw + '\n\n' : '') : '') +
     ((p.highlights || []).length ? '## Highlights\n\n' + p.highlights.map(h => '- ' + h).join('\n') + '\n\n' : '') + n.text.trim() +
-    (n.cited.length ? '\n\n## References\n\n' + n.cited.map((r, i) => refLine(r, i + 1)).join('\n') : '') + '\n';
+    (list ? '\n\n## References\n\n' + list : '') + '\n';
 }
 
 /** The references in the order the paper numbers them, then the ones it doesn't cite. */
@@ -560,13 +622,13 @@ export function texInline(s, cite) {
   return t.replace(/\u0000(\d+)\u0000/g, (m, i) => '\\' + (cite || 'citep') + '{' + cites[+i] + '}');
 }
 /** A section's Markdown body to LaTeX: paragraphs, ### subsections, lists and tables (wide ones span both columns when `twoCol`). */
-export function texBody(md, cite, twoCol) {
+export function texBody(md, cite, twoCol, chapters) {
   const lines = String(md || '').split('\n'), out = [];
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i], t = l.trim();
     if (!t) { out.push(''); continue; }
     let m;
-    if ((m = /^(#{3,4})\s+(.*)$/.exec(t))) { out.push((m[1].length === 3 ? '\\subsection{' : '\\subsubsection{') + texInline(m[2], cite) + '}'); continue; }
+    if ((m = /^(#{3,4})\s+(.*)$/.exec(t))) { out.push((m[1].length === 3 ? (chapters ? '\\section{' : '\\subsection{') : (chapters ? '\\subsection{' : '\\subsubsection{')) + texInline(m[2], cite) + '}'); continue; }
     if (/^\|/.test(t) && i + 1 < lines.length && /^\|?\s*:?-{2,}/.test(lines[i + 1].trim())) {
       const row = s => s.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => texInline(c.trim(), cite));
       const head = row(t), rows = [];
@@ -594,13 +656,13 @@ function texSections(p, v) {
   const figs = p.figures || [], byId = {}, cite = v.cite || 'citep', twoCol = v.columns === 2;
   figs.forEach(f => { byId[f.id] = f; });
   return p.outline.sections.map(s => {
-    let body = texBody(placeFigures(stripHeading(p.sections[s.name] || ''), s.name, figs, f => '[[' + f.id + ']]'), cite, twoCol);
+    let body = texBody(placeFigures(stripHeading(p.sections[s.name] || ''), s.name, figs, f => '[[' + f.id + ']]'), cite, twoCol, v.kind === 'report');
     body = body.replace(/\b(Figure|Fig\.)\s+(\d+)\b/g, (m, w, n) => (byId['fig' + n] ? w + '~\\ref{fig:fig' + n + '}' : m));
     body = body.replace(/^\[\[(fig\d+)\]\]$/gm, (m, id) => {
       const f = byId[id];
       return f ? figureTex(f, texInline(f.caption, cite), { wide: twoCol, description: v.kind === 'acm' ? texEscape(f.caption) : '' }) : '';
     });
-    return '\\section' + (s.extra ? '*' : '') + '{' + texEscape(s.name) + '}\n' + body + '\n';
+    return (v.kind === 'report' ? '\\chapter' : '\\section') + (s.extra ? '*' : '') + '{' + texEscape(s.name) + '}\n' + body + '\n';
   }).join('\n');
 }
 const ifSty = (file, yes, no) => '\\IfFileExists{' + file + '}{' + yes + '}{' + no + '}';
@@ -620,6 +682,10 @@ export function toLatex(p, venue) {
   const head = (p.warnings || []).length ? p.warnings.concat(['']) : [];
   const abstractEnv = ['\\begin{abstract}', abs, '\\end{abstract}'];
   const bib = name => ['\\bibliographystyle{' + name + '}', '\\bibliography{refs}'];
+  // The reference style the author picked (a plain article or a college report): natbib with IEEEtranN,
+  // apalike or agsm, all in TeX Live. Without one, a plain article keeps natbib's numbers and plainnat.
+  const st = v.style, natbib = st === 'ieee' ? '\\usepackage[numbers,square,sort&compress]{natbib}' : st ? '\\usepackage[round]{natbib}' : '\\usepackage[numbers]{natbib}';
+  const bst = st === 'ieee' ? 'IEEEtranN' : st === 'apa' ? 'apalike' : st === 'harvard' ? 'agsm' : 'plainnat';
   let doc;
   if (kind === 'ieee') {
     doc = ['\\documentclass[' + (v.journal ? 'journal' : 'conference') + ']{IEEEtran}', '\\usepackage{cite}', '\\usepackage{amsmath,amssymb}', '\\usepackage{graphicx}',
@@ -690,16 +756,41 @@ export function toLatex(p, venue) {
       '\\usepackage{booktabs}', '\\usepackage{amsmath}', ...figPre, '', '\\title{' + title + '}', '\\author{[Author names] \\\\ {[Organization]} \\\\ \\texttt{[email]}}', '',
       '\\begin{document}', '\\maketitle', '', ...abstractEnv, '', body, ...aiComment, '', '% acl.sty sets the bibliography style (acl_natbib) itself.',
       ifSty('acl.sty', '', '\\bibliographystyle{plainnat}'), '\\bibliography{refs}'];
+  } else if (kind === 'report') {
+    const front = (name, lines) => ['\\chapter*{' + name + '}', '\\addcontentsline{toc}{chapter}{' + name + '}', ...lines, ''];
+    doc = ['% A college project report. Fill in every [bracketed] part, and check your college\'s own format (margins, font,',
+      '% spacing, the certificate\'s wording) in its project report guidelines.',
+      '\\documentclass[12pt,a4paper,oneside]{report}', '\\usepackage[utf8]{inputenc}', '\\usepackage[T1]{fontenc}', '\\usepackage{lmodern}',
+      '\\usepackage[a4paper,left=1.5in,right=1in,top=1in,bottom=1in]{geometry}', '\\usepackage{setspace}', '\\onehalfspacing',
+      '\\usepackage{booktabs}', '\\usepackage{amsmath}', '\\usepackage{graphicx}', ...figPre, natbib, '\\usepackage[hidelinks]{hyperref}', '\\renewcommand{\\bibname}{References}', '',
+      '\\begin{document}', '', '\\begin{titlepage}', '\\centering', '{\\LARGE\\bfseries ' + title + '\\par}', '\\vspace{1.5cm}',
+      '{\\large A project report submitted in partial fulfilment of the requirements for the award of the degree of\\par}', '\\vspace{0.6cm}',
+      '{\\large\\bfseries [Degree, e.g. Bachelor of Technology]\\par}', '{\\large in\\par}', '{\\large\\bfseries [Branch, e.g. Computer Science and Engineering]\\par}', '\\vspace{1.5cm}',
+      '{\\large by\\par}', '\\vspace{0.3cm}', '{\\large [Student name] ([Roll number])\\par}', '\\vspace{1.5cm}', '{\\large Under the guidance of\\par}', '{\\large [Guide name], [Designation]\\par}',
+      '\\vfill', '% [Your college\'s logo: \\includegraphics[width=3cm]{logo.png}]', '{\\large [Department]\\par [College name]\\par [University], [City]\\par\\vspace{0.4cm} [Month Year]\\par}', '\\end{titlepage}', '',
+      '\\pagenumbering{roman}', '\\setcounter{page}{2}', '',
+      ...front('Certificate', [texInline(reportCertificate(p.outline.title)), '', '\\vspace{2.5cm}', '\\noindent\\begin{tabular}{@{}p{0.48\\textwidth}p{0.48\\textwidth}@{}}',
+        '{[Guide name]} & {[Head of Department]} \\\\', '{[Designation]} & {[Department]} \\\\', '\\end{tabular}']),   // braces: "\\\\[" would read as a spacing
+      ...front('Declaration', [texEscape(REPORT_DECLARATION), '', check, texEscape(REPORT_AI), '', '\\vspace{2cm}', '\\noindent [Student name] \\hfill [Date]']),
+      ...front('Acknowledgement', ['[Thank your guide, the Head of Department, and anyone else who helped.]']),
+      ...front('Abstract', [abs, ...(kws.length ? ['', '\\noindent\\textbf{Keywords:} ' + kws.join('; ')] : [])]),
+      '\\tableofcontents', ...((p.figures || []).length ? ['\\listoffigures'] : []), '\\clearpage', '\\pagenumbering{arabic}', '', body, ...bib(bst)];
   } else {
     doc = ['\\documentclass[11pt]{article}', '\\usepackage[utf8]{inputenc}', '\\usepackage[T1]{fontenc}', '\\usepackage{lmodern}', '\\usepackage[margin=1in]{geometry}',
-      '\\usepackage{booktabs}', '\\usepackage{amsmath}', ...figPre, '\\usepackage[numbers]{natbib}', '\\usepackage{hyperref}', '',
+      '\\usepackage{booktabs}', '\\usepackage{amsmath}', ...figPre, natbib, '\\usepackage{hyperref}', '',
       '\\title{' + title + '}', '\\author{[Author names]}', '\\date{\\today}', '', '\\begin{document}', '\\maketitle', '', ...abstractEnv,
-      ...(kws.length ? ['\\noindent\\textbf{Keywords:} ' + kws.join('; ')] : []), '', body, ...aiComment, '', ...bib('plainnat')];
+      ...(kws.length ? ['\\noindent\\textbf{Keywords:} ' + kws.join('; ')] : []), '', body, ...aiComment, '', ...bib(bst)];
   }
   return head.concat(doc, ['', '\\end{document}', '']).join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
-const bibEsc = s => texUnicode(String(s || '').replace(/[{}]/g, '').replace(/([&%$#_])/g, '\\$1'));
+// BibTeX reads bytes, so a name starting with "Ł" or "É" lost its initial ("ukasz Nowak"): accented letters go in
+// braces as TeX accents ({\'E}, {\L}), which BibTeX treats as one letter.
+const BIB_MARK = { '\u0301': "'", '\u0300': '`', '\u0302': '^', '\u0308': '"', '\u0303': '~', '\u0327': 'c ', '\u030c': 'v ', '\u0304': '=', '\u0306': 'u ', '\u030a': 'r ', '\u0328': 'k ', '\u0307': '.', '\u030b': 'H ' };
+const BIB_LETTER = { 'Ł': '{\\L}', 'ł': '{\\l}', 'Ø': '{\\O}', 'ø': '{\\o}', 'ß': '{\\ss}', 'Æ': '{\\AE}', 'æ': '{\\ae}', 'Œ': '{\\OE}', 'œ': '{\\oe}', 'ı': '{\\i}', 'Đ': 'D', 'đ': 'd' };
+const bibAccents = s => String(s).replace(/[ŁłØøßÆæŒœıĐđ]/g, c => BIB_LETTER[c]).normalize('NFD')
+  .replace(/([A-Za-z])([\u0300-\u036f])/g, (m, ch, mark) => (BIB_MARK[mark] ? '{\\' + BIB_MARK[mark] + (ch === 'i' ? '\\i' : ch) + '}' : ch)).replace(/[\u0300-\u036f]/g, '').normalize('NFC');
+const bibEsc = s => texUnicode(bibAccents(String(s || '').replace(/[{}]/g, '').replace(/([&%$#_])/g, '\\$1')));
 /** refs.bib: the references the paper cites. */
 export function toBibtex(refs, text) {
   const used = new Set(citedKeys(text));

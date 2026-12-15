@@ -157,7 +157,7 @@ test('LaTeX in each venue\'s format', () => {
     const t = tex(id);
     assert.ok(t.startsWith('% WARNING: check this\n'), id);
     assert.ok(t.includes('Figure~\\ref{fig:fig1}') && t.includes('\\label{fig:fig1}') && t.trim().endsWith('\\end{document}'), id);
-    assert.ok(t.includes('\\section*{Limitations}'), id);
+    assert.ok(t.includes(id === 'report' ? '\\chapter*{Limitations}' : '\\section*{Limitations}'), id);   // a report's sections are chapters
     const opens = (t.match(/(?<!\\)\{/g) || []).length, closes = (t.match(/(?<!\\)\}/g) || []).length;
     assert.equal(opens, closes, id + ': braces');
   }
@@ -174,7 +174,7 @@ test('LaTeX in each venue\'s format', () => {
 
 test('the preview PDF: exact venues, the Springer Nature stand-in, and older llncs', () => {
   const exact = VN.VENUE_ORDER.filter(id => VN.previewFiles(VN.venueOf(id)).exact);
-  assert.deepEqual(exact.sort(), ['acm', 'article', 'arxiv', 'elsevier', 'ieee-conf', 'ieee-journal', 'lncs'].sort());
+  assert.deepEqual(exact.sort(), ['acm', 'article', 'arxiv', 'elsevier', 'ieee-conf', 'ieee-journal', 'lncs', 'report'].sort());
   VN.VENUE_ORDER.filter(id => id !== 'springer-nature').forEach(id => assert.deepEqual(VN.previewFiles(VN.venueOf(id)).files, {}, id));
   const sn = VN.previewFiles(VN.venueOf('springer-nature'));
   assert.deepEqual(Object.keys(sn.files), ['sn-jnl.cls']);

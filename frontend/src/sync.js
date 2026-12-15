@@ -3,7 +3,7 @@
 // app opens offline and unsent changes are pushed the next time the server can be reached.
 
 const WS_FILE = '.forge/workspace.json';          // non-file workspace state, stored in the project
-const WS_KEEP = ['slides', 'slidesTitle', 'doc', 'sheet', 'sources', 'order', 'template', 'checks', 'outFrom', 'paper', 'paperVenue', 'git'];
+const WS_KEEP = ['slides', 'slidesTitle', 'doc', 'sheet', 'sources', 'order', 'template', 'checks', 'outFrom', 'docOther', 'paper', 'paperVenue', 'paperStyle', 'paperSources', 'git'];
 const WS_UI = ['tab', 'slideIdx', 'device', 'pvStore'];   // per-device state (the preview app's saved data too), kept locally only
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const RETRY_MS = 15000;

@@ -21,11 +21,12 @@ def tex():
 
 def test_every_venue_paper_accepted(tex):
     papers = glob.glob(os.path.join(ROOT, "tex", "warmup", "*", "paper.tex"))
-    assert len(papers) == 12
+    # 13 venues, the plain article in APA and Harvard style, and the A0 poster (no references file).
+    assert len(papers) == 16
     for p in papers:
         folder = os.path.dirname(p)
         files = {n: open(os.path.join(folder, n), encoding="utf-8").read() for n in os.listdir(folder)}
-        assert set(files) >= {"paper.tex", "refs.bib"}
+        assert set(files) >= ({"paper.tex"} if os.path.basename(folder) == "poster" else {"paper.tex", "refs.bib"}), p
         assert tex.check_files(files, "paper.tex") == "", p
     assert os.path.exists(os.path.join(ROOT, "tex", "warmup", "springer-nature", "sn-jnl.cls"))
 

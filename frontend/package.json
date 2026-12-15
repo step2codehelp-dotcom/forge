@@ -33,6 +33,7 @@
     "docx": "^9.16.2",
     "exceljs": "^4.4.0",
     "jszip": "^3.10.2",
+    "pdfjs-dist": "^6.5.438",
     "pptxgenjs": "^4.0.1",
     "sucrase": "^3.35.1"
   }

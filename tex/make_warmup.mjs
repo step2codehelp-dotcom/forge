@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const engine = f => import(pathToFileURL(path.join(here, '..', 'frontend', 'src', 'engine', f)).href);
-const PA = await engine('paper.js'), VN = await engine('venues.js');
+const PA = await engine('paper.js'), VN = await engine('venues.js'), PK = await engine('paperkit.js');
 
 const figures = [
   { id: 'fig1', kind: 'flow', section: 'Method', caption: 'The method, step by step.', steps: ['Read the input', 'Encode it', 'Pool the parts', 'Predict'] },
@@ -27,18 +27,29 @@ const sections = {
   Results: '## Results\n\nOur model reaches 91.2, as Figure 2 shows. [[fig2]]\n\n| Model | Accuracy | Memory (GB) |\n|---|---|---|\n| Ours | 91.2 | 12 |\n| Baseline A | 88.7 | 14 |\n\n[[fig3]]',
   Conclusion: '## Conclusion\n\nThe method works on long inputs.'
 };
-for (const id of VN.VENUE_ORDER) {
-  const v = VN.venueOf(id);
+// Every venue in its own reference style, the other styles of the formats that leave it to the author, and the poster.
+const jobs = VN.VENUE_ORDER.map(id => ({ dir: id, id: id, style: null }))
+  .concat([{ dir: 'article-apa', id: 'article', style: 'apa' }, { dir: 'article-harvard', id: 'article', style: 'harvard' }]);
+for (const { dir: name, id, style } of jobs) {
+  const v = VN.venueFor({ venue: id, style: style });
   const outline = PA.withVenueSections({ title: 'A Warm-up Paper for ' + v.name, kind: 'empirical', sections: Object.keys(sections).map(name => ({ name })) }, v);
   const secs = Object.assign({}, sections);
   outline.sections.filter(s => s.extra).forEach(s => { secs[s.name] = '## ' + s.name + '\n\nA paragraph the venue asks for.'; });
-  const paper = { outline, sections: secs, refs, figures, venue: id, warnings: [], abstract: 'A short paper used to load the LaTeX packages.',
+  const paper = { outline, sections: secs, refs, figures, venue: id, style: style, warnings: [], abstract: 'A short paper used to load the LaTeX packages.',
     keywords: ['warm-up', 'example', 'latex'], highlights: v.highlights ? ['One highlight', 'Another highlight', 'A third highlight'] : [] };
-  const dir = path.join(here, 'warmup', id);
+  const dir = path.join(here, 'warmup', name);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'paper.tex'), PA.toLatex(paper, v));
   fs.writeFileSync(path.join(dir, 'refs.bib'), PA.toBibtex(refs, outline.sections.map(s => secs[s.name]).join('\n')));
   // The stand-in for an official class Forge can't include (Springer Nature's), as the app sends it.
   for (const [name, text] of Object.entries(VN.previewFiles(v).files)) fs.writeFileSync(path.join(dir, name), text);
 }
-console.log('warmup/: ' + VN.VENUE_ORDER.join(', '));
+// The A0 poster made from a paper (tikzposter); build.sh compiles paper.tex in each folder.
+{
+  const outline = { title: 'A Warm-up Poster', kind: 'empirical', sections: Object.keys(sections).map(name => ({ name })) };
+  const paper = { outline, sections, refs, figures, abstract: 'A short poster used to load the LaTeX packages.' };
+  const dir = path.join(here, 'warmup', 'poster');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'paper.tex'), PK.posterLatex(paper, PK.posterFromPaper(paper)));
+}
+console.log('warmup/: ' + jobs.map(j => j.dir).join(', ') + ', poster');

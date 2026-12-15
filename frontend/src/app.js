@@ -34,6 +34,8 @@ import { makeGoogle } from './engine/google.js';
 import * as FG from './engine/figures.js';
 import * as IG from './engine/integrity.js';
 import * as VN from './engine/venues.js';
+import * as PK from './engine/paperkit.js';
+import * as RF from './engine/readfile.js';
 import { askedFormat, targetWords, longPlan, chatTitle, shorten, parseContents, sectionsWritten, frontMatter, WORDS_PER_PAGE } from './engine/request.js';
 
 export function startApp(hooks) {
@@ -1933,7 +1935,7 @@ function openOutput(chat, m) {
   if (ws.outFrom !== m.id) {
     if (o.slides) { ws.slides = o.slides; ws.slideIdx = 0; ws.slidesTitle = o.title; }
     if (o.sheet) ws.sheet = o.sheet;
-    if (m.output.kind === 'document') ws.doc = o.doc;
+    if (m.output.kind === 'document') { ws.doc = o.doc; ws.docOther = m.kind === 'paper-check' || m.kind === 'paper-extra' ? m.id : null; }
     ws.outFrom = m.id;
   }
   openPane(); setTab(chat, k[3]); scheduleSave();
@@ -2898,7 +2900,7 @@ async function runEdit(ctx) {
 //      revised (never adding results or limitations) and a revision is kept only if the score doesn't drop.
 // The whole paper is one request (one Forge Cloud prompt). Its state is saved on the message, so a paused,
 // stopped or interrupted paper continues where it stopped. A later message in the chat changes the paper.
-const PAPER_NOTES = 9000;
+const PAPER_NOTES = 16000;
 const PAPER_KINDS = { empirical: 'with your results', survey: 'survey', position: 'position paper' };
 const REF_SOURCES = { semanticscholar: 'Semantic Scholar', openalex: 'OpenAlex', test: 'test papers' };
 const FIG_KINDS = { bar: 'bar chart', line: 'line chart', flow: 'diagram' };
@@ -2926,10 +2928,18 @@ async function runPaper(ctx) {
         P.venue = want; P.venueChanged = true; P.outline = PA.withVenueSections(kept, VN.venueOf(want));
       }
       if (picked || VN.detectVenue(words)) chat.ws.paperVenue = want;   // the picker shows the paper's venue, so the next change keeps it
+      const used = new Set(P.refs.map(r => r.key)), have = new Set(P.refs.map(r => PA.normTitle(r.title)));
+      ((chat.ws.paperSources || {}).refs || []).filter(r => !have.has(PA.normTitle(r.title))).slice(0, 16)
+        .forEach(r => P.refs.push(Object.assign({}, r, { key: PA.refKey(r, used) })));
       if (VN.pagesFrom(words)) P.pages = VN.pagesFrom(words);
+      const style = paperStyleFor(chat, words, P.venue);
+      if (style && style !== P.style) { P.style = style; P.styleChanged = true; }
       msg.paper = P;
     } else {
-      msg.paper = { id: uid(), stage: 'write', ask: words, notes: words, venue: VN.pickVenue(picked, words), pages: VN.pagesFrom(words), yearMax: PA.cutoffYear(words),
+      const src = chat.ws.paperSources || {};
+      const venue = VN.pickVenue(picked, words);
+      msg.paper = { id: uid(), stage: 'write', ask: words, notes: paperNotes(words, src), venue: venue, style: paperStyleFor(chat, words, venue), pages: VN.pagesFrom(words), yearMax: PA.cutoffYear(words),
+        mine: (src.refs || []).slice(0, 30), onlyMine: !!(src.only && (src.refs || []).length),
         outline: null, refs: null, figures: null, sections: {}, next: 0, abstract: '', keywords: [], highlights: [], review: null, round: 0, dropped: 0, gate: null };
     }
   }
@@ -2955,7 +2965,7 @@ async function paperCall(ctx, system, prompt, o) {
   let text = '', last = 0;
   ctx.stopReason = null;
   const gen = (model.mode === 'local' || model.onPc ? localStream : gatewayStream)({
-    model: model, apiId: apiId, system: system, purpose: 'paper', docId: msg.paper.id, request: ctx.guardRequest, guardMsg: msg, chat: chat,
+    model: model, apiId: apiId, system: system, purpose: 'paper', docId: (msg.paper || msg.check || msg.extra).id, request: ctx.guardRequest, guardMsg: msg, chat: chat,
     messages: [{ role: 'user', content: prompt }], signal: ctx.ac.signal,
     onStop: r => { ctx.stopReason = r; },
     onOpen: () => {},
@@ -2988,10 +2998,10 @@ function paperDraft(ctx, name, partial, base) {
   const done = P.outline.sections.filter(s => sections[s.name]);
   chat.ws.doc = PA.assemblePaper({ outline: Object.assign({}, P.outline, { sections: done }), sections: sections, abstract: P.abstract, refs: P.refs || [],
     figures: (P.figures || []).filter(f => sections[f.section]), keywords: P.keywords, highlights: P.highlights, venue: VN.venueFor(P) });
-  chat.ws.outFrom = null;
+  chat.ws.outFrom = null; chat.ws.docOther = null;
   refresh(chat, 'document');
 }
-const refSource = (r, cited) => ({ t: r.title, d: [r.venue, r.year].filter(Boolean).join(' · ') + (cited ? '' : ' · not cited'),
+const refSource = (r, cited) => ({ t: r.title, d: [r.venue, r.year].filter(Boolean).join(' · ') + (r.mine ? ' · your source' : '') + (cited ? '' : ' · not cited'),
   s: r.authors.slice(0, 4).join(', ') + (r.authors.length > 4 ? ' et al.' : ''), u: r.url || (r.doi ? 'https://doi.org/' + r.doi : ''),
   p: /^https?:\/\//.test(r.pdf || '') ? r.pdf : '' });
 async function paperWrite(ctx) {
@@ -3070,8 +3080,15 @@ async function paperRefs(ctx, tier) {
     st.detail = 'Reference search is turned off on this server, so the paper cites nothing.';
     endStep(ctx, st, 'error'); return;
   }
-  const lists = [], failed = [];
+  const lists = [], failed = [], mine = P.mine || [];
   let source = '', verified = null;
+  if (P.onlyMine) {
+    // "Cite only these papers": no search, the author's own sources are the references.
+    P.refs = PA.mergeRefs([mine], 40); P.source = 'yours';
+    ctx.chat.ws.sources = P.refs.map(r => refSource(r, true));
+    st.detail = plural(P.refs.length, 'reference') + ', all from your sources (no search, as you asked)';
+    endStep(ctx, st); refresh(ctx.chat, 'sources'); scheduleSave(); return;
+  }
   // The outline's key papers, looked up by title: kept only on a close match (PaperOrchestra's rule).
   const keys = P.outline.keyPapers || [];
   if (keys.length && hooks.api.paperVerify) {
@@ -3098,13 +3115,16 @@ async function paperRefs(ctx, tier) {
   // A paper without an abstract can't support a claim, so it isn't cited (PaperOrchestra's rule).
   let noAbstract = 0;
   const usable = lists.map(l => l.filter(p => { const ok = String(p.abstract || '').trim().length >= 40; if (!ok) noAbstract++; return ok; }));
-  P.refs = PA.mergeRefs(usable, tier === 'small' ? 14 : 24).map(r => Object.assign(r, { abstract: String(r.abstract || '').slice(0, 600) }));
+  // The author's own sources come first and are all kept; the search fills the rest.
+  const max = (tier === 'small' ? 14 : 24) + Math.min(mine.length, 16);
+  P.refs = PA.mergeRefs([mine.concat(PA.mergeRefs(usable, 200))], max).map(r => Object.assign(r, { abstract: String(r.abstract || '').slice(0, 600) }));
   P.source = source;
   ctx.chat.ws.sources = P.refs.map(r => refSource(r, true));
   const bits = [plural(P.outline.queries.length, 'search', 'searches')];
   if (verified !== null) bits.push(verified + ' of ' + plural(keys.length, 'key paper') + ' found');
   if (noAbstract) bits.push(plural(noAbstract, 'result') + ' without an abstract left out');
   if (P.yearMax) bits.push('published up to ' + P.yearMax);
+  if (mine.length) bits.unshift(plural(mine.length, 'of your sources', 'of your sources') + ' first');
   st.detail = P.refs.length ? plural(P.refs.length, 'reference') + ' from ' + (REF_SOURCES[source] || source) + ' · ' + bits.join(' · ')
     : failed.length ? 'The search failed (' + failed[0] + '), so the paper cites nothing.' : 'Nothing found, so the paper cites nothing.';
   endStep(ctx, st, P.refs.length ? 'done' : 'error');
@@ -3181,7 +3201,7 @@ async function paperReview(ctx, rounds) {
   const P = ctx.msg.paper, names = P.outline.sections.map(s => s.name);
   const review = async (sections, n) => {
     const findings = paperChecks(P, sections);
-    const st = addStep(ctx, { label: 'Peer review · round ' + n, detail: 'scoring six axes' + (findings.length ? ' · Forge\'s checks flagged ' + plural(findings.length, 'thing') : '') });
+    const st = addStep(ctx, { label: 'Reviewer check · round ' + n, detail: 'marking six parts out of 100' + (findings.length ? ' · Forge\'s checks flagged ' + plural(findings.length, 'thing') : '') });
     const text = await paperCall(ctx, PA.reviewSystem(), PA.reviewPrompt(Object.assign({}, P, { sections: sections, round: n, findings: findings })), { step: st, detail: 'round ' + n });
     const rv = PA.parseReview(text, names);
     if (!rv) { st.detail = 'The reviewer\'s answer couldn\'t be read, so the review stops here.'; endStep(ctx, st, 'error'); return null; }
@@ -3192,7 +3212,7 @@ async function paperReview(ctx, rounds) {
     const r = await review(P.sections, 1);
     if (!r) return;
     P.review = r.rv; P.rounds = [{ score: r.rv.score, kept: true }];
-    r.st.detail = 'Score ' + r.rv.score + ' · ' + PA.band(r.rv.score) + ' · ' + plural(r.rv.weaknesses.length + r.rv.findings.length, 'point') + ' to fix';
+    r.st.detail = 'Score ' + Math.round(r.rv.score) + ' of 100 · ' + PK.bandPlain(r.rv.score).label.toLowerCase() + ' · ' + plural(r.rv.weaknesses.length + r.rv.findings.length, 'point') + ' to fix';
     endStep(ctx, r.st); scheduleSave();
   }
   while (P.round < rounds && P.review.score < 80 && !PA.plateau(P.rounds)) {
@@ -3223,7 +3243,7 @@ async function paperReview(ctx, rounds) {
     if (!r) break;
     const keep = PA.keepRevision(P.review, r.rv);
     P.rounds.push({ score: r.rv.score, kept: keep });
-    r.st.detail = 'Score ' + P.review.score + ' → ' + r.rv.score + ' · ' + (keep ? 'kept the revision' : 'went back to the previous draft') +
+    r.st.detail = 'Score ' + Math.round(P.review.score) + ' → ' + Math.round(r.rv.score) + ' of 100 · ' + (keep ? 'kept the rewrite' : 'the rewrite scored lower, so the earlier draft stays') +
       (keep && PA.plateau(P.rounds) ? ' · the score has stopped rising, so the review ends' : '');
     endStep(ctx, r.st);
     if (keep) { P.sections = draft; P.review = r.rv; }
@@ -3235,6 +3255,11 @@ async function paperReview(ctx, rounds) {
 // adds the sections it requires and rewrites the abstract to its limits.
 async function paperEdit(ctx) {
   const P = ctx.msg.paper, names = P.outline.sections.map(s => s.name);
+  // "Use APA references": the citations and the list are written at the end, so nothing is rewritten.
+  if (!P.editPlan && P.styleChanged && !P.venueChanged && P.ask.split(/\s+/).length <= 14) {
+    P.editPlan = { abstract: false, sections: [] };
+    endStep(ctx, addStep(ctx, { label: 'Changing the references', detail: VN.STYLES[P.style].name + ' · the text stays the same' }));
+  }
   if (!P.editPlan) {
     const st = addStep(ctx, { label: 'Reading your request', detail: 'editor' });
     const text = await paperCall(ctx, PA.editPlanSystem(), PA.editPlanPrompt(P, P.ask), { step: st, detail: 'editor' });
@@ -3264,7 +3289,7 @@ async function paperEdit(ctx) {
     paperDraft(ctx); scheduleSave();
   }
   if (plan.abstract && !P.abstractDone) { P.abstract = ''; await paperAbstract(ctx); P.abstractDone = true; }
-  P.venueChanged = false;
+  P.venueChanged = false; P.styleChanged = false;
 }
 // What real PDFs taught about each venue's length (real pages / Forge's estimate, the last five), kept on this
 // device: the estimate shown before a PDF is made gets closer every time one is.
@@ -3305,7 +3330,7 @@ function finishPaper(ctx) {
   P.findings = w.findings; P.pagesEst = w.pages; P.pagesTotal = w.total;
   msg.text = PA.assemblePaper(Object.assign({}, P, { venue: VN.venueFor(P) }));
   const order = PA.refsInOrder(P);
-  ws.doc = msg.text; ws.docWriting = false; ws.outFrom = msg.id;
+  ws.doc = msg.text; ws.docWriting = false; ws.outFrom = msg.id; ws.docOther = null;
   ws.sources = order.cited.map(r => refSource(r, true)).concat(order.rest.map(r => refSource(r, false)));
   msg.output = Object.assign(outputMeta(msg.text, '', null, null), { file: null });
   if (isCur(chat)) setTab(chat, 'document');
@@ -3319,15 +3344,12 @@ function paperInfoHTML(m) {
   const V = VN.venueFor(P), cited = PA.refsInOrder(P).cited.length, bits = [];
   const st = pdfOf(m), real = st && st.state === 'ready' && !st.stale && st.exact ? st.pages : 0;
   const over = V.pages && P.pagesEst > V.pages;   // the limit counts the main text; the PDF's pages include the references
-  bits.push(ic('doc') + '<span>' + esc(V.name) + (real ? ' · ' + plural(real, 'page') + ' in the PDF, references included' : pagesText(P, V) ? ' · ' + pagesText(P, V) : '') + '</span>');
-  if (P.review) {
-    const kept = (P.rounds || []).filter((r, i) => i > 0 && r.kept).length;
-    bits.push(ic('check') + '<span>Reviewer score <b>' + Math.round(P.review.score) + '</b> · ' + esc(PA.band(P.review.score)) + (kept ? ' · ' + plural(kept, 'revision') + ' kept' : '') + '</span>');
-  }
+  bits.push(ic('doc') + '<span>' + esc(V.name) + (V.style ? ' · ' + esc(VN.STYLES[V.style].name.replace(/ \(.*\)$/, '')) + ' references' : '') + (real ? ' · ' + plural(real, 'page') + ' in the PDF, references included' : pagesText(P, V) ? ' · ' + pagesText(P, V) : '') + '</span>');
   bits.push(ic('book') + '<span>' + (P.refs.length ? plural(P.refs.length, 'reference') + ' from ' + esc(REF_SOURCES[P.source] || 'a scholarly index') + ' · ' + cited + ' cited' : 'No references') + '</span>');
   if ((P.figures || []).length) bits.push(ic('chart') + '<span>' + plural(P.figures.length, 'figure') + ' drawn from your notes</span>');
   if (P.dropped) bits.push(ic('x') + '<span>Removed ' + plural(P.dropped, 'citation') + ' to papers not in the references</span>');
   let h = '<div class="paper-info">' + bits.map((b, i) => '<span class="pi' + (i === 0 && over ? ' warn' : '') + '">' + b + '</span>').join('') + '</div>';
+  if (P.review) h += reviewCardHTML(P.review, P.rounds);
   // The test model writes the same placeholder sentences in every section; say so, so it isn't taken for a real paper.
   if (m.model === 'forge:mock' || /Forge test model/.test(m.modelLabel || '')) h += '<div class="note">Written by the <b>Forge test model</b>: placeholder text that shows how Paper mode works, with the same sentences in every section. No AI wrote it. Pick a real model at the top and ask again for a real paper.</div>';
   if (over) h += '<div class="note">This is probably longer than ' + esc(V.name) + '\'s ' + V.pages + '-page limit. Ask for a shorter version, for example "Shorten the Related Work".</div>';
@@ -3336,13 +3358,26 @@ function paperInfoHTML(m) {
     const text = found.map(f => '- **' + f.section + ':** ' + (f.sentence ? '"' + shorten(f.sentence, 160) + '" ' : '') + f.problem).join('\n');
     h += '<details class="out-text"><summary>' + ic('alert') + ' ' + plural(found.length, 'thing') + ' to check before you submit</summary><div class="md">' + md(text) + '</div></details>';
   }
-  const rv = P.review;
-  if (rv && (rv.summary || rv.weaknesses.length)) {
-    const text = (rv.summary ? rv.summary + '\n\n' : '') + (rv.strengths.length ? '**Strengths**\n\n' + rv.strengths.map(x => '- ' + x).join('\n') + '\n\n' : '') +
-      (rv.weaknesses.length ? '**Still to improve**\n\n' + rv.weaknesses.map(w => '- ' + (w.section ? '**' + w.section + ':** ' : '') + w.problem).join('\n') : '');
-    h += '<details class="out-text"><summary>What the reviewer said</summary><div class="md">' + md(text) + '</div></details>';
-  }
   return h;
+}
+// The reviewer's score as a student reads it: the mark out of 100, what it means in plain words, where it
+// sits between "not ready" and "ready to submit", the six parts it is made of, and what to fix first.
+function reviewCardHTML(rv, rounds) {
+  const score = Math.round(rv.score), b = PK.bandPlain(score), parts = PK.scoreParts(rv), moved = PK.roundsText(rounds);
+  const pos = Math.max(0, Math.min(100, score));
+  const scale = '<div class="rv-scale" aria-hidden="true"><div class="rv-track"><i class="z0"></i><i class="z1"></i><i class="z2"></i><i class="z3"></i><b style="left:' + pos + '%"></b></div>' +
+    '<div class="rv-zones"><span>Not ready</span><span>Big fixes</span><span>Small fixes</span><span>Ready</span></div></div>';
+  const rows = parts.map(p => '<li class="' + (p.weakest ? 'weak' : '') + '"><div class="rv-pt"><b>' + esc(p.name) + '</b>' + (p.weakest ? '<em>Weakest</em>' : '') +
+    '<span class="rv-q">' + esc(p.ask) + '</span></div><div class="rv-bar" title="' + esc(p.name) + ': ' + p.score + ' of 100, counts ' + p.weight + '% of the score"><i style="width:' + p.score + '%"></i></div>' +
+    '<span class="rv-n">' + p.score + '</span></li>').join('');
+  const fixes = rv.weaknesses.length ? '<div class="rv-sub">What to fix first</div><ul class="rv-list">' + rv.weaknesses.map(w => '<li>' + (w.section ? '<b>' + esc(w.section) + ':</b> ' : '') + esc(w.problem) +
+    (w.fix ? ' <span class="rv-fix">' + esc(w.fix) + '</span>' : '') + '</li>').join('') + '</ul>' : '';
+  const good = rv.strengths.length ? '<div class="rv-sub">What is already good</div><ul class="rv-list">' + rv.strengths.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '';
+  return '<div class="rv-card ' + b.tone + '"><div class="rv-top"><div class="rv-num"><b>' + score + '</b><small>/100</small></div><div class="rv-band"><span class="rv-k">Reviewer check</span><b>' + esc(b.label) + '</b><span>' + esc(b.says) + '</span></div></div>' +
+    scale + '<details class="rv-more"><summary>What the score means</summary>' +
+    '<p class="rv-how">An AI reviewer read the paper the way a strict conference reviewer would, and marked six parts out of 100. The score adds them up, with the first three counting most. 80 or more means ready to submit.</p>' +
+    '<ul class="rv-parts">' + rows + '</ul>' + (moved ? '<p class="rv-how">' + esc(moved) + '</p>' : '') + (rv.summary ? '<p class="rv-how"><b>In one line:</b> ' + esc(rv.summary) + '</p>' : '') + good + fixes +
+    '<p class="rv-note">' + ic('alert') + 'This is a guide to make the paper better, not a real journal\'s decision.</p></details></div>';
 }
 // The finished paper: the venue-format PDF (view, download), Open in Overleaf, and the other downloads, in one card.
 function paperCardHTML(m) {
@@ -3358,6 +3393,9 @@ function paperCardHTML(m) {
       btn('', 'paper-pdf-dl', ic('download'), 'Download PDF') + overleaf(false)
     : overleaf(true) + btn('', 'out-dl', ic('download'), 'LaTeX ZIP', ' data-fmt="latex"');
   const more = small('out-open', '', 'Open the text') + small('out-dl', 'office', 'Word') + (catalog.tex ? small('out-dl', 'latex', 'LaTeX ZIP') : small('out-dl', 'pdf', 'Simple PDF'));
+  const ex = (type, icon, label, tip) => '<button class="mini" data-act="paper-extra" data-type="' + type + '" data-id="' + id + '" title="' + tip + '">' + ic(icon) + ' ' + label + '</button>';
+  const extras = cur().readOnly ? '' : '<div class="pc-extra"><span>From this paper:</span>' + ex('slides', 'slides', 'Slides', 'Slides for a 10-minute talk, with the paper\'s charts') +
+    ex('poster', 'layers', 'Poster', 'An A0 conference poster (PDF and LaTeX)') + ex('viva', 'note', 'Viva practice', 'Questions an examiner might ask, with model answers from your paper') + '</div>';
   const note = st && st.state === 'failed' && !st.stale ? '<div class="pc-note bad">' + ic('alert') + '<span>' + (st.latex
     ? 'The PDF didn\'t compile: ' + esc(shorten(st.message, 200)) + ' Open in Overleaf shows the same error next to its line.'
     : 'Couldn\'t make the PDF: ' + esc(shorten(st.message, 200)) + ' Open in Overleaf works meanwhile.') + '</span></div>'
@@ -3365,7 +3403,7 @@ function paperCardHTML(m) {
       : V.files ? 'The PDF is a close preview: ' + esc(V.name) + '\'s own style files can\'t be included. Add them on Overleaf for the exact layout (the README says where). '
       : 'The PDF is the LaTeX in the ' + esc(V.name) + ' format, made the same way Overleaf makes it. ') + 'Read every section and check every reference before you submit: you are the author.</span></div>';
   return '<div class="outcard papercard"><span class="oc-ic">' + ic('doc') + '</span><div class="oc-t"><b>' + esc(o.title) + '</b><small>' + esc(meta) + '</small></div>' +
-    '<div class="pc-main">' + main + '</div><div class="pc-more">' + more + '</div>' + note + '</div>';
+    '<div class="pc-main">' + main + '</div><div class="pc-more">' + more + '</div>' + extras + note + '</div>';
 }
 function renderReferences(body, chat) {
   const ws = chat.ws;
@@ -3392,17 +3430,18 @@ function downloadLatex(P) {
   exportFile(() => downloadZip(latexFiles(P), name), name + '.zip');
 }
 // Overleaf's "Open in Overleaf" API: the project as one zip in a data URL, posted from a form in a new tab.
-async function openInOverleaf(id) {
+async function openInOverleaf(id, poster) {
   const m = cur().messages.find(x => x.id === id);
-  if (!m || !m.paper || !m.paper.outline) return;
+  const files = poster ? posterFiles(m) : m && m.paper && m.paper.outline ? latexFiles(m.paper) : null;
+  if (!files) return;
   try {
     const { default: JSZip } = await import('jszip');
-    const zip = new JSZip(), files = latexFiles(m.paper);
+    const zip = new JSZip();
     Object.keys(files).forEach(f => zip.file(f, files[f]));
     const b64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
     const form = document.createElement('form');
     form.method = 'POST'; form.action = 'https://www.overleaf.com/docs'; form.target = '_blank'; form.style.display = 'none';
-    [['snip_uri', 'data:application/zip;base64,' + b64], ['engine', 'pdflatex'], ['main_document', 'paper.tex']].forEach(([k, v]) => {
+    [['snip_uri', 'data:application/zip;base64,' + b64], ['engine', 'pdflatex'], ['main_document', poster ? 'poster.tex' : 'paper.tex']].forEach(([k, v]) => {
       const i = document.createElement('input'); i.type = 'hidden'; i.name = k; i.value = v; form.appendChild(i);
     });
     document.body.appendChild(form); form.submit(); form.remove();
@@ -3557,7 +3596,357 @@ function venuePickerHTML(chat) {
   const at = chat.ws.paperVenue || 'auto';
   return '<label class="venue-pick" title="The format and author guidelines the paper follows">' + ic('doc') +
     '<select id="paperVenue" aria-label="Paper template"' + (chat.readOnly ? ' disabled' : '') + '><option value="auto"' + (at === 'auto' ? ' selected' : '') + '>Template: from your request</option>' +
-    VN.VENUE_ORDER.map(id => '<option value="' + id + '"' + (at === id ? ' selected' : '') + '>' + esc(VN.venueOf(id).name) + '</option>').join('') + '</select></label>';
+    VN.VENUE_ORDER.map(id => '<option value="' + id + '"' + (at === id ? ' selected' : '') + '>' + esc(VN.venueOf(id).name) + '</option>').join('') + '</select></label>' +
+    (at === 'auto' || VN.venueOf(at).styles ? stylePickerHTML(chat, at) : '') +
+    (chat.readOnly ? '' : '<button class="hint-link src-btn" data-act="paper-sources" title="Papers you want to cite, and your own notes and results">' + ic('book') + '<span class="l-long">' + esc(sourcesLabel(chat)) + '</span><span class="l-short">Sources' + (sourcesCount(chat) ? ' (' + sourcesCount(chat) + ')' : '') + '</span></button>' +
+      '<button class="hint-link src-btn" data-act="paper-check-open" title="Check a paper you wrote: references, format and a reviewer score">' + ic('check') + '<span class="l-long">Check my paper</span><span class="l-short">Check</span></button>');
+}
+
+// The reference style (IEEE, APA or Harvard) for a plain article, arXiv or a college report; conferences and journals have their own.
+function stylePickerHTML(chat, at) {
+  const st = chat.ws.paperStyle || 'auto', own = at === 'report' ? 'IEEE' : 'numbered';
+  return '<label class="venue-pick style-pick" title="How the references look: IEEE numbers them [1]; APA and Harvard write (Author, Year)">' + ic('book') +
+    '<select id="paperStyle" aria-label="Reference style"' + (chat.readOnly ? ' disabled' : '') + '><option value="auto"' + (st === 'auto' ? ' selected' : '') + '>References: ' + (at === 'auto' ? 'from your request' : own) + '</option>' +
+    VN.STYLE_ORDER.map(id => '<option value="' + id + '"' + (st === id ? ' selected' : '') + '>' + esc(VN.STYLES[id].name) + '</option>').join('') + '</select></label>';
+}
+/** The reference style for a paper: the one the request names, else the one picked; null keeps the format's own. */
+function paperStyleFor(chat, words, venue) {
+  if (!VN.venueOf(venue).styles) return null;
+  const said = VN.detectStyle(words) || (venue === 'report' && /\bIEEE\b/.test(words) ? 'ieee' : null);
+  if (said) { chat.ws.paperStyle = said; return said; }
+  return chat.ws.paperStyle && chat.ws.paperStyle !== 'auto' ? chat.ws.paperStyle : null;
+}
+
+// ---- Your sources: the papers the author wants cited (checked on Semantic Scholar and OpenAlex) and their own notes.
+const MAX_MINE = 40, MAX_NOTE_FILES = 6;
+function sourcesCount(chat) { const s = chat.ws.paperSources || {}; return (s.refs || []).length + (s.notes || []).length; }
+function sourcesLabel(chat) {
+  const s = chat.ws.paperSources || {}, n = (s.refs || []).length, f = (s.notes || []).length;
+  return n || f ? 'Your sources: ' + [n ? plural(n, 'paper') : '', f ? plural(f, 'notes file') : ''].filter(Boolean).join(', ') : 'Add your sources';
+}
+/** The notes a new paper is written from: the person's message, then their notes files, within the notes limit. */
+function paperNotes(words, src) {
+  const files = (src.notes || []).map(n => '\n\n# From ' + n.name + '\n' + n.text).join('');
+  return (words + files).slice(0, PAPER_NOTES);
+}
+const PS = { busy: false, status: '', err: false, job: 0 };
+function openPaperSources() {
+  const chat = cur();
+  if (!chat || !isPaper(chat) || chat.readOnly) return;
+  modalKind = 'paper-src'; PS.status = ''; PS.err = false;
+  chat.ws.paperSources = chat.ws.paperSources || { refs: [], notes: [], flagged: [], only: false };
+  $('#shareTitle').textContent = 'Your sources';
+  $('#shareSub').textContent = 'Papers you want to cite, and your own notes and results.';
+  renderPaperSources();
+  $('#shareModal').classList.add('open');
+}
+function renderPaperSources() {
+  if (modalKind !== 'paper-src') return;
+  const chat = cur(), s = chat.ws.paperSources, refs = s.refs || [], notes = s.notes || [], bad = s.flagged || [];
+  const noteWords = notes.reduce((a, n) => a + n.words, 0), limitWords = Math.round(PAPER_NOTES / 6);
+  const drop = (id, input, accept, title, sub) => '<label class="gh-drop ps-drop" id="' + id + '">' + ic('upload') + '<b>' + title + '</b><span>' + sub + '</span>' +
+    '<input type="file" id="' + input + '" accept="' + accept + '" multiple hidden></label>';
+  $('#shareBody').innerHTML = '<div class="ps">' +
+    '<div class="gh-sec"><h4>Papers you want to cite</h4><p>Add a .bib file, the papers\' PDFs, or paste a reference list in any style. Forge looks up each one on Semantic Scholar and OpenAlex: the real ones are cited first, and any it can\'t find are listed so you can check them.</p>' +
+    drop('psDrop', 'psFiles', '.pdf,.bib,.txt,.md,.ris', 'Choose files', 'PDF, .bib or a text file · or drop them here') +
+    '<textarea class="input ps-paste" id="psPaste" rows="3" placeholder="Or paste a reference list here (IEEE, APA, Harvard, MLA…)" aria-label="Reference list"></textarea>' +
+    '<div class="ps-row"><button class="btn" data-act="ps-lookup"' + (PS.busy ? ' disabled' : '') + '>' + (PS.busy ? '<span class="spin"></span>' : ic('search')) + 'Look them up</button>' +
+    '<label class="ps-only"><input type="checkbox" id="psOnly"' + (s.only ? ' checked' : '') + (refs.length ? '' : ' disabled') + '> Cite only these papers (no search)</label></div>' +
+    '<div class="gh-status' + (PS.err ? ' err' : '') + '" id="psStatus" role="status">' + esc(PS.status) + '</div>' +
+    (refs.length ? '<ul class="ps-list">' + refs.map((r, i) => '<li class="ok">' + ic('check') + '<div><b>' + esc(r.title) + '</b><span>' + esc([PK.authorsShort(r.authors), r.year, r.venue].filter(Boolean).join(' · ')) + (r.note ? ' · ' + esc(r.note) : '') + '</span></div>' +
+      '<button class="icon-btn" data-act="ps-drop-ref" data-i="' + i + '" aria-label="Remove" title="Remove">' + ic('x') + '</button></li>').join('') + '</ul>' : '') +
+    (bad.length ? '<div class="ps-bad"><b>' + ic('alert') + plural(bad.length, 'reference') + ' to check</b><ul class="ps-list">' + bad.map((r, i) => '<li class="' + esc(r.status) + '">' + ic(r.status === 'error' ? 'clock' : 'x') +
+      '<div><b>' + esc(r.title || r.raw) + '</b><span>' + esc(r.note) + '</span></div><button class="icon-btn" data-act="ps-drop-bad" data-i="' + i + '" aria-label="Dismiss" title="Dismiss">' + ic('x') + '</button></li>').join('') + '</ul></div>' : '') +
+    '</div><div class="gh-sep"></div>' +
+    '<div class="gh-sec"><h4>Your notes and results</h4><p>Your own notes, results or an earlier draft. Forge writes the paper from these and uses only your numbers.</p>' +
+    drop('psNotesDrop', 'psNotes', '.pdf,.docx,.txt,.md,.tex,.csv', 'Choose files', 'PDF, Word (.docx) or text · or drop them here') +
+    (notes.length ? '<ul class="ps-list">' + notes.map((n, i) => '<li class="ok">' + ic('doc') + '<div><b>' + esc(n.name) + '</b><span>' + n.words.toLocaleString() + ' words' + (n.cut ? ' · only the first part is used' : '') + '</span></div>' +
+      '<button class="icon-btn" data-act="ps-drop-note" data-i="' + i + '" aria-label="Remove" title="Remove">' + ic('x') + '</button></li>').join('') + '</ul>' +
+      (noteWords > limitWords ? '<p class="gh-note">Together these are about ' + noteWords.toLocaleString() + ' words. Forge reads about the first ' + limitWords.toLocaleString() + ' words of notes, so keep the most important file first.</p>' : '') : '') +
+    '</div><p class="gh-note">Files are read in your browser. Only the titles and DOIs are sent to look the papers up. A new paper in this chat uses these sources; a paper already written uses them when you ask for a change.</p></div>';
+  [['psDrop', psAddFiles], ['psNotesDrop', psAddNotes]].forEach(([id, fn]) => {
+    const d = $('#' + id);
+    d.addEventListener('dragover', e => { e.preventDefault(); d.classList.add('over'); });
+    d.addEventListener('dragleave', () => d.classList.remove('over'));
+    d.addEventListener('drop', e => { e.preventDefault(); d.classList.remove('over'); if (e.dataTransfer && e.dataTransfer.files.length) fn([...e.dataTransfer.files]); });
+  });
+}
+function psStatus(t, err) { PS.status = t; PS.err = !!err; const el = $('#psStatus'); if (el) { el.textContent = t; el.classList.toggle('err', !!err); } }
+/** Look references up ten at a time (the server's limit). The real ones join the chat's sources; the rest are listed to check. */
+async function lookUpRefs(items, onProgress) {
+  const test = getModel().mode === 'mock', out = [];
+  for (let i = 0; i < items.length; i += 10) {
+    if (onProgress) onProgress(Math.min(i + 10, items.length), items.length);
+    const batch = items.slice(i, i + 10);
+    const r = await hooks.api.paperCheck(batch.map(x => ({ title: x.title || '', year: x.year || null, doi: x.doi || '' })), test);
+    r.results.forEach((res, k) => out.push(Object.assign({ item: batch[k] }, res)));
+  }
+  return out;
+}
+async function psLookup(items) {
+  const chat = cur(), s = chat.ws.paperSources, job = ++PS.job;
+  if (!items.length) { psStatus('Forge found no references in that. Paste one reference per line, or add a .bib file.', true); return; }
+  if (!hooks.api.paperCheck || catalog.papers === false) { psStatus('Reference search is turned off on this server.', true); return; }
+  PS.busy = true; renderPaperSources();
+  let found = 0, flagged = 0;
+  try {
+    const res = await lookUpRefs(items, (n, all) => { if (job === PS.job) psStatus('Looking up ' + n + ' of ' + plural(all, 'reference') + '…'); });
+    if (job !== PS.job) return;
+    res.forEach(r => {
+      const it = r.item;
+      if (r.status === 'found' && r.paper) {
+        const p = Object.assign({}, r.paper, { mine: true, note: r.note || '' });
+        if (String(p.abstract || '').length < 40 && it.abstract) p.abstract = it.abstract;
+        s.refs = PK.addSources(s.refs, [p], MAX_MINE); found++;
+      } else {
+        s.flagged = (s.flagged || []).filter(x => x.title !== it.title).concat([{ title: it.title, raw: it.raw, status: r.status, note: r.note || 'Not found.' }]).slice(-30); flagged++;
+      }
+    });
+    PS.status = 'Added ' + plural(found, 'paper') + (flagged ? ' · ' + plural(flagged, 'reference') + ' to check below' : '') + '.'; PS.err = false;
+  } catch (e) {
+    if (job === PS.job) { PS.status = (e && e.message) || 'Couldn\'t look the references up.'; PS.err = true; }
+  } finally {
+    if (job === PS.job) { PS.busy = false; scheduleSave(); renderPaperSources(); updateComposer(); }
+  }
+}
+async function psAddFiles(files) {
+  const items = [];
+  for (const f of files.slice(0, 20)) {
+    psStatus('Reading ' + f.name + '…');
+    try {
+      const r = await RF.readFile(f);
+      if (r.kind === 'pdf') { const ref = PK.pdfRef(r); if (ref.title || ref.doi) items.push(ref); }
+      else items.push(...PK.refsFromText(r.text, 60));
+    } catch (e) { psStatus(e.message, true); return; }
+  }
+  await psLookup(items.slice(0, 60));
+}
+async function psAddNotes(files) {
+  const chat = cur(), s = chat.ws.paperSources;
+  for (const f of files) {
+    if ((s.notes || []).length >= MAX_NOTE_FILES) { PS.status = 'You can add up to ' + MAX_NOTE_FILES + ' notes files.'; PS.err = true; break; }
+    psStatus('Reading ' + f.name + '…');
+    try {
+      const r = await RF.readFile(f);
+      s.notes = (s.notes || []).filter(n => n.name !== r.name).concat([{ name: r.name, text: r.text.slice(0, PAPER_NOTES), words: PA.wordCount(r.text), cut: r.text.length > PAPER_NOTES || r.cut }]);
+      PS.status = 'Added ' + r.name + '.'; PS.err = false;
+    } catch (e) { PS.status = e.message; PS.err = true; }
+  }
+  scheduleSave(); renderPaperSources(); updateComposer();
+}
+// ---- Check my paper: a draft the author wrote, checked without changing it. Every reference is looked up,
+// the venue's rules and the citations are checked without a model, and the reviewer scores it with what to fix.
+const MAX_DRAFT = 150000, MAX_CHECK_REFS = 60;
+const PC = { file: null, status: '', err: false, busy: false };
+function openPaperCheck() {
+  const chat = cur();
+  if (!chat || !isPaper(chat) || chat.readOnly || chat.running) return;
+  modalKind = 'paper-check'; PC.file = null; PC.status = ''; PC.err = false; PC.busy = false;
+  $('#shareTitle').textContent = 'Check my paper';
+  $('#shareSub').textContent = 'A paper you wrote, checked before a teacher or a journal sees it.';
+  renderPaperCheck();
+  $('#shareModal').classList.add('open');
+}
+function renderPaperCheck() {
+  if (modalKind !== 'paper-check') return;
+  const chat = cur(), at = chat.ws.paperVenue && chat.ws.paperVenue !== 'auto' ? chat.ws.paperVenue : 'article';
+  $('#shareBody').innerHTML = '<div class="ps">' +
+    '<div class="gh-sec"><h4>Your paper</h4><p>Forge checks every reference on Semantic Scholar and OpenAlex, the format rules and every citation, and an AI reviewer gives it a score out of 100 with what to fix first. Your paper isn\'t changed.</p>' +
+    '<label class="gh-drop ps-drop" id="pcDrop">' + ic('upload') + '<b>' + (PC.file ? esc(PC.file.name) : 'Choose your paper') + '</b><span>' +
+      (PC.file ? PC.file.words.toLocaleString() + ' words read · choose another file to change it' : 'PDF, Word (.docx), LaTeX (.tex) or text · or drop it here') + '</span>' +
+      '<input type="file" id="pcFile" accept=".pdf,.docx,.tex,.txt,.md" hidden></label>' +
+    (PC.file ? '' : '<textarea class="input ps-paste" id="pcPaste" rows="4" placeholder="Or paste the whole text of your paper here, with its reference list" aria-label="Your paper\'s text"></textarea>') +
+    '<div class="ps-row"><label class="ps-only">Check it against <select id="pcVenue" class="input pc-venue">' +
+      VN.VENUE_ORDER.map(id => '<option value="' + id + '"' + (id === at ? ' selected' : '') + '>' + esc(VN.venueOf(id).name) + '</option>').join('') + '</select></label></div>' +
+    '<div class="ps-row"><button class="btn primary" data-act="pc-run"' + (PC.busy ? ' disabled' : '') + '>' + ic('check') + 'Check my paper</button></div>' +
+    '<div class="gh-status' + (PC.err ? ' err' : '') + '" id="pcStatus" role="status">' + esc(PC.status) + '</div></div>' +
+    '<p class="gh-note">The file is read in your browser. The text goes to the AI model you picked for the review (one prompt), and the reference titles to Semantic Scholar and OpenAlex.</p></div>';
+  const d = $('#pcDrop');
+  d.addEventListener('dragover', e => { e.preventDefault(); d.classList.add('over'); });
+  d.addEventListener('dragleave', () => d.classList.remove('over'));
+  d.addEventListener('drop', e => { e.preventDefault(); d.classList.remove('over'); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) pcRead(f); });
+}
+async function pcRead(file) {
+  PC.busy = true; PC.status = 'Reading ' + file.name + '…'; PC.err = false; renderPaperCheck();
+  try {
+    const r = await RF.readFile(file);
+    PC.file = { name: r.name, text: r.text.slice(0, MAX_DRAFT), words: PA.wordCount(r.text) };
+    PC.status = r.cut ? 'This is a long file: Forge checks the first part.' : '';
+  } catch (e) { PC.status = e.message; PC.err = true; }
+  PC.busy = false; renderPaperCheck();
+}
+function pcRun() {
+  if (PC.busy) return;
+  const paste = $('#pcPaste') ? $('#pcPaste').value.trim() : '';
+  const file = PC.file || (paste ? { name: 'Pasted text', text: paste.slice(0, MAX_DRAFT) } : null);
+  if (!file || file.text.replace(/\s/g, '').length < 400) { PC.status = file ? 'That is too short to check. Add the whole paper, with its reference list.' : 'Choose your paper, or paste its text.'; PC.err = true; renderPaperCheck(); return; }
+  const venue = $('#pcVenue').value;
+  closeShare();
+  send('Check my paper: ' + file.name + ' (against ' + VN.venueOf(venue).name + ')', { draft: { name: file.name, text: file.text, venue: venue } });
+}
+async function runPaperCheck(ctx) {
+  const chat = ctx.chat, msg = ctx.msg, at = chat.messages.indexOf(msg);
+  const um = chat.messages.slice(0, at).reverse().find(x => x.role === 'user'), draft = um && um.draft;
+  msg.paused = null; msg.error = null; msg.note = null;
+  if (!draft) throw new Error('The paper to check is missing. Choose Check my paper again.');
+  const C = msg.check = msg.check || { id: uid(), stage: 'read', name: draft.name, venue: draft.venue || 'article' };
+  const V = VN.venueOf(C.venue);
+  ctx.guardRequest = um.text;
+  if (!C.doc) {
+    const st = addStep(ctx, { label: 'Reading your paper', detail: C.name });
+    C.doc = PK.splitDraft(draft.text, draft.name);
+    st.detail = C.doc.words.toLocaleString() + ' words · ' + plural(C.doc.sections.length, 'section') + (C.doc.abstract ? ' and an abstract' : '') + ' · ' + C.doc.sections.slice(0, 6).map(s => s.name).join(', ');
+    endStep(ctx, st); scheduleSave();
+  }
+  if (!C.refs) {
+    ctx.check();
+    const items = PK.refsFromText(C.doc.refsText, MAX_CHECK_REFS + 1);
+    const st = addStep(ctx, { label: 'Checking every reference', detail: items.length ? plural(Math.min(items.length, MAX_CHECK_REFS), 'reference') : 'no reference list found' });
+    if (items.length && hooks.api.paperCheck && catalog.papers !== false) {
+      const res = await lookUpRefs(items.slice(0, MAX_CHECK_REFS), (n, all) => { st.detail = 'Looking up ' + n + ' of ' + all; renderMsg(chat, msg); });
+      C.refs = res.map((r, i) => ({ n: i + 1, raw: r.item.raw, title: r.item.title, status: r.status, note: r.note || '', paper: r.paper ? { title: r.paper.title, year: r.paper.year, venue: r.paper.venue, url: r.paper.url } : null }));
+      const c = PK.refCounts(C.refs);
+      st.detail = c.found + ' of ' + c.total + ' found' + (c.notFound ? ' · ' + c.notFound + ' not found' : '') + (c.different ? ' · ' + c.different + ' with another paper\'s DOI' : '') + (items.length > MAX_CHECK_REFS ? ' · the first ' + MAX_CHECK_REFS + ' checked' : '');
+      endStep(ctx, st, c.notFound || c.different ? 'error' : 'done');
+    } else {
+      C.refs = [];
+      if (items.length) st.detail = 'Reference search is turned off on this server, so the references weren\'t checked';
+      endStep(ctx, st, items.length ? 'error' : 'done');
+    }
+    scheduleSave();
+  }
+  if (!C.rules) {
+    const st = addStep(ctx, { label: 'Checking the format and citations', detail: V.name });
+    C.rules = PK.draftChecks(C.doc, V, PK.refsFromText(C.doc.refsText, 200));
+    const fix = C.rules.filter(r => r.level === 'fix').length, chk = C.rules.filter(r => r.level === 'check').length;
+    st.detail = (fix ? plural(fix, 'thing') + ' to fix' : 'nothing to fix') + (chk ? ' · ' + chk + ' to check' : '') + ' · ' + V.name;
+    endStep(ctx, st, fix ? 'error' : 'done'); scheduleSave();
+  }
+  if (!C.review) {
+    ctx.check();
+    const findings = C.rules.filter(r => r.level !== 'tip').map(r => ({ section: '', problem: r.title + ': ' + r.detail }))
+      .concat((C.refs || []).filter(r => r.status === 'not_found' || r.status === 'different').slice(0, 5).map(r => ({ section: '', problem: 'Reference ' + r.n + ' (' + shorten(r.title || r.raw, 80) + '): ' + r.note })));
+    const st = addStep(ctx, { label: 'Reviewer check', detail: 'marking six parts out of 100' });
+    const text = await paperCall(ctx, PA.reviewSystem(), PA.reviewPrompt(PK.checkReviewInput(C.doc, findings)), { step: st, detail: 'reviewer' });
+    C.review = PA.parseReview(text, C.doc.sections.map(s => s.name));
+    if (C.review) { C.review.findings = []; st.detail = 'Score ' + Math.round(C.review.score) + ' of 100 · ' + PK.bandPlain(C.review.score).label.toLowerCase(); endStep(ctx, st); }
+    else { st.detail = 'The reviewer\'s answer couldn\'t be read, so the report has no score. The other checks are done.'; endStep(ctx, st, 'error'); C.review = null; C.noReview = true; }
+    scheduleSave();
+  }
+  C.stage = 'done';
+  msg.text = PK.checkReport(C, V.name);
+  msg.output = Object.assign(outputMeta(msg.text, '', null, null), { file: null });
+  const ws = chat.ws;
+  ws.doc = msg.text; ws.docWriting = false; ws.outFrom = msg.id; ws.docOther = msg.id;
+  if (chat.autoTitle === 'first') { chat.title = shorten('Check: ' + (C.doc.title || C.name), 60); chat.autoTitle = 'done'; renderHistory(); }
+  if (isCur(chat)) setTab(chat, 'document');
+  renderMsg(chat, msg); scheduleSave();
+}
+// Under a finished check: the score card and what the checks found, in a line each.
+function checkInfoHTML(m) {
+  const C = m.check;
+  if (!C || !C.doc) return '';
+  const c = PK.refCounts(C.refs), fix = (C.rules || []).filter(r => r.level === 'fix').length, chk = (C.rules || []).filter(r => r.level === 'check').length;
+  const bits = [ic('doc') + '<span>' + esc(C.name) + ' · ' + C.doc.words.toLocaleString() + ' words · checked against ' + esc(VN.venueOf(C.venue).name) + '</span>',
+    ic('book') + '<span>' + (c.total ? 'References: <b>' + c.found + ' of ' + c.total + '</b> found' + (c.notFound ? ' · <b class="bad">' + c.notFound + ' not found</b>' : '') + (c.different ? ' · <b class="bad">' + c.different + ' wrong DOI</b>' : '') : 'No reference list found') + '</span>',
+    ic('list') + '<span>Format and citations: ' + (fix ? '<b class="bad">' + fix + ' to fix</b>' : 'nothing to fix') + (chk ? ' · ' + chk + ' to check' : '') + '</span>'];
+  return '<div class="paper-info">' + bits.map(b => '<span class="pi">' + b + '</span>').join('') + '</div>' + (C.review ? reviewCardHTML(C.review, null) : '');
+}
+// ---- From a finished paper: slides for the talk, an A0 poster and viva practice (engine/paperkit.js).
+const EXTRA_ASK = { slides: 'Make slides for a talk from the paper', poster: 'Make a poster from the paper', viva: 'Viva practice: questions an examiner might ask about the paper' };
+const donePaper = (chat, before) => chat.messages.slice(0, before == null ? chat.messages.length : before).reverse().find(m => m.kind === 'paper' && m.paper && m.paper.stage === 'done' && m.paper.outline);
+function paperExtra(id, type) {
+  const chat = cur();
+  if (!chat || chat.running || chat.readOnly || !EXTRA_ASK[type]) return;
+  send(EXTRA_ASK[type], { extra: { type: type, of: id } });
+}
+async function runPaperExtra(ctx) {
+  const chat = ctx.chat, msg = ctx.msg, at = chat.messages.indexOf(msg), ws = chat.ws;
+  const um = chat.messages.slice(0, at).reverse().find(x => x.role === 'user'), ex = (um && um.extra) || {};
+  const src = (ex.of && chat.messages.find(m => m.id === ex.of && m.paper && m.paper.stage === 'done')) || donePaper(chat, at);
+  msg.paused = null; msg.error = null; msg.note = null;
+  if (!src) throw new Error('Write the paper first: slides, a poster and viva practice are made from a finished paper.');
+  const P = src.paper, type = ex.type || 'slides';
+  msg.extra = msg.extra || { id: uid(), type: type, of: src.id };
+  ctx.guardRequest = um.text;
+  const about = 'from "' + shorten(P.outline.title, 50) + '"';
+  if (type === 'slides') {
+    const st = addStep(ctx, { label: 'Making the slides', detail: about });
+    const text = await paperCall(ctx, PK.slidesSystem(), PK.slidesPrompt(P), { step: st, detail: 'slide writer' });
+    let deck = text.trim(), slides = parseSlides(deck, '');
+    if (!slides || slides.length < 4) { deck = PK.slidesFromPaper(P); slides = parseSlides(deck, ''); st.detail = 'The model\'s slides weren\'t usable, so Forge made them from the paper\'s own sentences'; }
+    // A chart for each of the paper's figures the slides left out, before the last slide.
+    const tables = PK.figureTables(P.figures);
+    if (tables.length && !slides.some(s => s.type === 'chart')) {
+      const parts = deck.split(/^\s*---\s*$/m), add = tables.map(t => '# ' + shorten(t.caption.replace(/\.$/, ''), 60) + '\n\n' + t.caption + '\n\n' + t.table);
+      parts.splice(/thank/i.test(parts[parts.length - 1]) ? parts.length - 1 : parts.length, 0, ...add);
+      deck = parts.map(p => p.trim()).join('\n\n---\n\n'); slides = parseSlides(deck, '');
+    }
+    st.detail = (st.detail && /usable/.test(st.detail) ? st.detail + ' · ' : '') + plural(slides.length, 'slide') + (slides.some(s => s.type === 'chart') ? ' · charts from the paper\'s own numbers' : '');
+    endStep(ctx, st);
+    msg.text = deck; ws.slides = slides; ws.slideIdx = 0; ws.slidesTitle = slides[0].title; ws.outFrom = msg.id;
+    msg.output = Object.assign(outputMeta(deck, '', slides, null), { file: null });
+    if (isCur(chat)) setTab(chat, 'slides');
+  } else if (type === 'poster') {
+    const st = addStep(ctx, { label: 'Making the poster', detail: about });
+    const text = await paperCall(ctx, PK.posterSystem(), PK.posterPrompt(P), { step: st, detail: 'poster writer' });
+    let poster = PK.parsePoster(text);
+    st.detail = poster ? plural(poster.blocks.length, 'block') : 'The model\'s poster text wasn\'t usable, so Forge used the paper\'s own sentences';
+    poster = poster || PK.posterFromPaper(P);
+    if ((P.figures || []).length) st.detail += ' · ' + plural(P.figures.length, 'figure') + ' from the paper';
+    endStep(ctx, st);
+    msg.extra.poster = poster;
+    msg.text = PK.posterMarkdown(P, poster);
+    ws.doc = msg.text; ws.docWriting = false; ws.outFrom = msg.id; ws.docOther = msg.id;
+    msg.output = Object.assign(outputMeta(msg.text, '', null, null), { file: null, title: 'Poster: ' + P.outline.title });
+    if (isCur(chat)) setTab(chat, 'document');
+  } else {
+    const st = addStep(ctx, { label: 'Writing viva questions', detail: about });
+    const text = await paperCall(ctx, PK.vivaSystem(), PK.vivaPrompt(P), { step: st, detail: 'examiner' });
+    let spec = PK.parseViva(text, P);
+    st.detail = spec ? plural(spec.cards.length, 'question') + ' with model answers' : 'The model\'s questions weren\'t usable, so Forge asked the usual ones, answered from the paper';
+    spec = CD.normCard('quiz', spec || PK.vivaFromPaper(P));
+    endStep(ctx, st);
+    setCard(msg, { kind: 'quiz', spec: spec });
+    msg.text = 'Questions an examiner might ask about your paper. Answer each one out loud first, then flip the card to compare with a model answer from your paper.';
+  }
+  renderMsg(chat, msg); scheduleSave();
+}
+// The poster card: the A0 PDF (made by the PDF maker), Open in Overleaf and the LaTeX file.
+const posterPdfs = new Map();
+function posterFiles(m) {
+  const src = m && m.extra && m.extra.poster && cur().messages.find(x => x.id === m.extra.of && x.paper);
+  return src ? { 'poster.tex': PK.posterLatex(src.paper, m.extra.poster) } : null;
+}
+function posterCardHTML(m) {
+  const n = m.extra.poster.blocks.length, st = posterPdfs.get(m.id), making = st === 'making';
+  const src = cur().messages.find(x => x.id === m.extra.of && x.paper), figs = src ? (src.paper.figures || []).length : 0;
+  const btn = (cls, act, icon, label) => '<button class="btn ' + cls + '" data-act="' + act + '" data-id="' + m.id + '">' + icon + '<span>' + label + '</span></button>';
+  return '<div class="outcard papercard"><span class="oc-ic">' + ic('layers') + '</span><div class="oc-t"><b>' + esc(m.output.title) + '</b><small>' + esc(['A0 poster', plural(n, 'block'), figs ? plural(figs, 'figure') : ''].filter(Boolean).join(' · ')) + '</small></div>' +
+    '<div class="pc-main">' + (catalog.tex ? btn('primary', 'poster-pdf', making ? '<span class="spin"></span>' : ic('download'), making ? 'Making the PDF…' : 'Poster PDF') : '') +
+    btn(catalog.tex ? '' : 'primary', 'poster-overleaf', ic('leaf'), 'Open in Overleaf') + '</div>' +
+    '<div class="pc-more"><button class="mini ghost" data-act="out-open" data-id="' + m.id + '">' + ic('panelR') + ' Open the text</button><button class="mini ghost" data-act="poster-tex" data-id="' + m.id + '">' + ic('download') + ' LaTeX file</button></div>' +
+    '<div class="pc-note">' + ic('leaf') + '<span>An A0 portrait poster in LaTeX (tikzposter). Put your names where it says [Author names], and check every line before you print it.</span></div></div>';
+}
+async function posterPdf(id) {
+  const chat = cur(), m = chat.messages.find(x => x.id === id), files = posterFiles(m);
+  if (!files || posterPdfs.get(id) === 'making') return;
+  posterPdfs.set(id, 'making'); renderMsg(chat, m);
+  try {
+    const r = await hooks.api.paperPdf(files, 'poster.tex');
+    if (!r.ok) throw new Error(r.message || 'the LaTeX didn\'t compile');
+    const bin = atob(r.pdf), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    download(safeName(m.output.title, 'poster') + '.pdf', new Blob([bytes], { type: 'application/pdf' }), 'application/pdf');
+  } catch (e) { toast('Couldn\'t make the poster PDF: ' + ((e && e.message) || e) + ' Open in Overleaf works meanwhile.'); }
+  posterPdfs.delete(id); renderMsg(chat, m);
+}
+function psRemove(list, i) {
+  const s = cur().ws.paperSources;
+  if (!s || !s[list]) return;
+  s[list].splice(+i, 1);
+  if (list === 'refs' && !s.refs.length) s.only = false;
+  scheduleSave(); renderPaperSources(); updateComposer();
 }
 
 // ---------------------------------------------------------------- plan card
@@ -3731,14 +4120,20 @@ function sendNow(text, opts, target) {
     um = redo.um; um.text = text; um.edited = true;
     if (chat.autoTitle === 'first' && chat.messages.find(m => m.role === 'user') === um) chat.title = chatTitle(text);
   } else {
-    um = Object.assign({ id: uid(), role: 'user', text: text }, refs.length ? { refs: refs } : {}, o.action ? { action: o.action } : {}, o.briefOf ? { briefOf: o.briefOf } : {});
+    um = Object.assign({ id: uid(), role: 'user', text: text }, refs.length ? { refs: refs } : {}, o.action ? { action: o.action } : {}, o.briefOf ? { briefOf: o.briefOf } : {}, o.draft ? { draft: o.draft } : {});
     if (o.shot) { um.shot = { w: o.shot.width, h: o.shot.height, pins: o.shot.pins }; SHOT.url.set(um.id, o.shot.url); SHOT.data.set(um.id, o.shot); putShot(um.id, o.shot); }
     chat.messages.push(um);
     if (chat.title === 'New chat') { chat.title = chatTitle(text); chat.autoTitle = 'first'; }
   }
   const am = { id: old ? old.id : uid(), role: 'ai', model: model.id, modelLabel: modelLabel(model), live: true, steps: [], text: '', time: '' };
   let run = runLive;
-  if (isPaper(chat)) { am.kind = 'paper'; run = runPaper; }
+  if (isPaper(chat)) {
+    const dr = o.draft || (redo && redo.um.draft);
+    const kind = !dr && !o.extra && !(redo && redo.um.extra) && donePaper(chat) ? PK.extraKind(text) : '';
+    const ex = o.extra || (redo && redo.um.extra) || (kind ? { type: kind } : null);
+    if (ex) um.extra = ex;
+    am.kind = dr ? 'paper-check' : ex ? 'paper-extra' : 'paper'; run = dr ? runPaperCheck : ex ? runPaperExtra : runPaper;
+  }
   else if (chat.mode === 'agent' && (o.action || (redo && redo.um.action) || liveRequest(chat, text, redo ? old : null))) { am.liveApp = true; run = runLiveApp; }
   else if (chat.mode === 'code') {
     const fix = redo ? old.fix && old.request : o.request;
@@ -3898,6 +4293,8 @@ function resume(id, target) {
   am.model = model.id; am.modelLabel = modelLabel(model); am.live = true;
   if (am.kind === 'forgemd') { am.steps = []; am.text = ''; am.forge = null; launch(chat, am, ctx, runForgeMd); return; }
   if (am.kind === 'paper') { launch(chat, am, ctx, runPaper); return; }   // carries on where the paper stopped
+  if (am.kind === 'paper-check') { launch(chat, am, ctx, runPaperCheck); return; }
+  if (am.kind === 'paper-extra') { am.steps = []; launch(chat, am, ctx, runPaperExtra); return; }
   if (am.kind === 'run') { am.steps = []; am.text = ''; launch(chat, am, ctx, runPlan); return; }
   if (am.liveApp) { am.steps = []; launch(chat, am, ctx, runLiveApp); return; }   // the lookups run again from the start
   if (am.kind === 'edit' || chat.mode === 'code') {
@@ -4942,7 +5339,8 @@ function emptyHTML(mode) {
       : paper ? 'Forge plans a research paper, finds real references on Semantic Scholar, writes each section citing only those, and has a reviewer score and improve it. Paste your notes or results: it uses only your numbers.'
       : 'Forge researches a topic, then makes slides, documents and spreadsheets.') + '</p>' +
     '<div class="sugs">' + SUGS[mode].map(s => '<div class="sug" data-act="sug" data-text="' + esc(s.t) + '" role="button" tabindex="0"><span class="s-i">' + ic(s.i) + '</span><span class="s-t">' + esc(s.t) + '</span></div>').join('') + '</div>' +
-    (paper ? '' : '<div class="sample-link">Or <a data-act="open-sample" data-mode="' + mode + '" data-text="' + esc(mode === 'code' ? 'Build a to-do app with filters' : 'Make a pitch deck on the EV market in India') + '" role="button" tabindex="0">try a finished sample</a> first. Samples are played back without AI.</div>') +
+    (paper ? '<div class="sample-link"><a data-act="paper-check-open" role="button" tabindex="0">Check a paper you wrote</a> · <a data-act="paper-sources" role="button" tabindex="0">Add your sources first</a></div>'
+      : '<div class="sample-link">Or <a data-act="open-sample" data-mode="' + mode + '" data-text="' + esc(mode === 'code' ? 'Build a to-do app with filters' : 'Make a pitch deck on the EV market in India') + '" role="button" tabindex="0">try a finished sample</a> first. Samples are played back without AI.</div>') +
     '<div class="switch-hint">Switch between <b>Agent</b>, <b>Paper</b> and <b>Code</b> at the top. Pick a model there too: Forge Cloud is free each day, or use your own key or a local model.</div></div>';
 }
 function stepHTML(s) {
@@ -5014,6 +5412,10 @@ function msgHTML(chat, m) {
     if (t || m.streaming) h += '<div class="md">' + withCursor(md(t + (m.streaming ? CUR : ''))) + '</div>';
     h += m.form ? formCardHTML(m) + '<div class="gf-prev">' + ic('eye') + ' Preview: try it here. Answers typed here stay in this chat and aren\'t sent anywhere.</div>' + a2uiHTML(chat, m)
       : '<div class="gf-prev">' + ic('list') + ' Writing the form…</div>';
+  } else if (m.kind === 'paper-extra' && m.extra && m.extra.poster && !running && m.output) {
+    h += posterCardHTML(m) + '<details class="out-text"><summary>Show the poster text</summary><div class="md">' + md(m.text) + '</div></details>';
+  } else if (m.kind === 'paper-check' && !running && m.output) {
+    h += checkInfoHTML(m) + outputCardHTML(m) + '<details class="out-text"><summary>Show the full report</summary><div class="md">' + md(m.text) + '</div></details>';
   } else if (m.kind === 'paper' && !running && m.output) {
     h += paperInfoHTML(m) + paperCardHTML(m) + '<details class="out-text"><summary>Show the full text</summary><div class="md">' + md(m.text) + '</div></details>';
   } else if (!running && !m.streaming && (guessOutput(chat, m), m.output)) {
@@ -5128,7 +5530,7 @@ const TABS = {
 // The Sources tab shows only when web search is set up (plan section 11) or a chat has sources.
 // In Agent mode only the kinds of result this chat has made show (all of them before the first one).
 const tabsFor = chat => {
-  if (isPaper(chat)) return [['document', 'Paper', 'doc']].concat(catalog.tex ? [['pdf', 'PDF', 'file']] : [], [['sources', 'References', 'book']]);
+  if (isPaper(chat)) return [['document', 'Paper', 'doc']].concat(catalog.tex ? [['pdf', 'PDF', 'file']] : [], (chat.ws.slides || []).length ? [['slides', 'Slides', 'slides']] : [], [['sources', 'References', 'book']]);
   const ws = chat.ws, all = TABS[chat.mode].filter(t => (t[0] !== 'sources' || catalog.search || ws.sources.length) && !(chat.readOnly && t[0] === 'run'));
   if (chat.mode !== 'agent') return all;
   const has = { slides: ws.slides.length > 0, document: !!ws.doc, sheet: !!ws.sheet, sources: ws.sources.length > 0 };
@@ -5518,7 +5920,8 @@ function renderDoc(body, chat) {
   const ws = chat.ws;
   if (!ws.doc) { body.innerHTML = emptyPane('doc', 'No document yet', 'Ask for a report, a brief or any write-up and it appears here.'); return; }
   // In Paper mode the PDF is the venue's own (the PDF tab); elsewhere the browser's print window makes one.
-  const pm = isPaper(chat) && catalog.tex && !ws.docWriting ? pdfMsg(chat) : null;
+  // A check report or a poster's text shown here (ws.docOther) isn't the paper, so its PDF is the print window's.
+  const pm = isPaper(chat) && catalog.tex && !ws.docWriting && !ws.docOther ? pdfMsg(chat) : null;
   body.innerHTML = '<div class="toolbar"><span class="tb-title">' + esc(docTitle(ws.doc)) + '</span><span class="spacer"></span>' +
     '<button class="mini" data-act="copy-doc">' + ic('copy') + ' Copy</button><button class="mini" data-act="dl-md">' + ic('download') + ' Markdown</button><button class="mini" data-act="dl-doc">' + ic('download') + ' Word</button>' +
     (pm ? '<button class="mini" data-act="paper-pdf-view" data-id="' + pm.id + '">' + ic('eye') + ' PDF</button>' : '<button class="mini" data-act="pdf-doc">' + ic('download') + ' PDF</button>') + '</div>' +
@@ -6200,6 +6603,13 @@ function onClick(e) {
     case 'team-refresh': refreshTeamChat(cur(), true); break;
     case 'team-cancel': teamCancel(); break;
     case 'close-share': closeShare(); break;
+    case 'paper-sources': openPaperSources(); break;
+    case 'paper-check-open': openPaperCheck(); break;
+    case 'pc-run': pcRun(); break;
+    case 'ps-lookup': { const t = $('#psPaste').value; if (!PS.busy) psLookup(PK.refsFromText(t, 60)); break; }
+    case 'ps-drop-ref': psRemove('refs', t.dataset.i); break;
+    case 'ps-drop-bad': psRemove('flagged', t.dataset.i); break;
+    case 'ps-drop-note': psRemove('notes', t.dataset.i); break;
     case 'share-remove': shareRemove(t.dataset.email); break;
     case 'share-copy': copyShareLink(); break;
     case 'mode': setMode(t.dataset.mode); break;
@@ -6274,6 +6684,10 @@ function onClick(e) {
     case 'resume': resume(t.dataset.id); break;
     case 'paper-gate': paperGateChoice(t.dataset.id, t.dataset.choice); break;
     case 'paper-overleaf': openInOverleaf(t.dataset.id); break;
+    case 'poster-overleaf': openInOverleaf(t.dataset.id, true); break;
+    case 'poster-pdf': posterPdf(t.dataset.id); break;
+    case 'poster-tex': { const m = cur().messages.find(x => x.id === t.dataset.id), f = posterFiles(m); if (f) download('poster.tex', new Blob([f['poster.tex']], { type: 'text/x-tex' }), 'text/x-tex'); break; }
+    case 'paper-extra': paperExtra(t.dataset.id, t.dataset.type); break;
     case 'paper-pdf-view': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) viewPaperPdf(chat, m); break; }
     case 'paper-pdf-dl': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) downloadPaperPdf(chat, m); break; }
     case 'paper-pdf-again': { const m = chat.messages.find(x => x.id === t.dataset.id); if (m) makePaperPdf(chat, m, true); break; }
@@ -7020,7 +7434,7 @@ function loadState() {
         interruptedRuns.push(m.run);
       }
       (m.steps || []).forEach(s => { if (s.status === 'running') { s.status = 'stopped'; m.note = m.note || 'This run was interrupted when the page closed.'; } });
-      if (m.kind === 'paper' && m.paper && m.paper.stage !== 'done' && !m.error && !m.paused) {
+      if (((m.kind === 'paper' && m.paper && m.paper.stage !== 'done') || (m.kind === 'paper-check' && m.check && m.check.stage !== 'done')) && !m.error && !m.paused) {
         m.note = null;
         m.paused = { code: 'interrupted', message: 'The page was closed while the paper was being written. What was written is kept.' };
       }
@@ -7107,6 +7521,10 @@ async function init() {
   document.addEventListener('change', e => {
     const sel = e.target.closest('[data-team-role]'); if (sel) teamSetRole(sel.dataset.user, sel.value, sel);
     if (e.target.id === 'impZip' && e.target.files && e.target.files[0]) importZipFile(e.target.files[0]);
+    if (e.target.id === 'psFiles' && e.target.files.length) psAddFiles([...e.target.files]);
+    if (e.target.id === 'pcFile' && e.target.files[0]) pcRead(e.target.files[0]);
+    if (e.target.id === 'psNotes' && e.target.files.length) psAddNotes([...e.target.files]);
+    if (e.target.id === 'psOnly') { const s = cur().ws.paperSources; if (s) { s.only = e.target.checked; scheduleSave(); } }
     if (e.target.name === 'ghTarget') { ghReadForm(); GH.target = e.target.value; renderGitHub(); }
   });
   if (DK.enabled) DK.init();
@@ -7136,9 +7554,10 @@ async function init() {
     if (sel) { cur().ws.active = sel.value; renderWorkspace(); }
   });
   $('#compHint').addEventListener('change', e => {
-    if (e.target.id !== 'paperVenue') return;
+    if (e.target.id !== 'paperVenue' && e.target.id !== 'paperStyle') return;
     const chat = cur(); if (chat.readOnly) return;
-    chat.ws.paperVenue = e.target.value; scheduleSave();
+    if (e.target.id === 'paperStyle') { chat.ws.paperStyle = e.target.value; scheduleSave(); return; }
+    chat.ws.paperVenue = e.target.value; scheduleSave(); updateComposer();
   });
   $('#messages').addEventListener('change', e => {
     const sel = e.target.closest('[data-change="run-template"]'); if (!sel) return;

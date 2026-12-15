@@ -229,6 +229,14 @@ def test_paper_purpose_and_test_answers(client, user):
     r1 = json.loads(mock_answer("# Outline\n1. Introduction\n\nReview round 1.", "paper", 30, "You are the reviewer of Forge Paper"))
     r2 = json.loads(mock_answer("# Outline\n1. Introduction\n\nReview round 2.", "paper", 30, "You are the reviewer of Forge Paper"))
     assert r2["scores"]["depth"] > r1["scores"]["depth"]
+    # From a finished paper: slides, a poster and viva questions.
+    paper = "# Low-cost sensors\n\n## Abstract\nWe build one.\n\n## Introduction\nWater.\n\n## Method\nA probe.\n\n# Your task now\nWrite."
+    deck = mock_answer(paper, "paper", 30, "You are the slide writer of Forge Paper.")
+    assert deck.startswith("# Low-cost sensors") and deck.count("\n---\n") >= 3 and "# Introduction" in deck and "# Abstract" not in deck
+    poster = mock_answer(paper, "paper", 30, "You are the poster writer of Forge Paper.")
+    assert poster.startswith("TAKEAWAY:") and "## Method" in poster
+    viva = json.loads(mock_answer(paper, "paper", 30, "You are the viva examiner of Forge Paper."))
+    assert len(viva["questions"]) >= 5 and all(q["q"] and q["a"] and q["section"] in ("Introduction", "Method") for q in viva["questions"])
     # Paper mode follows Agent mode's guardrail rules.
     cfg = {"rules": {"pii_out": {"on": True, "scope": "agent", "action": "hide"}}, "pii_kinds": ["email"]}
     assert action_of(cfg, "pii_out", "paper") == "hide" and action_of(cfg, "pii_out", "code") is None
@@ -346,3 +354,50 @@ def test_pdf_maker_is_woken_early_and_not_too_often(client, user, monkeypatch):
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "tex_url", "")
     assert client.post("/api/papers/pdf/wake", headers=user).json() == {"tex": False, "woken": False}
+
+
+def test_check_the_authors_references(client, user, monkeypatch):
+    """Bring your own sources and Check my paper: a DOI first, then the title; a DOI of another paper and a made-up title are flagged."""
+    from app.routers import papers
+    papers._doi_cache.clear()
+    real = {"id": "W1", "display_name": "Deep learning", "publication_year": 2015, "doi": "https://doi.org/10.1038/nature14539",
+            "authorships": [{"author": {"display_name": "Yann LeCun"}}], "primary_location": {"source": {"display_name": "Nature"}},
+            "abstract_inverted_index": {"Deep": [0], "learning": [1], "allows": [2]}, "cited_by_count": 9}
+    other = dict(real, id="W2", display_name="Something else entirely about soil chemistry", doi="https://doi.org/10.1000/other1")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("doi:10.1038/nature14539"):
+            return httpx.Response(200, json=real)
+        if path.endswith("doi:10.1000/other1"):
+            return httpx.Response(200, json=other)
+        return httpx.Response(404, json={"error": "not found"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(papers.httpx, "AsyncClient", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw))
+
+    async def fake_find(query, limit, test, year_max=None):
+        if "residual" in query.lower():
+            return "semanticscholar", [{"id": "s2:r", "title": "Deep Residual Learning for Image Recognition", "authors": ["Kaiming He"], "year": 2016,
+                                        "venue": "CVPR", "doi": "", "url": "", "abstract": "Deeper networks are harder to train.", "citations": 5, "pdf": ""}]
+        return "semanticscholar", []
+    monkeypatch.setattr(papers, "find_papers", fake_find)
+    r = client.post("/api/papers/check", headers=user, json={"items": [
+        {"title": "Deep learning", "doi": "10.1038/nature14539"},
+        {"title": "Deep learning", "doi": "10.1000/other1"},
+        {"title": "Deep residual learning for image recognition", "year": 2012},
+        {"title": "A made up study of everything in the world", "year": 2018},
+        {"title": "Deep residual learning for image recognition", "doi": "10.9999/missing"}]})
+    assert r.status_code == 200, r.text
+    res = r.json()["results"]
+    assert [x["status"] for x in res] == ["found", "different", "found", "not_found", "found"]
+    assert res[0]["paper"]["venue"] == "Nature" and res[0]["paper"]["abstract"].startswith("Deep learning")
+    assert "soil chemistry" in res[1]["note"]
+    assert "2016" in res[2]["note"] and "not 2012" in res[2]["note"]
+    assert "DOI didn't open" in res[4]["note"]
+    # At most 10 a call, signed in, and test answers only with the test model.
+    assert client.post("/api/papers/check", headers=user, json={"items": [{"title": "x" * 20}] * 11}).status_code == 422
+    assert client.post("/api/papers/check", json={"items": [{"title": "Deep learning"}]}).status_code == 401
+    t = client.post("/api/papers/check", headers=user, json={"test": True, "items": [{"title": "Real enough title"}, {"title": "A fake paper here"},
+                                                                                       {"title": "Some title", "doi": "10.1/wrong"}]}).json()
+    assert [x["status"] for x in t["results"]] == ["found", "not_found", "different"]

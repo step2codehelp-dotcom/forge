@@ -253,6 +253,127 @@ async def verify(body: PaperVerifyIn, user: User = Depends(get_current_user)):
     return PaperVerifyOut(source=source or "semanticscholar", papers=found, missed=missed)
 
 
+# ---------------------------------------------------------------- checking the author's own references
+# "Bring your own sources" and "Check my paper": each reference the author gives (a .bib file, a pasted list,
+# the list at the end of their draft) is looked up by its DOI first, then by its title. A reference that
+# can't be found is flagged, so a made-up or mistyped one is caught before a teacher or a journal sees it.
+class CheckItem(BaseModel):
+    title: str = Field(default="", max_length=400)
+    year: int | None = Field(default=None, ge=1500, le=2100)
+    doi: str = Field(default="", max_length=200)
+
+
+class PaperCheckIn(BaseModel):
+    items: list[CheckItem] = Field(min_length=1, max_length=10)
+    test: bool = False
+
+
+class CheckResult(BaseModel):
+    status: str                 # found | different | not_found | error
+    paper: Paper | None = None
+    note: str = ""
+
+
+class PaperCheckOut(BaseModel):
+    source: str
+    results: list[CheckResult]
+
+
+DOI_OK = re.compile(r"^10\.\d{4,9}/\S{1,180}$")
+_doi_cache: dict[str, tuple[float, dict | None]] = {}
+
+
+async def paper_by_doi(doi: str) -> dict | None:
+    """The paper a DOI belongs to, from OpenAlex (one exact lookup). None when OpenAlex doesn't know the DOI."""
+    key = doi.lower()
+    hit = _doi_cache.get(key)
+    if hit and time.time() - hit[0] < CACHE_TTL:
+        return hit[1]
+    s = get_settings()
+    params = {"select": "id,display_name,authorships,publication_year,primary_location,best_oa_location,doi,cited_by_count,abstract_inverted_index,is_retracted"}
+    if s.openalex_mailto.strip():
+        params["mailto"] = s.openalex_mailto.strip()
+    async with httpx.AsyncClient(timeout=s.search_timeout_s) as client:
+        r = await client.get(f"{OPENALEX_URL}/doi:{doi}", params=params)
+    if r.status_code == 404:
+        paper = None
+    else:
+        r.raise_for_status()
+        paper = _from_openalex(r.json())
+    if len(_doi_cache) > 1000:
+        _doi_cache.clear()
+    _doi_cache[key] = (time.time(), paper)
+    return paper
+
+
+def _same_title(a: str, b: str) -> bool:
+    a2, b2 = " ".join(a.lower().split()), " ".join(b.lower().split())
+    return title_ratio(a, b) >= 60 or (len(a2) > 12 and (a2 in b2 or b2 in a2))
+
+
+def _test_check(item: CheckItem) -> CheckResult:
+    """The Forge test model: no internet. A title with "made up" or "fake" isn't found; a DOI with "wrong" is someone else's."""
+    title = item.title or "A paper found by its DOI"
+    if re.search(r"made.?up|fake", title, re.I):
+        return CheckResult(status="not_found", note="Not found in Semantic Scholar or OpenAlex.")
+    paper = dict(sample_papers(title, 1)[0], title=title, year=item.year or 2021, doi=item.doi)
+    if "wrong" in item.doi.lower():
+        return CheckResult(status="different", paper=Paper(**dict(paper, title="A different paper with this DOI", doi=item.doi)),
+                           note="The DOI belongs to a different paper.")
+    return CheckResult(status="found", paper=Paper(**paper))
+
+
+async def _check_one(item: CheckItem) -> tuple[str, CheckResult]:
+    title = " ".join(item.title.split())
+    doi = item.doi.strip().removeprefix("https://doi.org/")
+    if doi and DOI_OK.match(doi):
+        paper = await paper_by_doi(doi)
+        if paper and (not title or _same_title(title, paper["title"])):
+            return "openalex", CheckResult(status="found", paper=Paper(**paper))
+        if paper:
+            return "openalex", CheckResult(status="different", paper=Paper(**paper), note=f"The DOI belongs to a different paper: \"{paper['title'][:160]}\".")
+    if len(title) < 8:
+        return "", CheckResult(status="not_found", note="The DOI wasn't found, and there's no title to search for." if doi else "No title or DOI to look up.")
+    src, cands = await find_papers(title, 5, False)
+    hit = best_match(title, item.year, cands)
+    if not hit:
+        return src, CheckResult(status="not_found", note="Not found in Semantic Scholar or OpenAlex. Check the title, or that the paper is real.")
+    note = []
+    if doi:
+        note.append("The DOI didn't open; Forge found the paper by its title.")
+    if item.year and abs(hit["year"] - item.year) > 1:
+        note.append(f"The year is {hit['year']} in {REF_NAMES.get(src, src)}, not {item.year}.")
+    return src, CheckResult(status="found", paper=Paper(**hit), note=" ".join(note))
+
+
+REF_NAMES = {"semanticscholar": "Semantic Scholar", "openalex": "OpenAlex"}
+
+
+@router.post("/check", response_model=PaperCheckOut)
+async def check(body: PaperCheckIn, user: User = Depends(get_current_user)):
+    """Look up the author's references (at most 10 a call): found, a DOI that belongs to another paper, or not found."""
+    s = get_settings()
+    if not s.papers_enabled:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Reference search is turned off on this server.")
+    if body.test and not s.mock_ai:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Test papers are only for the Forge test model.")
+    key = str(user.id)
+    if per_user.blocked(key):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many reference searches. Try again in a minute.")
+    per_user.hit(key)
+    if body.test:
+        return PaperCheckOut(source="test", results=[_test_check(i) for i in body.items])
+    results, source = [], ""
+    for item in body.items:
+        try:
+            src, res = await _check_one(item)
+        except (httpx.HTTPError, ValueError):
+            src, res = "", CheckResult(status="error", note="Semantic Scholar and OpenAlex didn't answer. Try again later.")
+        source = source or src
+        results.append(res)
+    return PaperCheckOut(source=source or "semanticscholar", results=results)
+
+
 @router.post("/search", response_model=PaperSearchOut)
 async def search(body: PaperSearchIn, user: User = Depends(get_current_user)):
     s = get_settings()

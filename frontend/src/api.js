@@ -275,6 +275,7 @@ export const api = {
   // The paper as a venue-format PDF (forge-tex). Waking the PDF maker and compiling can take a few minutes.
   paperPdf: (files, main) => request('/api/papers/pdf', { method: 'POST', body: { files: files, main: main || 'paper.tex' }, timeout: 300000 }),
   wakeTex: () => request('/api/papers/pdf/wake', { method: 'POST' }),
+  paperCheck: (items, test) => request('/api/papers/check', { method: 'POST', body: { items: items, test: !!test }, timeout: 90000 }),
   paperVerify: (items, test, yearMax) => request('/api/papers/verify', { method: 'POST', body: { items: items, test: !!test, year_max: yearMax || null }, timeout: 60000 }),
 
   aiModels: () => request('/api/ai/models'),
